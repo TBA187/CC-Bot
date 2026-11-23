@@ -169,6 +169,15 @@ test('stats, current king, history, leaderboard, help, and rules select their ch
         await Promise.all([command.execute(gold), command.execute(silver)]);
         const g = body(gold), s = body(silver);
         assert.doesNotMatch(g + s, /Database error|Failed to/u, name);
+        for (const i of [gold, silver]) {
+            assert.equal(i.deferred, true, name);
+            assert.equal(i.replied, undefined, name);
+            for (const payload of i.responses) {
+                const images = [...JSON.stringify(payload.embeds || []).matchAll(/attachment:\/\/([\w.]+)/gu)].map(match => match[1]);
+                const files = (payload.files || []).map(file => file.name);
+                for (const image of images) assert.ok(files.includes(image), `${name}: ${image}`);
+            }
+        }
         if (name === 'pvp_stats') {
             assert.match(g, /Total Wins:.*2/u);
             assert.match(s, /Total Wins:.*1/u);

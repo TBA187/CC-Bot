@@ -5,6 +5,20 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { matchSpeciesHeading, splitScoutText } = require('../features/pvp-scouting/PokemonTeamParser.js');
 
+test('repeated misspellings keep their own tolerance and never share a result object', () => {
+    // Two wrong letters are repaired in a team preview only.
+    const twoEdits = 'Gqrchimp';
+    for (let attempt = 0; attempt < 2; attempt++) {
+        assert.equal(matchSpeciesHeading(twoEdits, { allowTypo: true, preview: true })?.species, 'Garchomp');
+        assert.equal(matchSpeciesHeading(twoEdits, { allowTypo: true }), null);
+    }
+    const first = matchSpeciesHeading('Tyranitsr', { allowTypo: true });
+    assert.equal(first.species, 'Tyranitar');
+    first.species = 'changed by a caller';
+    assert.equal(matchSpeciesHeading('Tyranitsr', { allowTypo: true }).species, 'Tyranitar');
+    assert.equal(matchSpeciesHeading('Tyranitsr, scarf', { allowTypo: true }), null);
+});
+
 test('Smogon nicknames name scouted Pokémon, while nicknames that are common names stay player names', () => {
     const parsed = splitScoutText('Opp: Mence, Quaza, Cune, Toise, P2, Tauros Blaze', 'Opp');
     assert.equal(parsed.teamText, ['- Salamence', '- Rayquaza', '- Suicune', '- Blastoise', '- Porygon2', '- Tauros-Paldea-Blaze'].join('\n'));

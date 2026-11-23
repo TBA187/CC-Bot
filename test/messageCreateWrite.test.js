@@ -128,19 +128,28 @@ test('write publication keeps message.client audit delivery, hidden labels and i
     assert.deepEqual(state.calls.map(([type]) => type), ['send']);
 });
 
-test('welcome commands and prefix command guards retain their existing behavior', async () => {
+test('welcome prefix commands are limited to Leaders, Admins and Officers', async () => {
     for (const prefix of ['!', '?']) {
+        for (const role of ['leader-role', 'admin-role', 'officer-role']) {
+            const state = fixture(`${prefix}welcome <@new-member>`, role);
+            state.message.mentions.members.set('new-member', { id: 'new-member' });
+            await messageCreate.execute(state.message, state.config);
+            assert.equal(state.calls[0][0], 'send');
+            assert.match(state.calls[0][1], /Welcome to Crow Control, <@new-member>/);
+            assert.match(state.calls[0][1], /<#1469101041189523657>/);
+            state.calls.length = 0;
+            state.message.mentions.members.clear();
+            await messageCreate.execute(state.message, state.config);
+            assert.deepEqual(state.calls, [['reply', { content: '### ❌  Please mention a user to welcome!' }]]);
+        }
         const state = fixture(`${prefix}welcome <@new-member>`);
         state.message.mentions.members.set('new-member', { id: 'new-member' });
         await messageCreate.execute(state.message, state.config);
-        assert.equal(state.calls[0][0], 'send');
-        assert.match(state.calls[0][1], /Welcome to Crow Control, <@new-member>/);
-        assert.match(state.calls[0][1], /<#1469101041189523657>/);
-        state.calls.length = 0;
-        state.message.mentions.members.clear();
-        await messageCreate.execute(state.message, state.config);
-        assert.deepEqual(state.calls, [['reply', { content: '### ❌  Please mention a user to welcome!' }]]);
+        assert.deepEqual(state.calls, [['reply', { content: '### ❌  No permission!' }]]);
     }
+});
+
+test('prefix commands ignore bots, direct messages and messages without a member', async () => {
     for (const mutation of [
         message => { message.author.bot = true; },
         message => { message.guild = null; },

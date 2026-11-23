@@ -966,21 +966,24 @@ class DungeonRecruitment {
             deadlineTimeout: null
         };
 
+        const startMessage = pingDungeonRole
+            ? `### ${run.titleEmoji} <@&${this.dungeonRoleID}>, a **${run.dungeonName} Dungeon** run has been started by <@${run.partyLeaderId}>!\n- Join by pressing the **buttons** below!`
+            : `### ${run.titleEmoji} A **${run.dungeonName} Dungeon** run has been started by <@${run.partyLeaderId}>!\n- Join by pressing the **buttons** below!`;
+        const allowedMentions = { roles: pingDungeonRole ? [this.dungeonRoleID] : [] };
+
         this.activeRuns.set(runId, run);
 
         try {
-            await interaction.deferReply();
-
-            const startMessage = pingDungeonRole
-                ? `### ${run.titleEmoji} <@&${this.dungeonRoleID}>, a **${run.dungeonName} Dungeon** run has been started by <@${run.partyLeaderId}>!\n- Join by pressing the **buttons** below!`
-                : `### ${run.titleEmoji} A **${run.dungeonName} Dungeon** run has been started by <@${run.partyLeaderId}>!\n- Join by pressing the **buttons** below!`;
+            // Discord does not notify anyone mentioned in an edit.
+            if (pingDungeonRole) await interaction.reply({ content: startMessage, allowedMentions });
+            else await interaction.deferReply();
 
             const message = await interaction.editReply({
                 content: startMessage,
                 embeds: [this.buildEmbed(run)],
                 components: this.buildComponents(run),
                 files: [createFooterLogoAttachment()],
-                allowedMentions: { roles: pingDungeonRole ? [this.dungeonRoleID] : [] }
+                allowedMentions
             });
 
             run.messageId = message.id;
@@ -991,6 +994,10 @@ class DungeonRecruitment {
             this.activeRuns.delete(runId);
             if (run.deadlineTimeout) clearTimeout(run.deadlineTimeout);
             this.saveRuns();
+            // The panel can be visible after a failed edit or save, but its run is gone.
+            if (interaction.deferred || interaction.replied) {
+                await interaction.editReply({ embeds: [], components: [], attachments: [] }).catch(() => { });
+            }
             throw err;
         }
     }

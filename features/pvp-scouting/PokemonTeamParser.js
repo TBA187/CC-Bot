@@ -13,6 +13,27 @@ function nameKey(value) {
         .replace(/[^a-z0-9]/g, '');
 }
 
+// One bit for each letter in a name key, and one shared bit for digits.
+function letterMask(key) {
+    let mask = 0;
+    for (let index = 0; index < key.length; index++) {
+        const code = key.charCodeAt(index);
+        mask |= 1 << (code >= 97 ? code - 97 : 26);
+    }
+    return mask;
+}
+
+// Each edit removes at most one letter, so more missing letters than the limit rules out a match
+// without comparing the spellings.
+function lettersWithin(left, right, limit) {
+    let missing = left & ~right;
+    for (let count = 0; missing; count++) {
+        if (count >= limit) return false;
+        missing &= missing - 1;
+    }
+    return true;
+}
+
 const knownSpecies = new Set(speciesNames);
 const namesByKey = new Map();
 const fuzzyNamesByLength = new Map();
@@ -29,7 +50,7 @@ for (const species of speciesNames) {
     addName(species.replace(/-/g, ' '), species);
     const speciesKey = nameKey(species);
     if (!fuzzyNamesByLength.has(speciesKey.length)) fuzzyNamesByLength.set(speciesKey.length, []);
-    fuzzyNamesByLength.get(speciesKey.length).push({ key: speciesKey, species });
+    fuzzyNamesByLength.get(speciesKey.length).push({ key: speciesKey, letters: letterMask(speciesKey), species });
     const mega = species.match(/^(.+)-Mega(?:-(X|Y))?$/u);
     if (mega) {
         const suffix = mega[2] ? ` ${mega[2]}` : '';
@@ -170,6 +191,33 @@ function adjacentSwap(a, b) {
     return false;
 }
 
+const closeSpeciesCache = new Map();
+const CLOSE_SPECIES_CACHE_SIZE = 8192;
+
+function closestSpecies(key, limit) {
+    const cacheKey = `${limit}:${key}`;
+    if (closeSpeciesCache.has(cacheKey)) {
+        const cached = closeSpeciesCache.get(cacheKey);
+        closeSpeciesCache.delete(cacheKey);
+        closeSpeciesCache.set(cacheKey, cached);
+        return cached;
+    }
+    const letters = letterMask(key);
+    let best = null;
+    for (let length = key.length - limit; length <= key.length + limit; length++) {
+        for (const entry of fuzzyNamesByLength.get(length) || []) {
+            if (!lettersWithin(letters, entry.letters, limit) || !lettersWithin(entry.letters, letters, limit)) continue;
+            const distance = adjacentSwap(key, entry.key) ? 1 : editDistanceWithin(key, entry.key, limit);
+            if (distance > limit) continue;
+            if (!best || distance < best.distance) best = { species: entry.species, distance, tied: false };
+            else if (distance === best.distance && entry.species !== best.species) best.tied = true;
+        }
+    }
+    closeSpeciesCache.set(cacheKey, best);
+    while (closeSpeciesCache.size > CLOSE_SPECIES_CACHE_SIZE) closeSpeciesCache.delete(closeSpeciesCache.keys().next().value);
+    return best;
+}
+
 function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowBroadAlias = false } = {}) {
     const input = String(value || '').trim();
     // Parentheses begin item/move details even when the author omits a space:
@@ -227,20 +275,16 @@ function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowB
         const end = words[count - 1].index + word.length;
         const key = nameKey(input.slice(0, end));
         if (key.length < (preview ? 5 : 7)) continue;
+        if (/[,;:!?]/u.test(input.slice(0, end))) continue;
         // Preview rows already identify a roster, so short OCR slips are safer to repair there.
         const limit = key.length >= (preview ? 7 : 9) ? 2 : 1;
-        for (let length = key.length - limit; length <= key.length + limit; length++) {
-            for (const entry of fuzzyNamesByLength.get(length) || []) {
-                if (/[,;:!?]/u.test(input.slice(0, end))) continue;
-                const distance = adjacentSwap(key, entry.key) ? 1 : editDistanceWithin(key, entry.key, limit);
-                if (distance > limit) continue;
-                if (!best || distance < best.distance) {
-                    best = { species: entry.species, end, distance, kind: 'typo' };
-                    tied = false;
-                } else if (distance === best.distance && entry.species !== best.species) {
-                    tied = true;
-                }
-            }
+        const close = closestSpecies(key, limit);
+        if (!close) continue;
+        if (!best || close.distance < best.distance) {
+            best = { species: close.species, end, distance: close.distance, kind: 'typo' };
+            tied = close.tied;
+        } else if (close.distance === best.distance && (close.tied || close.species !== best.species)) {
+            tied = true;
         }
     }
     return best && !tied ? best : null;

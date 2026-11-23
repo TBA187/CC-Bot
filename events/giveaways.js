@@ -6,7 +6,8 @@ const {
     ButtonStyle,
     EmbedBuilder,
     MessageFlags,
-    PermissionFlagsBits
+    PermissionFlagsBits,
+    escapeMarkdown
 } = require('discord.js');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -36,6 +37,8 @@ const GIVEAWAY_REROLL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const GIVEAWAY_REROLL_EXPIRED_MESSAGE = 'The 7-day reroll window for that giveaway has expired.';
 const GIVEAWAY_LIST_PAGE_SIZE = 10;
 const PARTICIPANTS_PAGE_SIZE = 30;
+const RESTRICTED_ROLE_NAME_LIMIT = 10;
+const RESTRICTED_ROLE_NAMES_LENGTH = 1500;
 const WINNER_INLINE_LIMIT = 25;
 const WINNERS_PAGE_SIZE = 50;
 const WINNER_NOTIFICATION_BATCH_SIZE = 100;
@@ -1625,6 +1628,19 @@ function applyGiveawayFooter(embed) {
     return embed;
 }
 
+function giveawayPingMentions(giveaway) {
+    return { parse: [], roles: normalizeRoleIds(giveaway.ping_role_ids), users: normalizeRoleIds(giveaway.ping_user_ids) };
+}
+
+async function acknowledgeGiveawayCreate(interaction, giveaway) {
+    const allowedMentions = giveawayPingMentions(giveaway);
+    // Discord does not notify anyone mentioned in an edit.
+    if (allowedMentions.roles.length || allowedMentions.users.length) {
+        return interaction.reply({ content: giveawayMessageContent(giveaway), allowedMentions });
+    }
+    return interaction.deferReply();
+}
+
 async function replyWithGiveawayMessage(interaction, giveaway, config) {
     const entries = await config.giveawayStore.listEntries(giveaway.giveaway_id, { activeOnly: true });
     const draws = await giveawayMessageDraws(config.giveawayStore, giveaway);
@@ -1634,11 +1650,11 @@ async function replyWithGiveawayMessage(interaction, giveaway, config) {
         content: giveawayMessageContent(giveaway),
         embeds: [embed],
         components: buildGiveawayComponents(giveaway, { drawId: giveawayMessageDrawId(giveaway, draws) }),
-        allowedMentions: { parse: [], roles: normalizeRoleIds(giveaway.ping_role_ids), users: normalizeRoleIds(giveaway.ping_user_ids) }
+        allowedMentions: giveawayPingMentions(giveaway)
     };
     if (file) payload.files = [file];
 
-    // The create command defers its public reply before saving the giveaway.
+    // The create command acknowledges its public reply before saving the giveaway.
     await interaction.editReply(payload);
     return interaction.fetchReply();
 }
@@ -1694,12 +1710,13 @@ async function refreshGiveawayMessageNow(client, config, giveawayId, { disabled 
         }
         if (!current || String(current.message_id) !== String(message.id)
             || String(current.channel_id) !== String(giveaway.channel_id)) return null;
+        const content = giveawayMessageContent(current);
         return {
-            content: giveawayMessageContent(current),
+            // Discord rebuilds a message's mentions when its text is edited, so unchanged text stays out of the edit.
+            ...(content === message.content ? {} : { content, allowedMentions: { parse: [] } }),
             embeds: [buildGiveawayEmbed(current, { participantCount: entries.length })],
             components: buildGiveawayComponents(current, { disabled: disabled === true || current.status !== GIVEAWAY_ACTIVE,
-                drawId: giveawayMessageDrawId(current, draws) }),
-            allowedMentions: { parse: [] }
+                drawId: giveawayMessageDrawId(current, draws) })
         };
     };
     await GIVEAWAY_EDIT_PACER.edit({ key: `${message.channelId || message.channel?.id || 'unknown'}:${message.id}`,
@@ -2745,7 +2762,7 @@ function validateWinnerCount(value) {
     return count;
 }
 
-function resolveGiveawayPings(guild, value) {
+function resolveGiveawayPings(guild, value, { mentionableOnly = false } = {}) {
     if (value === null || value === undefined || String(value).trim() === '') return { roleIds: [], userIds: [] };
     if (!guild) throw new Error('Giveaway pings can only be used inside a server.');
     const text = String(value).trim();
@@ -2759,6 +2776,17 @@ function resolveGiveawayPings(guild, value) {
     }).split(/[,;\n|]+/u).map(part => part.trim()).filter(Boolean).join(', ');
     const roleIds = resolveRoleIds(guild, roleText);
     if (roleIds.includes(guild.id)) throw new Error('Mention specific roles or members. @everyone is not supported.');
+    const restricted = mentionableOnly ? roleIds.map(id => guild.roles.cache.get(id)).filter(role => !role.mentionable) : [];
+    if (restricted.length) {
+        const names = [];
+        for (const role of restricted.slice(0, RESTRICTED_ROLE_NAME_LIMIT)) {
+            const name = escapeMarkdown(role.name);
+            if (names.length && [...names, name].join(', ').length > RESTRICTED_ROLE_NAMES_LENGTH) break;
+            names.push(name);
+        }
+        const more = restricted.length > names.length ? ` and ${restricted.length - names.length} more` : '';
+        throw new Error(`**${names.join(', ')}**${more} can only be pinged by Officers!\n- Select members, or roles that everyone can mention.`);
+    }
     const content = [...roleIds.map(id => `<@&${id}>`), ...userIds.map(id => `<@${id}>`), '**🎉  Active Giveaway!  🎉**'].join('\n');
     if (roleIds.length > 100 || userIds.length > 100 || content.length > 2000) {
         throw new Error('Too many giveaway pings. Use fewer roles or members.');
@@ -2958,6 +2986,7 @@ module.exports = {
     GIVEAWAY_REROLL_EXPIRED_MESSAGE,
     MAX_WINNERS,
     winnerAnnouncementParts,
+    acknowledgeGiveawayCreate,
     buildGiveawayEmbed,
     buildGiveawayListEmbeds,
     canManageGiveaways,

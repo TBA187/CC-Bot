@@ -12,6 +12,7 @@ const {
     GIVEAWAY_REROLL_EXPIRED_MESSAGE,
     MAX_WINNERS,
     GiveawayFinalizationDeferred,
+    acknowledgeGiveawayCreate,
     buildGiveawayListEmbeds,
     canManageGiveaways,
     deleteGiveawayMessage,
@@ -175,7 +176,7 @@ class Giveaways {
                     )
                     .addStringOption(o =>
                         o.setName('ping_roles')
-                            .setDescription('Select roles or members to ping (type @ to search). Leave empty to keep current pings.')
+                            .setDescription('Editing a giveaway will not ping the new roles! Leave empty to keep current role mentions.')
                             .setRequired(false)
                             .setMaxLength(1000)
                     )
@@ -295,7 +296,8 @@ class Giveaways {
             winners = validateWinnerCount(interaction.options.getInteger('winners', true));
             endsAt = parseGiveawayEndTime(interaction.options.getString('duration', true));
             colorHex = parseColor(interaction.options.getString('color'));
-            pings = resolveGiveawayPings(interaction.guild, interaction.options.getString('ping_roles'));
+            pings = resolveGiveawayPings(interaction.guild, interaction.options.getString('ping_roles'),
+                { mentionableOnly: !canManageGiveaways(interaction.member, this.config) });
             requiredRoleIds = resolveRequiredRoleIds(interaction.guild, requiredRoleText);
         } catch (err) {
             return interaction.reply({ content: err.message, flags: MessageFlags.Ephemeral });
@@ -304,8 +306,6 @@ class Giveaways {
         if (!interaction.channel?.send || interaction.channel?.type !== ChannelType.GuildText) {
             return interaction.reply({ content: 'This command must be used in a message channel.', flags: MessageFlags.Ephemeral });
         }
-
-        await interaction.deferReply();
 
         const giveawayId = makeGiveawayId();
         const title = interaction.options.getString('title');
@@ -342,25 +342,31 @@ class Giveaways {
             winner_user_ids: []
         };
 
+        await acknowledgeGiveawayCreate(interaction, giveaway);
         giveaway = await this.giveawayStore.createGiveaway(giveaway);
 
         let message;
         try {
             message = await replyWithGiveawayMessage(interaction, giveaway, this.config);
+            giveaway = await this.giveawayStore.updateGiveaway(giveawayId, { message_id: message.id });
         } catch (err) {
-            console.error('[CC LOG] Giveaway create message failed:', err);
-            await this.giveawayStore.updateGiveaway(giveawayId, {
-                status: GIVEAWAY_DELETED,
-                deleted_at: utcNowIso()
-            });
-            wakeGiveawayLoop(interaction.client);
-            // The reply may already show the giveaway if only reading it back failed; remove its Enter button.
-            await interaction.editReply({ content: 'Discord returned an error while creating the giveaway.',
+            // A REST error object contains the interaction token; its stack does not.
+            console.error('[CC LOG] Giveaway create message failed:', err?.stack || err);
+            try {
+                await this.giveawayStore.updateGiveaway(giveawayId, {
+                    status: GIVEAWAY_DELETED,
+                    deleted_at: utcNowIso()
+                });
+                wakeGiveawayLoop(interaction.client);
+            } finally {
+                // The reply may already show the giveaway if only reading it back failed; remove its Enter button.
+                await interaction.editReply({ content: message ? 'The giveaway could not be saved. Please try again.'
+                    : 'Discord returned an error while creating the giveaway.',
                 embeds: [], components: [], attachments: [], allowedMentions: { parse: [] } }).catch(() => { });
+            }
             return;
         }
 
-        giveaway = await this.giveawayStore.updateGiveaway(giveawayId, { message_id: message.id });
         wakeGiveawayLoop(interaction.client);
         let pinNotice = '';
         if (pinGiveaway) {

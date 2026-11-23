@@ -3,6 +3,7 @@
 
 const { MessageFlags, TextDisplayBuilder } = require('discord.js');
 const { redactDiagnostic } = require('../utils/discordDiagnostics.js');
+const { isTransientDiscordError } = require('../utils/networkErrors.js');
 const { handleGiveawayButton } = require('../events/giveaways.js');
 const { handleGuildForumFeedbackButton } = require('../features/guild-applications/index.js');
 const { handleAuctionButton, temporaryAuctionFailure } = require('../features/auctions/AuctionDiscord.js');
@@ -175,8 +176,19 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
                     ? { components: [new TextDisplayBuilder().setContent(feedback)], allowedMentions: { parse: [] } }
                     : { content: feedback };
                 interaction.editReply(errorPayload).catch(() => { });
-            } else if (interactionDiagnostics.canAcknowledge(interaction)) {
-                interaction.reply({ content: feedback, flags: MessageFlags.Ephemeral }).catch(() => { });
+            } else {
+                // A command's first response can be visible although its request failed: Discord may have accepted
+                // it before the connection broke. Only a command's own response is replaced, never a component's message.
+                const uncertain = interaction.isCommand?.() && (isTransientDiscordError(err) || err?.name === 'AbortError');
+                const replaceFirstResponse = () => interaction.webhook.editMessage('@original', { content: feedback,
+                    embeds: [], components: [], attachments: [], allowedMentions: { parse: [] } }).catch(() => { });
+                if (interactionDiagnostics.canAcknowledge(interaction)) {
+                    interaction.reply({ content: feedback, flags: MessageFlags.Ephemeral }).catch(error => {
+                        if (uncertain && Number(error?.code ?? error?.rawError?.code) === 40060) return replaceFirstResponse();
+                    });
+                } else if (uncertain) {
+                    replaceFirstResponse();
+                }
             }
         }
     };

@@ -60,6 +60,8 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
         './utils/commandRegistration.js': require('../utils/commandRegistration.js'),
         './utils/interactionDiagnostics.js': require('../utils/interactionDiagnostics.js'),
         './utils/discordTransport.js': { createDiscordTransport: () => ({ makeRequest() {}, startWarmup() {}, async stop() {} }) },
+        './utils/interactionCallbackRecovery.js': require('../utils/interactionCallbackRecovery.js'),
+        './utils/networkErrors.js': require('../utils/networkErrors.js'),
         './utils/runtimeHealth.js': { RuntimeHealth: class { start() {} stop() {} } },
         './utils/runtimeMemoryOcr.js': { sharedOcrWorkerPool: { healthSnapshot: () => ({ workers: 0, pending: 0, creating: false }) } },
         './utils/memberAuditHistory.js': { MemberAuditHistory: FakeMemberHistory },

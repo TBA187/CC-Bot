@@ -2,13 +2,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Collection, ChannelType } = require('discord.js');
+const { inspect } = require('node:util');
+const { Collection, ChannelType, MessageFlags } = require('discord.js');
 const Giveaways = require('../commands/giveaways');
 const { resolveRequiredRoleIds, resolveGiveawayPings, giveawayAutocomplete } = require('../events/giveaways');
+const { createInteractionHandler } = require('../app/interactionRouter.js');
 
 const guildId = '1148499020038295582';
 const roles = Array.from({ length: 97 }, (_, index) => ({
-    id: String(1000000000000000000n + BigInt(index)), name: `Role ${index}`, position: 97 - index
+    id: String(1000000000000000000n + BigInt(index)), name: `Role ${index}`, position: 97 - index, mentionable: index === 70
 }));
 const guild = { id: guildId, roles: { cache: new Collection(roles.map(role => [role.id, role])) } };
 const userId = '291142291073269761';
@@ -126,6 +128,157 @@ test('title and explicit role/member pings are saved and rendered on create, the
     assert.equal(f.refreshed[0].embeds[0].toJSON().title, 'Updated capsule giveaway');
     assert.ok(f.refreshed[0].content.includes(`<@${otherUser}>`));
     assert.deepEqual(f.refreshed[0].allowedMentions, { parse: [] });
+});
+
+test('selected recipients are mentioned in the first response, before the giveaway is saved', async () => {
+    const f = fixture();
+    const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize',
+        ping_roles: `<@&${roles[96].id}> <@${userId}>` });
+    const responses = [];
+    interaction.deferReply = async () => assert.fail('A deferred reply cannot notify the recipients');
+    interaction.reply = async payload => { responses.push([payload, f.record]); };
+    await f.command.create(interaction);
+
+    const allowedMentions = { parse: [], roles: [roles[96].id], users: [userId] };
+    const content = `<@&${roles[96].id}> <@${userId}>\n**🎉  Active Giveaway!  🎉**`;
+    assert.deepEqual(responses, [[{ content, allowedMentions }, undefined]]);
+    assert.equal(f.published.length, 1);
+    assert.equal(f.published[0].content, content);
+    assert.deepEqual(f.published[0].allowedMentions, allowedMentions);
+    assert.equal(f.published[0].components[0].toJSON().components[0].custom_id, 'cc_giveaway:join_leave');
+});
+
+test('a giveaway without recipients keeps the loading response', async () => {
+    const f = fixture();
+    const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize' });
+    let deferrals = 0;
+    interaction.deferReply = async () => { deferrals++; };
+    interaction.reply = async () => assert.fail('Nobody is mentioned');
+    await f.command.create(interaction);
+    assert.equal(deferrals, 1);
+    assert.equal(f.published[0].content, '**🎉  Active Giveaway!  🎉**');
+    assert.deepEqual(f.published[0].allowedMentions, { parse: [], roles: [], users: [] });
+});
+
+test('an invalid giveaway is rejected privately and mentions nobody', async () => {
+    for (const values of [{ ping_roles: '@everyone' }, { ping_roles: 'Missing Role' },
+        { duration: 'soon', ping_roles: `<@${userId}>` }, { color: 'nothing', ping_roles: `<@${userId}>` }]) {
+        const f = fixture();
+        const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize', ...values });
+        interaction.deferReply = async () => assert.fail('An invalid giveaway must not be acknowledged publicly');
+        await f.command.create(interaction);
+        assert.equal(f.replies.length, 1);
+        assert.equal(f.replies[0].flags, MessageFlags.Ephemeral);
+        assert.equal(f.record, undefined);
+        assert.deepEqual(f.published, []);
+    }
+});
+
+test('a giveaway that cannot be saved or published does not keep its announcement or Enter button', async t => {
+    const logged = [];
+    t.mock.method(console, 'error', (...args) => { logged.push(args); });
+    for (const ping_roles of [null, `<@&${roles[96].id}> <@${userId}>`]) {
+        for (const failure of ['save', 'publish', 'publish and delete', 'message ID']) {
+            const f = fixture();
+            const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize', ping_roles });
+            const shown = {};
+            let edits = 0;
+            Object.assign(interaction, {
+                commandName: 'giveaway', isAutocomplete: () => false, isButton: () => false, isStringSelectMenu: () => false,
+                isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isModalSubmit: () => false,
+                isMessageContextMenuCommand: () => false, isChatInputCommand: () => true,
+                async reply(payload) { Object.assign(shown, payload); this.replied = true; },
+                async editReply(payload) {
+                    Object.assign(shown, payload);
+                    if (failure.startsWith('publish') && ++edits === 1) {
+                        throw Object.assign(new Error('Unavailable'), { url: 'https://discord.com/api/webhooks/1/interaction-token' });
+                    }
+                }
+            });
+            interaction.options.getSubcommand = () => 'create';
+            if (failure === 'save') f.store.createGiveaway = async () => { throw new Error('disk full'); };
+            if (failure === 'publish and delete') f.store.updateGiveaway = async () => { throw new Error('disk full'); };
+            if (failure === 'message ID') {
+                const update = f.store.updateGiveaway;
+                f.store.updateGiveaway = async (id, changes) => { if (changes.message_id) throw new Error('disk full'); return update(id, changes); };
+            }
+            await createInteractionHandler({
+                lifecycle: { stopping: false }, interactionDiagnostics: { track() {}, describe: () => 'failed' },
+                commandMap: new Map([['giveaway', f.command]]), botDiagnostics: { secrets: [] }, consoleObject: { error() {} }
+            })(interaction);
+            await new Promise(resolve => setImmediate(resolve));
+
+            assert.equal(f.record?.status, { save: undefined, publish: 'deleted', 'publish and delete': 'active', 'message ID': 'deleted' }[failure]);
+            assert.match(shown.content, { save: /Something went wrong/u, publish: /returned an error while creating/u,
+                'publish and delete': /Something went wrong/u, 'message ID': /The giveaway could not be saved\. Please try again\./u }[failure]);
+            assert.ok(!shown.components?.length);
+            assert.ok(!shown.embeds?.length);
+        }
+    }
+    assert.equal(logged.length, 6);
+    assert.doesNotMatch(inspect(logged), /interaction-token/u);
+});
+
+test('members without a staff role can ping members and roles that everyone can mention', async () => {
+    const f = fixture();
+    const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize',
+        ping_roles: `<@&${roles[70].id}> <@${userId}>` });
+    interaction.member.roles.cache.clear();
+    await f.command.create(interaction);
+    assert.deepEqual(f.replies[0].allowedMentions, { parse: [], roles: [roles[70].id], users: [userId] });
+    assert.deepEqual(f.record.ping_role_ids, [roles[70].id]);
+    assert.deepEqual(f.record.ping_user_ids, [userId]);
+});
+
+test('a role that not everyone can mention is refused privately to members and accepted from leaders, admins and Officers', async () => {
+    const restricted = `<@&${roles[70].id}> <@&${roles[96].id}> <@${userId}>`;
+    for (const ping_roles of [restricted, 'Role 70, Role 96', roles[96].id]) {
+        const f = fixture();
+        const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize', ping_roles });
+        interaction.member.roles.cache.clear();
+        interaction.deferReply = async () => assert.fail('A refused ping must not be acknowledged publicly');
+        await f.command.create(interaction);
+        assert.deepEqual(f.replies, [{ content: '**Role 96** can only be pinged by Officers!\n- Select members, or roles that everyone can mention.',
+            flags: MessageFlags.Ephemeral }]);
+        assert.equal(f.record, undefined);
+        assert.deepEqual(f.published, []);
+    }
+    for (const [key, role] of [['leaderRoleID', roles[1]], ['adminRoleID', roles[2]], ['officerRoleID', roles[3]]]) {
+        const f = fixture();
+        f.command.config[key] = role.id;
+        const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize', ping_roles: restricted });
+        interaction.member.roles.cache = new Collection([[role.id, role]]);
+        await f.command.create(interaction);
+        assert.deepEqual(f.record.ping_role_ids, [roles[70].id, roles[96].id], key);
+    }
+});
+
+test('a refused list of many long role names fits in one reply', async () => {
+    const f = fixture();
+    const named = roles.slice(0, 60).map((role, index) => ({ ...role, name: `${index} ${'x'.repeat(96)}` }));
+    const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize',
+        ping_roles: named.map(role => `<@&${role.id}>`).join('') });
+    interaction.guild = { id: guildId, roles: { cache: new Collection(named.map(role => [role.id, role])) } };
+    interaction.member.roles.cache.clear();
+    await f.command.create(interaction);
+    assert.match(f.replies[0].content, / and 50 more can only be pinged by Officers!/u);
+    assert.ok(f.replies[0].content.length <= 2000);
+    assert.equal(f.record, undefined);
+});
+
+test('refused role names are escaped and a long list stays within one reply', async () => {
+    const f = fixture();
+    const named = roles.slice(0, 40).map((role, index) => ({ ...role, mentionable: false,
+        name: index === 0 ? '**VIP**_members' : '_'.repeat(100) }));
+    const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize', ping_roles: named.map(role => `<@&${role.id}>`).join('') });
+    interaction.guild = { id: guildId, roles: { cache: new Collection(named.map(role => [role.id, role])) } };
+    interaction.member.roles.cache.clear();
+    await f.command.create(interaction);
+    const { content } = f.replies[0];
+    assert.ok(content.startsWith('**\\*\\*VIP\\*\\*\\_members, '), content.slice(0, 40));
+    assert.match(content, / and \d+ more can only be pinged by Officers!/u);
+    assert.ok(content.length <= 2000, String(content.length));
+    assert.equal(f.record, undefined);
 });
 
 test('clearing pings removes both role and member recipients and blank edit fields preserve existing recipients', async () => {

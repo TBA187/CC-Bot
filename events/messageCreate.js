@@ -126,6 +126,10 @@ module.exports = {
         // COMMAND 2: !welcome / ?welcome command
         // ---------------------------------------------------------
         if (/^[!?]welcome\b/.test(message.content)) {
+            if (!isStaff) {
+                return message.reply({ content: '### ❌  No permission!' });
+            }
+
             const member = message.mentions.members.first();
             if (!member) {
                 return message.reply({ content: '### ❌  Please mention a user to welcome!' });

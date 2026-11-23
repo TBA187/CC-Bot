@@ -114,6 +114,21 @@ test('a late Join/Leave refresh renders the saved end instead of its active snap
     assertEnded(f.edits[0].payload);
 });
 
+test('a refresh edits the text only when it changes, so an unchanged announcement keeps its mentions', async t => {
+    const f = fixture(t);
+    f.update({ ping_role_ids: ['123456789012345679'] });
+    f.message.content = '<@&123456789012345679>\n**🎉  Active Giveaway!  🎉**';
+    await f.drain(f.refresh());
+    assert.deepEqual(Object.keys(f.edits[0].payload).sort(), ['components', 'embeds']);
+    f.update({ ping_role_ids: ['123456789012345680'] });
+    await f.drain(f.refresh());
+    assert.equal(f.edits[1].payload.content, '<@&123456789012345680>\n**🎉  Active Giveaway!  🎉**');
+    assert.deepEqual(f.edits[1].payload.allowedMentions, { parse: [] });
+    f.end();
+    await f.drain(f.refresh());
+    assertEnded(f.edits[2].payload);
+});
+
 test('coalesced end and stale entry refreshes stay ended after a delayed message fetch', async t => {
     const f = fixture(t);
     const fetch = deferred();

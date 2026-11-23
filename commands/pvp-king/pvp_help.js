@@ -1,7 +1,7 @@
 // Lists the PvP King commands and the server channels where members can use them.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
-const { getServerLogo, createPvpFooter } = require('./utils/pvpAssets.js');
+const { getServerLogo, pvpThumnbnail, createPvpFooter } = require('./utils/pvpAssets.js');
 
 class PvPKingHelp {
     constructor(config) {
@@ -16,6 +16,8 @@ class PvPKingHelp {
     }
 
     async execute(interaction) {
+        await interaction.deferReply();
+
         const embed = new EmbedBuilder()
             .setTitle(`👑\u2002PvP King Bot Commands — ${this.pvpServerName}\u2002👑`)
             .setDescription(
@@ -33,11 +35,11 @@ class PvPKingHelp {
                 `### 🔄\u2002/pvp_reverse\u2002—\u2002Officers only 🔒\n- Undo the most recent PvP Crown event and restore data for the previous/current PvP King`
             )
             .setColor(this.pvpServerColor)
-            .setThumbnail('attachment://cc_logo.webp')
+            .setThumbnail(pvpThumnbnail)
             .setFooter(createPvpFooter(this.pvpServerName))
             .setTimestamp();
 
-        return interaction.reply({
+        return interaction.editReply({
             embeds: [embed],
             files: [getServerLogo()]
         });

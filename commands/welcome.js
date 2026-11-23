@@ -1,10 +1,14 @@
 // Welcomes a newly joined Discord guild member.
-const { SlashCommandBuilder, MessageFlags, EmbedBuilder, AttachmentBuilder } = require('discord.js');
-const path = require('path');
+const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require('discord.js');
+const { hasAllowedRole, currentMember } = require('../features/message-builder/permissions.js');
+
+// Crow Control Emoji.
+const FOOTER_ICON_URL = 'https://cdn.discordapp.com/emojis/1571743936697860127.webp?size=64';
 
 class Welcome {
     constructor(config) {
         this.name = "welcome";
+        this.allowedRoles = [config.leaderRoleID, config.adminRoleID, config.officerRoleID].filter(Boolean);
         this.data = new SlashCommandBuilder()
             .setName('welcome')
             .setDescription('Welcome a guild member to the Discord server')
@@ -14,15 +18,15 @@ class Welcome {
     }
 
     async execute(interaction) {
+        if (!hasAllowedRole(currentMember(interaction), this.allowedRoles)) {
+            return interaction.reply({ content: '### ❌  No permission!', flags: MessageFlags.Ephemeral });
+        }
         const member = interaction.options.getMember('user');
         if (!member) {
             return interaction.reply({ content: '### ❌  User not found.', flags: MessageFlags.Ephemeral });
         }
 
         const total = interaction.guild.memberCount;
-        const logoPath = path.join(process.cwd(), 'images', 'cc_logo.webp');
-        const logoAttachment = new AttachmentBuilder(logoPath, { name: 'cc_logo.webp' });
-
         const welcomeEmbed = new EmbedBuilder()
             .setColor(0x5865F2)
             .setThumbnail(member.displayAvatarURL({ size: 256 }))
@@ -43,14 +47,14 @@ class Welcome {
             )
             .setFooter({
                 text: `Crow Control Server  •  ${total} members`,
-                iconURL: 'attachment://cc_logo.webp'
+                iconURL: FOOTER_ICON_URL
             })
             .setTimestamp();
 
         await interaction.reply({
             content: `### <:dark_murkrow:1565243892255694908>  Welcome to Crow Control, <@${member.id}> — We're happy to have you here!  🎉`,
             embeds: [welcomeEmbed],
-            files: [logoAttachment]
+            allowedMentions: { users: [member.id] }
         });
     }
 }

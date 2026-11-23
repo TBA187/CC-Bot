@@ -24,9 +24,19 @@ const IGN_DISPLAY_NAMES = new Map([
     ['gal1leo', 'Gal1leo']
 ]);
 
+const normalizedIgns = new Map();
+const NORMALIZED_IGN_CACHE_SIZE = 8192;
+
+// Every report is compared with all established opponent names, so the same names are normalized repeatedly.
 function normalizeIgn(value) {
-    const ign = String(value || '').trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}_.-]+$/gu, '').replace(/-+$/u, '');
-    return ign ? ign.toLocaleLowerCase('en-US') : null;
+    const text = String(value || '');
+    const cached = normalizedIgns.get(text);
+    if (cached !== undefined) return cached;
+    const ign = text.trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}_.-]+$/gu, '').replace(/-+$/u, '');
+    const normalized = ign ? ign.toLocaleLowerCase('en-US') : null;
+    if (normalizedIgns.size >= NORMALIZED_IGN_CACHE_SIZE) normalizedIgns.clear();
+    normalizedIgns.set(text, normalized);
+    return normalized;
 }
 
 function canonicalIgn(value) {
@@ -927,8 +937,8 @@ function extractScoutData(message = {}, options = {}) {
             normalizeIgn(item.ign) !== normalizeIgn(candidate.ign)
             && (obviousIgnTypo(item.ign, candidate.ign)
                 || normalizeIgn(item.ign)?.length >= 10
-                    && closeIgnSpelling(item.ign, candidate.ign)
-                    && normalizeIgn(ocrCandidate?.ign) === normalizeIgn(item.ign))
+                    && normalizeIgn(ocrCandidate?.ign) === normalizeIgn(item.ign)
+                    && closeIgnSpelling(item.ign, candidate.ign))
             && item.authorIds?.filter(id => id !== options.authorId).length >= 2);
         const establishedCurrent = options.knownIgnEvidence.some(item =>
             normalizeIgn(item.ign) === normalizeIgn(candidate.ign) && item.authorIds?.length >= 2);

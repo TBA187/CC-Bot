@@ -22,6 +22,7 @@ const { ScoutAuditLogger } = require('../features/pvp-scouting/ScoutAuditLogger.
 const { DiscordDiagnosticLogger } = require('../utils/discordDiagnostics.js');
 const { InteractionDiagnostics } = require('../utils/interactionDiagnostics.js');
 const { createDiscordTransport } = require('../utils/discordTransport.js');
+const { createCallbackRecovery } = require('../utils/interactionCallbackRecovery.js');
 const { RuntimeHealth } = require('../utils/runtimeHealth.js');
 const { MemberAuditHistory } = require('../utils/memberAuditHistory.js');
 const { sharedOcrWorkerPool } = require('../utils/runtimeMemoryOcr.js');
@@ -60,7 +61,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
             GatewayIntentBits.GuildVoiceStates
         ],
         partials: [Partials.GuildMember, Partials.User, Partials.Message, Partials.Reaction],
-        rest: { makeRequest: discordTransport.makeRequest }
+        rest: { makeRequest: createCallbackRecovery(discordTransport.makeRequest) }
     });
     const runtimeHealth = new RuntimeHealth({ client, ocrSnapshot: () => sharedOcrWorkerPool.healthSnapshot() });
     const memberHistory = new MemberAuditHistory({ db, shutdownSignal: lifecycle.signal,

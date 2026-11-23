@@ -60,6 +60,7 @@ class InteractionDiagnostics {
                 const start = this.clock();
                 const acknowledgement = { method, startedTick: start, localDelayMs: Math.max(0, start - state.receivedTick),
                     startAge: state.receivedAge + Math.max(0, start - state.receivedTick),
+                    files: Array.isArray(args[0]?.files) ? args[0].files.length : 0,
                     responses: 0, retries: 0, rateLimits: 0, retryAfterMs: 0 };
                 state.acknowledgement = acknowledgement;
                 const loopStart = this.eventLoopUtilization();
@@ -94,11 +95,12 @@ class InteractionDiagnostics {
 
     // Only delays inside the bot are actionable. Delivery to the bot and Discord's reply to the callback happen
     // outside it, so a successful acknowledgement slowed only by those stays in the logs. Without transport
-    // timings, the whole callback request counts as the bot's time.
+    // timings, the whole callback request counts as the bot's time. Discord replies to a callback only after its
+    // uploaded files arrive, so a file in the first response also counts as the bot's delay.
     slowReason(state, ack) {
         const discordReplyMs = ack.transport?.headersWaitMs ?? 0;
         const botMs = ack.endAge - state.receivedAge - discordReplyMs;
-        if (ack.localDelayMs >= 100 || botMs >= 500 || ack.eventLoopActiveMs >= 500 || ack.retries || ack.rateLimits) {
+        if (ack.files || ack.localDelayMs >= 100 || botMs >= 500 || ack.eventLoopActiveMs >= 500 || ack.retries || ack.rateLimits) {
             return SLOW_IN_BOT;
         }
         return state.receivedAge >= discordReplyMs ? ARRIVED_LATE : WAITED_ON_DISCORD;
@@ -137,7 +139,8 @@ class InteractionDiagnostics {
             `id ${interaction.id}`, `channel ${interaction.channelId || 'unknown'}`, `caller ${interaction.user?.id || 'unknown'}`,
             ...(context.server ? [`server ${context.server}`] : []), ...(context.targetId ? [`target ${context.targetId}`] : []),
             `${ms(state?.receivedAge)} ms old on arrival`,
-            ...(ack ? [`${ms(ack.localDelayMs)} ms before ${ack.method}`, `${ms(ack.durationMs)} ms awaiting acknowledgement`,
+            ...(ack ? [...(ack.files ? [`${ack.files} file(s) uploaded with ${ack.method}`] : []),
+                `${ms(ack.localDelayMs)} ms before ${ack.method}`, `${ms(ack.durationMs)} ms awaiting acknowledgement`,
                 `${ms(ack.endAge)} ms old after acknowledgement`, `${ms(ack.eventLoopActiveMs)} ms event loop active while awaiting`,
                 `HTTP ${ack.httpStatus || 'unknown'}`, `${ack.responses} HTTP response(s)`, `${ack.retries} transport/server retry(s)`,
                 `${ack.rateLimits} rate limit(s)`, `${ms(ack.retryAfterMs)} ms requested rate-limit wait`] : []),

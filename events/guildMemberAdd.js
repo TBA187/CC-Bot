@@ -23,7 +23,7 @@ module.exports = {
             if (!channel || !channel.isTextBased()) return;
 
             const total = member.guild.memberCount;
-            const bannerPath = path.join(process.cwd(), 'images', 'cc_banner.webp');
+            const bannerPath = path.join(__dirname, '../images/cc_banner.webp');
             const bannerAttachment = new AttachmentBuilder(bannerPath, { name: 'cc_banner.webp' });
 
             const welcomeHeader = new TextDisplayBuilder()
@@ -67,7 +67,8 @@ module.exports = {
             await channel.send({
                 components: [welcomeHeader, welcomeContainer],
                 files: [bannerAttachment],
-                flags: MessageFlags.IsComponentsV2
+                flags: MessageFlags.IsComponentsV2,
+                allowedMentions: { users: [member.id] }
             });
         } catch (err) {
             console.error('Welcome message failed:', err);

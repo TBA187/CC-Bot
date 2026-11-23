@@ -149,10 +149,9 @@ test('Notifications opens the existing command privately below settings, without
     const notifications = new Notifications({ notificationStore: store });
     f.commandMap.set('notifications', notifications);
     await f.command.handleButton(i);
-    assert.equal(i.calls.length, 1);
-    assert.equal(i.calls[0][0], 'reply');
+    assert.deepEqual(i.calls.map(call => call[0]), ['deferReply', 'editReply']);
     assert.equal(i.calls[0][1].flags, MessageFlags.Ephemeral);
-    assert.match(i.calls[0][1].embeds[0].toJSON().title, /Guild Notification Pings/u);
+    assert.match(i.calls[1][1].embeds[0].toJSON().title, /Guild Notification Pings/u);
     assert.equal(f.selected.size, 0);
 });
 

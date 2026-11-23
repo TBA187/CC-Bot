@@ -168,10 +168,8 @@ class Notifications {
             });
         }
 
-        return interaction.reply({
-            ...(await this.buildReply(interaction.user, null, interaction.id)),
-            flags: MessageFlags.Ephemeral
-        });
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        return interaction.editReply(await this.buildReply(interaction.user, null, interaction.id));
     }
 
     async handleSelect(interaction) {

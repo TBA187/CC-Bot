@@ -140,6 +140,22 @@ test('waiting for a connection or a busy event loop during the request still war
     }
 });
 
+test('a slow first response that uploads files warns and names the upload', async () => {
+    for (const { files, warned } of [{ files: [{ name: 'logo.webp' }], warned: true }, { files: [], warned: false }]) {
+        const f = fixture({ now: () => 10000 });
+        f.interaction.createdTimestamp = 10000 - 500;
+        timedDeferReply(f, { socketWait: 0, headersWait: 2000 });
+        f.interaction.reply = f.interaction.deferReply;
+        f.tracker.track(f.interaction);
+        await f.interaction.reply({ content: 'private text', files });
+        assert.equal(f.warnings.length, warned ? 1 : 0);
+        assert.equal(f.info.length, warned ? 0 : 1);
+        const message = [...f.warnings, ...f.info][0];
+        assert.equal(message.includes('1 file(s) uploaded with reply'), warned);
+        assert.doesNotMatch(message, /private text|logo\.webp/u);
+    }
+});
+
 test('fast responses remain quiet and later replies do not replace initial timings or saved state', async () => {
     const f = fixture();
     f.interaction.deferReply = async () => { f.advance(50); f.interaction.deferred = true; };

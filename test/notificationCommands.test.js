@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { MessageFlags } = require('discord.js');
 
 const Admin = require('../commands/admin.js');
 const Notifications = require('../commands/notifications.js');
@@ -81,6 +82,7 @@ test('/notifications shows global disabled state and selects existing subscripti
     const store = makeStore();
     const command = new Notifications({ notificationStore: store });
     let reply = null;
+    const responses = [];
 
     await command.execute({
         inGuild: () => true,
@@ -89,11 +91,16 @@ test('/notifications shows global disabled state and selects existing subscripti
             username: 'TestUser',
             displayAvatarURL: () => 'https://example.com/avatar.png'
         },
-        reply: async payload => {
+        deferReply: async payload => {
+            responses.push(['deferReply', payload]);
+        },
+        editReply: async payload => {
+            responses.push(['editReply']);
             reply = payload;
         }
     });
 
+    assert.deepEqual(responses, [['deferReply', { flags: MessageFlags.Ephemeral }], ['editReply']]);
     const embed = reply.embeds[0].toJSON();
     const menu = reply.components[0].components[0].toJSON();
     assert.equal(embed.title, 'Guild Notification Pings for TestUser');

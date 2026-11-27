@@ -178,13 +178,18 @@ test('saved alert lookups preserve Gold and Silver scope and edit revision owner
                 { alert_message_id: '1567422622671831201' }]];
         } };
         assert.deepEqual(await store.getReviewAlertIds({ messageId: 'root', sources: [{ messageId: 'child' }] }), ['1567422622671831201']);
-        assert.deepEqual(queries[0].params, [store.channelId, 'root', 'child', store.channelId, 'root', 'child']);
+        assert.deepEqual(queries[0].params, [store.channelId, 'root', 'child', 'root:over6', 'child:over6',
+            store.channelId, 'root', 'child']);
         assert.match(queries[0].sql, /pvp_scout_review_alerts/u);
         assert.match(queries[0].sql, /alerted_revision = revision/u);
         await store.getReviewAlertIds({ action: 'edit_accepted', messageId: 'child', editRevision: 4 });
         assert.deepEqual(queries[1].params, [store.channelId, 'child', 4]);
         assert.doesNotMatch(queries[1].sql, /pvp_scout_review_alerts/u);
         assert.match(queries[1].sql, /AND revision = \?/u);
+        // Separating a reply also answers the over-six alert of the report it left.
+        await store.getReviewAlertIds({ action: 'detached', messageId: 'reply', reportId: 'reply',
+            sources: [{ messageId: 'reply', before: { rootMessageId: 'root' }, after: { rootMessageId: 'reply' } }] });
+        assert.deepEqual(queries[2].params.slice(0, 4), [store.channelId, 'reply', 'reply:over6', 'root:over6']);
     }
 });
 

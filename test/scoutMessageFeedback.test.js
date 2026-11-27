@@ -191,6 +191,49 @@ test('feedback survives a helper restart and can be cleaned up after officer app
     assert.equal(f.states.get(ID).reaction, '👍');
 });
 
+test('an officer decision after the bot reply was deleted by hand still replaces the thumbs-down', async () => {
+    const f = fixture({ review_status: 'pending',
+        review_reason: 'Message and screenshot spell the IGN slightly differently; verify the image before choosing a spelling.' });
+    await f.feedback.refreshReport(ID, f.message, true);
+    assert.equal(f.states.get(ID).reaction, '👎');
+    f.windows.get(ID).status = 'escalated';
+    f.messages.delete('100');
+    Object.assign(f.rows.get(ID), { review_status: 'corrected', review_reason: null, reviewed_by_id: 'officer',
+        staffOverrides: { locked: true } });
+    await f.feedback.refreshReport(ID);
+    assert.deepEqual(f.states.get(ID), { message_id: ID, reaction: '👍', feedback_message_id: null });
+    assert.deepEqual(f.reacted.map(item => item.emoji), ['👎', '👍']);
+    assert.match(f.removed.at(-1), /%F0%9F%91%8E\/@me$/u);
+    assert.deepEqual([f.sent.length, f.deleted.length], [1, 0], 'no new reply, and nothing else is deleted');
+    assert.equal(f.windows.get(ID).status, 'resolved');
+});
+
+test('messages joined into one run keep a single reaction, on the last message that has one', async () => {
+    const TEAM = '1554691886654955682', OTHER = '1554691886654955683';
+    const posted = Date.now() - 3 * 86400000;
+    const f = fixture({ created_at: new Date(posted), attachments: [{ contentType: 'image/png' }] });
+    f.rows.set(TEAM, scout({ message_id: TEAM, root_message_id: ID, created_at: new Date(posted + 53_000),
+        classification: 'review', review_status: 'pending', opponent_ign: null, ign_normalized: null,
+        review_reason: 'Message looks like scouting information but the opponent IGN is unclear.' }));
+    f.rows.set(OTHER, scout({ message_id: OTHER, root_message_id: ID, author_id: 'another-member', created_at: new Date(posted + 90_000) }));
+    for (const id of [ID, TEAM, OTHER]) {
+        const message = f.messages.get(id) || f.source(id);
+        message.reactions.cache.set('👍', { me: true });
+        f.states.set(id, { message_id: id, reaction: '👍', feedback_message_id: null });
+    }
+    await f.feedback.refreshReport(TEAM);
+    assert.equal(f.states.has(ID), false, 'the screenshot gives its reaction up to the team posted below it');
+    assert.deepEqual([f.states.get(TEAM).reaction, f.states.get(OTHER).reaction], ['👍', '👍'], 'another member keeps their own');
+    assert.equal(f.removed.length, 1);
+    assert.match(f.removed[0], new RegExp(`/messages/${ID}/reactions/%F0%9F%91%8D/@me$`, 'u'));
+    assert.deepEqual([f.reacted.length, f.sent.length], [0, 0], 'old history gets no new reactions or replies');
+    // Only the earlier message had a reaction: it stays, since old history gets none added.
+    f.states.delete(TEAM);
+    f.states.set(ID, { message_id: ID, reaction: '👍', feedback_message_id: null });
+    await f.feedback.settleRuns(ID);
+    assert.equal(f.states.get(ID).reaction, '👍');
+});
+
 test('a missing feedback reply is recreated once, while unrelated saved IDs are protected', async t => {
     t.mock.method(console, 'warn', () => {});
     const f = fixture({ review_status: 'pending' });
@@ -688,7 +731,9 @@ test('a named follow-up clears earlier screenshot feedback when the grouped repo
     const followId = '1554691886654955699';
     f.rows.set(followId, scout({ message_id: followId, root_message_id: ID }));
     await f.feedback.refreshReport(followId, f.source(followId), true);
-    assert.equal(f.states.get(ID).reaction, '👍');
+    // The screenshot and its follow-up are one run, so only the follow-up shows the report's thumbs up.
+    assert.equal(f.states.has(ID), false);
+    assert.equal(f.states.get(followId).reaction, '👍');
     assert.deepEqual(f.deleted, ['100']);
     assert.equal(f.sent.length, 1);
 });

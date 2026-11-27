@@ -3,7 +3,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { MessageFlags } = require('discord.js');
+const { ButtonStyle, MessageFlags } = require('discord.js');
 const Scout = require('../commands/scout.js');
 const { SERVERS } = require('../features/pvp-scouting/ScoutServerSettings.js');
 
@@ -111,6 +111,85 @@ function serverSelect(payload, value, options = {}) {
     return interaction({ customId: payload.components[0].toJSON().components[0].custom_id, values: [value], ...options });
 }
 
+const REPLY_ID = '1600000000000000001';
+const TOP_URL = `https://discord.com/channels/${GUILD_ID}/${CHANNELS.gold}/${REPLY_ID}`;
+
+// Gives the Gold archive enough six-Pokémon reports for team pages taller than a screen.
+function withLongReports(f, count) {
+    const { roots } = f.contexts[0].store;
+    const team = ['Charizard: Roost', 'Slowbro: Scald', 'Garchomp: Earthquake', 'Tyranitar: Pursuit', 'Gengar: Shadow Ball',
+        'Scizor: Bullet Punch'].map(row => `- ${row}`).join('\n');
+    for (let index = roots.length; index < count; index++) {
+        const id = String(1500000000000000100n + BigInt(index));
+        roots.push({ ...roots[0], message_id: id, root_message_id: id, team_text: team, message_content: team,
+            created_at: new Date(Date.UTC(2026, 7, 28 - index, 10)), source_url: `https://discord.com/channels/${GUILD_ID}/${CHANNELS.gold}/${id}` });
+    }
+    return f;
+}
+
+function lookupInteraction(options = {}) {
+    const i = interaction(options);
+    i.channelId = CHANNELS.gold;
+    i.fetchReply = async () => { i.calls.push(['fetchReply']); return { id: REPLY_ID }; };
+    return i;
+}
+
+const rowLabels = payload => payload.components.map(row => row.toJSON().components.map(control => control.label || control.placeholder));
+const goToTop = payload => buttons(payload).find(control => control.label === 'Go to Top');
+
+test('short /scout team lists have no Go to Top button and do not fetch their reply', async () => {
+    const f = fixture(), open = lookupInteraction();
+    await f.command.execute(open);
+    const page = lastEdit(open);
+    assert.equal(goToTop(page), undefined);
+    assert.equal('goToTop' in page, false);
+    assert.ok(!open.calls.some(([action]) => action === 'fetchReply'));
+});
+
+test('a long one-page /scout team list gets a second button row holding only Go to Top', async () => {
+    const f = withLongReports(fixture(), 6), open = lookupInteraction();
+    await f.command.execute(open);
+    const page = lastEdit(open);
+    assert.deepEqual(rowLabels(page).slice(1), [['Search', 'Sort', 'Images', 'Detailed View', 'Add Scout Report'], ['Go to Top']]);
+    const { style, url, emoji } = goToTop(page);
+    assert.deepEqual([style, url, emoji.name], [ButtonStyle.Link, TOP_URL, '⬆️']);
+    assert.equal('goToTop' in page, false);
+});
+
+test('Go to Top ends the page buttons on long team pages, links to the list message and stays off Detailed View', async () => {
+    const f = withLongReports(fixture(), 16), open = lookupInteraction();
+    await f.command.execute(open);
+    const first = lastEdit(open);
+    assert.deepEqual(rowLabels(first)[2], ['Previous Page', 'Next Page', 'Go to Top']);
+    assert.equal(goToTop(first).url, TOP_URL);
+
+    const message = { id: REPLY_ID, components: first.components };
+    const next = lookupInteraction({ customId: buttons(first).find(control => control.label === 'Next Page').custom_id, message });
+    await f.command.handleButton(next);
+    const second = lastEdit(next);
+    assert.match(second.embeds.at(-1).toJSON().footer.text, /Page 2 of 2/u);
+    assert.deepEqual(rowLabels(second)[2], ['Previous Page', 'Next Page', 'Go to Top']);
+    assert.equal(goToTop(second).url, TOP_URL);
+
+    const detailed = lookupInteraction({ customId: buttons(first).find(control => control.label === 'Detailed View').custom_id, message });
+    await f.command.handleButton(detailed);
+    assert.equal(goToTop(lastEdit(detailed)), undefined);
+    assert.ok(![open, next, detailed].some(i => i.calls.some(([action, payload]) => action === 'editReply' && 'goToTop' in payload)));
+});
+
+test('a long /scout team list leaves Go to Top out when its reply cannot be fetched', async t => {
+    const warnings = [];
+    t.mock.method(console, 'warn', message => warnings.push(message));
+    const f = withLongReports(fixture(), 6), open = lookupInteraction();
+    open.fetchReply = async () => { throw new Error('Unknown Webhook'); };
+    await f.command.execute(open);
+    const page = lastEdit(open);
+    assert.equal(goToTop(page), undefined);
+    assert.equal('goToTop' in page, false);
+    assert.ok(page.embeds.length > 0);
+    assert.deepEqual(warnings, ['[CC LOG] /scout could not add the Go to Top button: Unknown Webhook']);
+});
+
 test('scout registers all three server options while retaining required IGN autocomplete', () => {
     const { command } = fixture();
     const options = command.data.toJSON().options;
@@ -175,7 +254,44 @@ test('explicit first-use confirmation offers selected and alternative servers, a
         assert.match(lastEdit(click).embeds[0].toJSON().title, /PvP Scout Report — SameOpponent/u);
         assert.ok(f.reads.length, 'saving setup opens the selected IGN immediately');
         assert.equal(lastEdit(click).components[0].toJSON().components[0].options.find(option => option.default).value, selected);
+        const [action, feedback] = click.calls.at(-1);
+        assert.equal(action, 'followUp', 'the confirmation follows the opened report');
+        assert.equal(feedback.flags, MessageFlags.Ephemeral);
+        assert.equal(feedback.content,
+            `### ${SERVERS[selected].markup} ${SERVERS[selected].label}${selected === 'cross' ? '' : ' Server'} selected ✅`);
     }
+});
+
+test('changing the default server from a /scout page confirms the new server privately', async () => {
+    for (const [saved, chosen, expected] of [
+        ['gold', 'silver', `### Server changed from **Gold** to ${SERVERS.silver.markup} **Silver**`],
+        ['silver', 'cross', `### Server changed from **Silver** to ${SERVERS.cross.markup} **Cross Server**`],
+        ['gold', 'gold', `### ${SERVERS.gold.markup} Gold Server selected ✅`]
+    ]) {
+        const f = fixture(saved), open = interaction(); await f.command.execute(open);
+        const payload = lastEdit(open), message = { id: 'setup-look-up', components: payload.components };
+        const choose = serverSelect(payload, 'default', { message });
+        await f.command.handleSelect(choose);
+        const setup = choose.calls.find(([action]) => action === 'followUp')[1];
+        const button = buttons(setup).find(control => control.custom_id.split(':')[3] === chosen);
+        const click = interaction({ customId: button.custom_id });
+        await f.command.handleButton(click);
+        assert.equal(f.preferences.get(USER_ID), chosen);
+        assert.deepEqual(click.calls.filter(([action]) => action === 'followUp'),
+            [['followUp', { content: expected, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }]]);
+    }
+});
+
+test('a default server that saved but whose report could not open sends no success confirmation', async t => {
+    t.mock.method(console, 'error', () => {});
+    const f = fixture(null);
+    f.contexts[0].store.searchRootsAndSources = async () => { throw new Error('Archive offline'); };
+    const setup = f.command.serverSetupPayload(interaction(), null, 'SameOpponent');
+    const click = interaction({ customId: buttons(setup)[0].custom_id });
+    await f.command.handleButton(click);
+    assert.equal(f.preferences.get(USER_ID), 'gold');
+    const replies = click.calls.filter(([action]) => action === 'followUp').map(([, payload]) => payload.content);
+    assert.deepEqual(replies, ['Your default server was saved, but the scout reports could not load. Use `/scout` again.']);
 });
 
 test('failed first-use selection returns private feedback and retains the setup controls', async t => {
@@ -813,16 +929,17 @@ test('Highest PvP Rating puts unrated reports last and preserves its order in De
     assert.match(lastEdit(details).embeds[0].toJSON().footer.text, new RegExp(roots[1].message_id, 'u'));
 });
 
-test('Detailed View always shows More Images and enables it only for additional screenshots', async () => {
+test('Detailed View shows More Images only when the report has more than one screenshot', async () => {
     const f = fixture(), view = f.command.viewFor('gold');
-    for (const count of [0, 1, 2]) {
+    for (const count of [0, 1, 2, 3]) {
         const root = f.contexts[0].store.roots[0];
         root.attachments = Array.from({ length: count }, (_, index) => ({ name: `team${index}.png`, contentType: 'image/png',
             url: `https://example.com/team${index}.png` }));
         const payload = await view.payloadFor('SameOpponent', 0, USER_ID);
         const row = payload.components[1].toJSON().components;
-        assert.deepEqual(row.map(button => button.label), ['Back', 'Search', 'Sort', 'More Images', 'Add Scout Report']);
-        assert.equal(row.find(button => button.label === 'More Images').disabled, count < 2);
+        assert.deepEqual(row.map(button => button.label), count > 1
+            ? ['Back', 'Search', 'Sort', 'More Images', 'Add Scout Report'] : ['Back', 'Search', 'Sort', 'Add Scout Report']);
+        if (count > 1) assert.equal(row.find(button => button.label === 'More Images').disabled, false);
     }
 });
 
@@ -950,8 +1067,9 @@ test('dropdown server changes preserve Detailed View and its controls', async ()
     const payload = lastEdit(switcher);
     assert.equal(payload.embeds[0].toJSON().color, SERVERS.silver.color);
     assert.ok(payload.embeds[0].toJSON().title.startsWith(SERVERS.silver.markup));
+    // These reports have no screenshots, so Detailed View has no More Images button.
     assert.deepEqual(payload.components[1].toJSON().components.map(button => button.label),
-        ['Back', 'Search', 'Sort', 'More Images', 'Add Scout Report']);
+        ['Back', 'Search', 'Sort', 'Add Scout Report']);
     assert.match(payload.embeds[0].toJSON().footer.text, /Scout 1 of 2/u);
     assert.deepEqual(f.writes, []);
 });

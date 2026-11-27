@@ -263,6 +263,36 @@ test('adding an archived message by ID opens a confirmation with the correct tar
     assert.equal(f.state.rows.get(REPLY).root_message_id, TARGET);
 });
 
+test('officer source changes refresh the public reaction, and a stale menu is refused without a staff warning', async t => {
+    const f = fixture(), refreshed = [];
+    const ingestor = { enqueue: task => task(), refreshMessageFeedback: async id => { refreshed.push(id); } };
+    const m = new ScoutSourceManager({ pvpScoutStore: f.store, pvpScoutIngestor: ingestor, officerRoleID: 'officer' });
+    const report = await m.admin.get(ROOT);
+    const edit = interaction(m.modal(OFFICER, report, 'edit').toJSON().custom_id,
+        { ign: 'Blacku', team: '- Gliscor: Toxic, Protect' });
+    await m.handleInteraction(edit);
+    await new Promise(setImmediate);
+    assert.equal(f.state.rows.get(ROOT).review_status, 'corrected');
+    assert.deepEqual(refreshed, [ROOT], 'the corrected report gets its thumbs-up and loses the correction reply');
+    // A move refreshes the moved source, the report it left and the report it joined.
+    refreshed.length = 0;
+    const move = interaction(m.modal(OFFICER, await m.admin.get(REPLY), 'move').toJSON().custom_id, { target: TARGET });
+    await m.handleInteraction(move);
+    await m.handleInteraction(interaction(component(move.calls.at(-1)[1], 'Attach').custom_id));
+    await new Promise(setImmediate);
+    assert.deepEqual(refreshed, [REPLY, ROOT, TARGET]);
+    // The first menu was opened before both changes.
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const logs = t.mock.method(console, 'log', () => {});
+    refreshed.length = 0;
+    const stale = interaction(m.modal(OFFICER, report, 'edit').toJSON().custom_id, { ign: 'Blacku' });
+    await m.handleInteraction(stale);
+    assert.match(stale.calls.at(-1)[1].content, /changed while the menu was open/u);
+    assert.equal(warnings.mock.callCount(), 0);
+    assert.equal(logs.mock.callCount(), 1);
+    assert.deepEqual(refreshed, []);
+});
+
 test('new source-management actions have timestamped logo audit embeds with before/after grouping', () => {
     const payload = auditPayload({ action: 'attached', actorId: OFFICER, messageId: REPLY, reportId: TARGET,
         sources: [{ messageId: REPLY, before: { rootMessageId: ROOT, ign: 'Blacku' }, after: { rootMessageId: TARGET, ign: 'Vegeta111' } }] });

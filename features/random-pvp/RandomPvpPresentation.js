@@ -2,9 +2,9 @@
 'use strict';
 
 const {
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, MessageFlags, SeparatorBuilder, SeparatorSpacingSize,
-    TextDisplayBuilder, escapeMarkdown
+    ActionRowBuilder, ContainerBuilder, MessageFlags, SeparatorBuilder, SeparatorSpacingSize, TextDisplayBuilder, escapeMarkdown
 } = require('discord.js');
+const { goToTopButton, isLongText } = require('../../utils/goToTop.js');
 const { CROW_CONTROL_BRANDING_COLOR } = require('../message-builder/draft.js');
 
 const ACCENT_COLOR = Number.parseInt(CROW_CONTROL_BRANDING_COLOR.slice(1), 16);
@@ -28,8 +28,6 @@ const FOOTER_COMPONENTS = 4;
 // Every card leaves room for the footer, so the last card never has to move to another message.
 const CARD_TEXT = MAX_MESSAGE_TEXT - 150;
 const CARD_COMPONENTS = MAX_MESSAGE_COMPONENTS - FOOTER_COMPONENTS;
-// Lookups taller than about one screen of text get a Go to Top button.
-const LONG_LOOKUP_LINES = 30;
 
 const text = value => escapeMarkdown(String(value));
 
@@ -46,8 +44,7 @@ function setText(set, icon) {
 
 // A "Go to Top" button is added to the last message of a multi-message lookup.
 function topButtonRow(topUrl) {
-    return new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(topUrl).setLabel('Go to Top').setEmoji('⬆️'));
+    return new ActionRowBuilder().addComponents(goToTopButton(topUrl));
 }
 
 // Variants follow the default sets under their own name, set off by a wide divider, and a thin divider separates
@@ -113,10 +110,8 @@ function buildSetMessages(entries, setCount, { topUrl = null, icon = () => null 
 // A lookup split over several messages, or one taller than about a screen, gets a Go to Top button.
 function needsTopLink(messages) {
     if (messages.length > 1) return true;
-    const lines = messages.flatMap(message => message.components)
-        .flatMap(container => container.toJSON().components)
-        .reduce((total, item) => total + (item.content ? item.content.split('\n').length : 0), 0);
-    return lines >= LONG_LOOKUP_LINES;
+    return isLongText(messages.flatMap(message => message.components)
+        .flatMap(container => container.toJSON().components).map(item => item.content));
 }
 
 module.exports = {

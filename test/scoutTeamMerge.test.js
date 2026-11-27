@@ -206,12 +206,48 @@ function readName(name, confidence = 0.86, knownIgnEvidence = []) {
         { knownIgnEvidence, ocrResults: [{ attachmentId: 'image', focusedIgn: name, focusedConfidence: confidence,
             focusedSource: 'result_card_ocr', cardRect: { left: 0, top: 0, width: 500, height: 200 }, text: `${name} K.O.` }] });
 }
-test('a full typed scout wins over a weak close OCR misspelling, while real conflicts still need review', () => {
+test('a typed scout wins over an OCR lookalike misreading, while real conflicts still need review', () => {
     const weak = readName('Normatlthing');
     assert.equal(weak.ign, 'Normalthing');
     assert.equal(weak.rating, 253);
     assert.equal(weak.reviewStatus, 'not_required');
     assert.equal(readName('DifferentOpponent').reviewStatus, 'pending');
-    assert.equal(readName('Normatlthing', 0.91).reviewStatus, 'pending');
+    // Repeated passes repeat the same lookalike misreading, so a strong read does not outweigh the typed name.
+    const strong = readName('Normatlthing', 0.91);
+    assert.deepEqual([strong.ign, strong.reviewStatus], ['Normalthing', 'not_required']);
+    // A different letter that is not an OCR lookalike is still a spelling conflict for an officer.
+    assert.equal(readName('Normalshing', 0.91).reviewStatus, 'pending');
     assert.equal(readName('Normatlthing', 0.86, [{ ign: 'Normatlthing', authorIds: ['one', 'two'] }]).ign, 'Normatlthing');
+});
+
+test('Porygon, Porygon2 and Porygon-Z are three Pokémon, while forms such as Mega Charizard X join their Pokémon', () => {
+    const { mergeTeamLines, teamMergeNotice } = require('../features/pvp-scouting/ScoutTeamMerge.js');
+    const { sameTeamSpecies } = require('../features/pvp-scouting/PokemonTeamParser.js');
+    for (const [left, right] of [['Porygon', 'Porygon2'], ['Porygon', 'Porygon-Z'], ['Porygon2', 'Porygon-Z']]) {
+        assert.equal(sameTeamSpecies(left, right), false, `${left}/${right}`);
+        assert.equal(sameTeamSpecies(right, left), false, `${right}/${left}`);
+    }
+    assert.equal(sameTeamSpecies('Charizard', 'Charizard-Mega-X'), true);
+    assert.equal(sameTeamSpecies('Rotom', 'Rotom-Wash'), true);
+    const merged = mergeTeamLines(['- Porygon: Trick Room', '- Porygon2: Recover', '- Porygon-Z: Hyper Beam']);
+    assert.equal(merged.teamText, '- Porygon: Trick Room\n- Porygon2: Recover\n- Porygon-Z: Hyper Beam');
+    // A reply's Porygon beside the report's Porygon2 is a seventh Pokémon that needs source review.
+    const team = ['- Bronzong: Trick Room', '- Ursaluna: Facade', '- Cresselia', '- Porygon2: Recover', '- Marowak-Alola',
+        '- Mega Mawile: Brick Break'];
+    const over = mergeTeamLines([...team, '- Porygon: Hidden Power Fire']);
+    assert.deepEqual(over.overflow, ['- Porygon: Hidden Power Fire']);
+    assert.notEqual(teamMergeNotice(over), '');
+});
+
+test('merged rows keep remarks in brackets after the moves and show Z-Move without a label', () => {
+    assert.equal(mergeTeamLines(['- Landorus (Item: Rocky Helmet): Stealth Rock (defensive set)', '- Landorus: Earthquake (slow)',
+        '- Kyurem-Black (Other: Z-Move): Freeze Shock', '- Kommo-o (Z-Move)', '- Kommo-o: Clanging Scales']).teamText,
+    ['- Landorus (Item: Rocky Helmet): Stealth Rock, Earthquake (defensive set, slow)', '- Kyurem-Black (Z-Move): Freeze Shock',
+        '- Kommo-o (Z-Move): Clanging Scales'].join('\n'));
+});
+
+test('a set written as ??? adds nothing beside another source of the same Pokémon', () => {
+    assert.equal(mergeTeamLines(['- Serperior ???', '- Serperior (Item: Leftovers): Leaf Storm, Glare']).teamText,
+        '- Serperior (Item: Leftovers): Leaf Storm, Glare');
+    assert.equal(mergeTeamLines(['- Serperior ???']).teamText, '- Serperior ???');
 });

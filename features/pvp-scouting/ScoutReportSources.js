@@ -137,6 +137,22 @@ function teamDisplayText(team, ign) {
     return formatted;
 }
 
+const EMPTY_TEAM_LINE = /^(?:[-—–\s]*|\*?none\*?|n\/?a|null)$/iu;
+
+// The team that /scout shows for a report: the team rows of each visible source, merged by Pokémon.
+function reportTeam(root, sources) {
+    const lines = [];
+    for (const source of partitionReportSources(root, sources).visibleSources) {
+        const { teamText, notes } = reportSourceDetails(source, root.opponent_ign, root);
+        const team = teamDisplayText(teamText, root.opponent_ign).trim();
+        if (!team || !(source.review_status === 'corrected' || teamText !== notes || !notes) || EMPTY_TEAM_LINE.test(team)) continue;
+        for (const line of team.split(/\r?\n/u).map(value => value.trim()).filter(Boolean)) {
+            if (!EMPTY_TEAM_LINE.test(line)) lines.push(/^[-•]\s/u.test(line) ? line.replace(/^•/u, '-') : `- ${line}`);
+        }
+    }
+    return mergeTeamLines(lines);
+}
+
 function reportHasTeam(root, sources) {
     return partitionReportSources(root, sources).visibleSources.some(source => {
         const { teamText, notes } = reportSourceDetails(source, root.opponent_ign, root);
@@ -149,4 +165,5 @@ function reportHasTeam(root, sources) {
     });
 }
 
-module.exports = { mergeOriginalReport, partitionReportSources, reportSourceDetails, reportHasTeam, sameAuthor, teamDisplayText };
+module.exports = { mergeOriginalReport, partitionReportSources, reportSourceDetails, reportHasTeam, reportTeam, sameAuthor,
+    teamDisplayText };

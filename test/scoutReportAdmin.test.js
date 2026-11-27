@@ -309,3 +309,65 @@ test('accepting a typo preserves the posted date and screenshot URLs and logs on
     assert.deepEqual(fields.map(field => field.name), ['Stored message text']);
     assert.match(fields[0].value, /^```diff/u);
 });
+
+test('saving or deleting in Scout Reports refreshes the public reaction, and a stale menu is no staff warning', async t => {
+    const { ScoutReportManager } = require('../features/pvp-scouting/ScoutReportManager.js');
+    const f = fixture(), refreshed = [];
+    const manager = new ScoutReportManager(f.store, 'silver', { refreshMessageFeedback: async id => { refreshed.push(id); } });
+    manager.detailPanel = async () => ({ content: null, embeds: [], components: [] });
+    manager.listPanel = async () => ({ content: null, embeds: [], components: [] });
+    const report = await manager.admin.get(ROOT);
+    const child = report.sources.find(source => source.message_id === CHILD);
+    const session = { kind: 'detail', reportId: ROOT, query: '', page: 0, report, source: child, index: 1, versions: f.versions() };
+    const token = manager.editModal(OFFICER, session, 'details').toJSON().custom_id.split(':')[3];
+    const replies = [];
+    const values = { ign: 'Blacku', rating: '300', team: '- Tornadus: Hurricane', notes: '' };
+    await manager.handleModal({ user: { id: OFFICER }, fields: { getTextInputValue: name => values[name] ?? '' },
+        async deferReply() {}, async editReply(payload) { replies.push(payload); } }, OFFICER, token);
+    await new Promise(setImmediate);
+    assert.match(replies.at(-1).content, /Scout report saved/u);
+    assert.deepEqual(refreshed, [CHILD, ROOT]);
+    const button = calls => ({ customId: 'scout-settings:reports-confirm-delete', user: { id: OFFICER }, guild: null,
+        message: { id: 'panel', components: [] }, async deferUpdate() {}, async editReply(payload) { calls.push(payload); },
+        async followUp(payload) { calls.push(payload); } });
+    // A delete confirmed from a menu opened before the edit is refused privately.
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const logs = t.mock.method(console, 'log', () => {});
+    refreshed.length = 0;
+    const staleCalls = [];
+    const staleToken = manager.remember(OFFICER, { kind: 'delete', reportId: ROOT, query: '', page: 0, report, versions: session.versions });
+    await manager.handleButton(button(staleCalls), OFFICER, 'reports-confirm-delete', [staleToken]);
+    assert.match(staleCalls.at(-1).content, /changed while your form was open/u);
+    assert.deepEqual([warnings.mock.callCount(), logs.mock.callCount(), refreshed.length], [0, 1, 0]);
+    const current = await manager.admin.get(ROOT);
+    const deleteToken = manager.remember(OFFICER, { kind: 'delete', reportId: ROOT, query: '', page: 0, report: current,
+        versions: f.versions() });
+    await manager.handleButton(button([]), OFFICER, 'reports-confirm-delete', [deleteToken]);
+    await new Promise(setImmediate);
+    assert.equal(f.state.rows.get(ROOT).is_deleted, 1);
+    assert.deepEqual(refreshed, [ROOT, CHILD], 'deleted reports lose their public reaction');
+});
+
+test('renaming a report to a new spelling of a known opponent warns the officer in Scout Reports', async () => {
+    const { ScoutReportManager } = require('../features/pvp-scouting/ScoutReportManager.js');
+    const rename = async (ign, rating = '300') => {
+        const f = fixture();
+        f.store.knownIgnEvidence = async () => [{ ign: 'Osqiir93', authorIds: ['scout-a', 'scout-b'] }, { ign: 'Blacku', authorIds: ['scout-a'] }];
+        const manager = new ScoutReportManager(f.store, 'silver', null);
+        manager.detailPanel = async () => ({ content: null, embeds: [], components: [] });
+        const report = await manager.admin.get(ROOT);
+        const session = { kind: 'detail', reportId: ROOT, query: '', page: 0, report, source: report.root, index: 0, versions: f.versions() };
+        const token = manager.editModal(OFFICER, session, 'details').toJSON().custom_id.split(':')[3];
+        const values = { ign, rating, team: '- Tornadus: Hidden Power Ice', notes: '' }, replies = [];
+        await manager.handleModal({ user: { id: OFFICER }, fields: { getTextInputValue: name => values[name] ?? '' },
+            async deferReply() {}, async editReply(payload) { replies.push(payload); } }, OFFICER, token);
+        return replies.at(-1).content;
+    };
+    const warned = await rename('Osquiir93');
+    assert.match(warned, /^Scout report saved\./u);
+    assert.match(warned, /no other report for this opponent, but it has \*\*Osqiir93\*\* \(2 scouts\)/u);
+    assert.match(warned, new RegExp(`edit report \`${ROOT}\` in \`/scout-settings\``, 'u'));
+    for (const content of [await rename('Osqiir93'), await rename('SomeoneElse'), await rename('Blacku', '310')]) {
+        assert.doesNotMatch(content, /⚠️/u);
+    }
+});

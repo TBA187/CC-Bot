@@ -23,12 +23,14 @@ const { matchSpeciesHeading, nameKey, recognizedTerms } = require('../features/p
 const { authorDisplays } = require('../features/pvp-scouting/ScoutAuthorDisplay.js');
 const { downloadImageAttachment, refreshImageAttachments, reuseFreshImageAttachments,
     imageAttachment, uniqueImageAttachments: uniqueImages, sameImageUrl, urlIsFresh } = require('../features/pvp-scouting/ScoutImageUrls.js');
-const { partitionReportSources, reportSourceDetails, sameAuthor, teamDisplayText } = require('../features/pvp-scouting/ScoutReportSources.js');
+const { partitionReportSources, reportSourceDetails, reportTeam, sameAuthor, teamDisplayText } = require('../features/pvp-scouting/ScoutReportSources.js');
 const { mergeTeamLines, teamMergeNotice } = require('../features/pvp-scouting/ScoutTeamMerge.js');
 const { isButtonLoading } = require('../utils/interactionLoading.js');
-const { scoutPayload, withScoutLoading } = require('../features/pvp-scouting/ScoutPresentation.js');
+const { scoutPayload, withGoToTop, withScoutLoading } = require('../features/pvp-scouting/ScoutPresentation.js');
+const { isLongText } = require('../utils/goToTop.js');
 const { packTeamPages } = require('../features/pvp-scouting/ScoutTeamPages.js');
-const { SERVERS, ScoutServerSettings, canUseGuildSettings, logServerSelectionFailure, serverSelectionFailureMessage } = require('../features/pvp-scouting/ScoutServerSettings.js');
+const { SERVERS, ScoutServerSettings, canUseGuildSettings, logServerSelectionFailure, selectionFeedback,
+    serverSelectionFailureMessage } = require('../features/pvp-scouting/ScoutServerSettings.js');
 const { bindServer } = require('../features/pvp-scouting/ScoutStaffServers.js');
 const { ScoutArchiveView, utcDate: ratingDate, reportServer, reportRating: savedPvpRating, sortReports } = require('../features/pvp-scouting/ScoutArchiveView.js');
 const { detailQuery, matchesDetails, reportDateRange, suggestionLabel } = require('../features/pvp-scouting/ScoutSearch.js');
@@ -49,6 +51,7 @@ const SORTS = Object.freeze({ newest: 'Newest Scouts', oldest: 'Oldest Scouts', 
     gold: 'Gold Server first', silver: 'Silver Server first', alternating: 'Alternating between both servers' });
 const MAX_DESCRIPTION = 3900;
 const HISTORY_PAGE_SIZE = 10;
+const TEAM_NOTES_MAX = 300;
 const RESULT_CACHE_MS = 15_000;
 const RESULT_CACHE_SIZE = 25;
 const AUTOCOMPLETE_REPLY_BY_MS = 2500;
@@ -121,21 +124,29 @@ function reportedTitle(count, noun, ign) {
     return `${count ? `Last ${count}` : 'No'} Reported ${noun}s — ${ign}`;
 }
 
+// The report's notes as one small line under its team. Their own line breaks become separators, and long notes are
+// shortened because Detailed View shows them in full.
+// A comma or semicolon that separated a note from the scout details before it is left out.
+function teamNotesLine(notes) {
+    const text = notes.join('\n').split(/\n+/u).map(line => line.trim().replace(/^[,;]+\s*/u, '').replace(/\s*[,;]+$/u, ''))
+        .filter(Boolean).join(' • ');
+    if (!text) return '';
+    return `-# **Note:** ${text.length > TEAM_NOTES_MAX ? `${text.slice(0, TEAM_NOTES_MAX - 1).trimEnd()}…` : text}`;
+}
+
 function historyData(results) {
     const teams = [];
     for (const { root, sources } of results) {
         const { visibleSources } = partitionReportSources(root, sources);
-        const lines = [];
+        const notes = [];
         for (const source of visibleSources) {
-            const { team, hasTeam } = sourceTeamDetails(source, root.opponent_ign, root);
-            if (!hasTeam || /^(?:[-—–\s]*|\*?none\*?|n\/?a|null)$/iu.test(team)) continue;
-            for (const line of team.split(/\r?\n/u).map(value => value.trim()).filter(Boolean)) {
-                if (/^(?:[-—–\s]*|\*?none\*?|n\/?a|null)$/iu.test(line)) continue;
-                lines.push(/^[-•]\s/u.test(line) ? line.replace(/^•/u, '-') : `- ${line}`);
+            const { notes: sourceNotes, noteValue, teamValue } = sourceTeamDetails(source, root.opponent_ign, root);
+            if (sourceNotes && noteValue !== teamValue && !justIgn(sourceNotes, root.opponent_ign) && !notes.includes(sourceNotes)) {
+                notes.push(sourceNotes);
             }
         }
-        const merged = mergeTeamLines(lines);
-        if (merged.teamText) teams.push({ root, sources: visibleSources, rawTeam: merged.teamText,
+        const merged = reportTeam(root, sources);
+        if (merged.teamText) teams.push({ root, sources: visibleSources, rawTeam: merged.teamText, notes: teamNotesLine(notes),
             team: [boldTeamNames(merged.teamText), ...merged.unassigned, teamMergeNotice(merged)].filter(Boolean).join('\n') });
     }
     teams.sort((a, b) => (new Date(b.root.created_at).getTime() || 0) - (new Date(a.root.created_at).getTime() || 0)
@@ -248,7 +259,7 @@ function averagePvpRatingDescription(results) {
     // Count each grouped report once; continuations and replies are its sources.
     const reports = [...new Map(results.map(item => [String(item.root.message_id), item.root])).values()];
     const rated = reports.filter(root => savedPvpRating(root) !== null);
-    if (!rated.length) return '**Average PvP Rating:** *No PvP ratings have been reported yet.*';
+    if (!rated.length) return '';
     const average = Math.round(rated.reduce((sum, root) => sum + savedPvpRating(root), 0) / rated.length);
     const dates = rated.map(root => ratingDate(root.created_at)).filter(Boolean).sort();
     const range = dates.length ? `\u2002(${dates[0]}${dates.length > 1 ? ` — ${dates[dates.length - 1]}` : ''})` : '';
@@ -264,29 +275,30 @@ function lastPvpRatingDescription(results) {
     return latest ? `- **Last reported PvP Rating:** **${savedPvpRating(latest)}**${ratingDate(latest.created_at) ? ` (${ratingDate(latest.created_at)})` : ''}` : '';
 }
 
+// Only servers with a reported rating are listed, and a section without any is left out.
 function crossRatingDescription(results, includeLatest = false) {
-    const summaries = ['**Average PvP Rating:**'];
+    const averages = [];
     const latest = [];
     for (const key of ['gold', 'silver']) {
         const reports = results.filter(item => reportServer(item.root) === key);
         const server = SERVERS[key];
-        const average = averagePvpRatingDescription(reports)
-            .replace(/^- \*\*Average PvP Rating:\*\* /u, '').replace(/^\*\*Average PvP Rating:\*\* /u, '')
-            .replace(/reported in (\d+) of/u, 'reported in **$1** of');
-        summaries.push(`- ${server.markup} ${server.label}: ${average}`);
-        const rating = lastPvpRatingDescription(reports).replace(/^- \*\*Last reported PvP Rating:\*\* /u, '');
-        latest.push(`- ${server.markup} ${server.label}: ${rating || '*No PvP ratings have been reported yet.*'}`);
+        const average = averagePvpRatingDescription(reports);
+        if (average) averages.push(`- ${server.markup} ${server.label}: ${average.replace(/^- \*\*Average PvP Rating:\*\* /u, '')}`);
+        const rating = lastPvpRatingDescription(reports);
+        if (rating) latest.push(`- ${server.markup} ${server.label}: ${rating.replace(/^- \*\*Last reported PvP Rating:\*\* /u, '')}`);
     }
-    return summaries.join('\n') + (includeLatest ? `\n\n**Last reported PvP Rating:**\n${latest.join('\n')}` : '');
+    return [averages.length ? ['**Average PvP Rating:**', ...averages].join('\n') : '',
+        includeLatest && latest.length ? ['**Last reported PvP Rating:**', ...latest].join('\n') : '']
+        .filter(Boolean).join('\n\n');
 }
 
-function historyTeamBlock({ root, team, credits = '' }, cross = false) {
+function historyTeamBlock({ root, team, notes = '', credits = '' }, cross = false) {
     const time = new Date(root.created_at).getTime();
     let date = Number.isFinite(time) ? `<t:${Math.floor(time / 1000)}:F>` : 'Unknown date';
     const rating = savedPvpRating(root);
     if (rating !== null) date += ` — PvP Rating: **${rating}**`;
     if (cross) date = `${SERVERS[reportServer(root)].markup} ${date}`;
-    const full = `${date}\n${team}\n${credits}`;
+    const full = `${date}\n${team}\n${notes ? `${notes}\n` : ''}${credits}`;
     if (full.length <= 4096) return full;
     // One team cannot span descriptions. Keep its source links available when
     // even a dedicated embed cannot hold the complete date/team/credit block.
@@ -590,22 +602,25 @@ class Scout {
             return true;
         }
         await interaction.deferUpdate();
-        let saved = false;
+        let result = null;
         try {
-            const result = await this.serverSettings.select(interaction, server);
-            saved = true;
+            result = await this.serverSettings.select(interaction, server);
             const view = this.viewFor(result.selected);
             if (!view) throw new Error('That scout archive is unavailable.');
-            await interaction.editReply(scoutPayload(await view.teamsPayload(setup.ign, ownerId, interaction.guild), interaction.message));
+            await interaction.editReply(withGoToTop(scoutPayload(await view.teamsPayload(setup.ign, ownerId, interaction.guild),
+                interaction.message), interaction, interaction.message?.id));
             this.setupSessions.delete(token);
         } catch (error) {
             logServerSelectionFailure(interaction, server, error);
             await interaction.followUp({
                 content: serverSelectionFailureMessage(error)
-                    || (saved ? 'Your default server was saved, but the scout reports could not load. Use `/scout` again.'
+                    || (result ? 'Your default server was saved, but the scout reports could not load. Use `/scout` again.'
                         : 'Could not save your server selection. Please try again.'), flags: MessageFlags.Ephemeral
             });
+            return true;
         }
+        await interaction.followUp({ content: selectionFeedback(result), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } })
+            .catch(error => console.warn(`[CC LOG] Default server saved, but its confirmation could not be sent: ${error.message}`));
         return true;
     }
 
@@ -804,7 +819,7 @@ class Scout {
             pageButton('Back', actionId('back-search'), ButtonStyle.Secondary, false).setEmoji('↩️'),
             pageButton('Search', actionId('search'), ButtonStyle.Primary, false).setEmoji('🔎'),
             pageButton('Sort', actionId('sort'), ButtonStyle.Primary, false).setEmoji('↕️'),
-            pageButton('More Images', actionId('report-images', page), ButtonStyle.Primary, imageCount <= 1).setEmoji('🖼️'),
+            ...imageCount > 1 ? [pageButton('More Images', actionId('report-images', page), ButtonStyle.Primary, false).setEmoji('🖼️')] : [],
             pageButton('Add Scout Report', `${ADD_PREFIX}${session.ownerId}:${Buffer.from(session.ign, 'utf8').toString('base64url')}`,
                 ButtonStyle.Success, false).setEmoji('📝')
         ], pageCount > 1 ? [
@@ -957,7 +972,8 @@ class Scout {
         return this.bindControls({
             content: null, embeds,
             components: this.historyControls(session, token, page, pageCount, availableImages.length),
-            allowedMentions: { parse: [], ...(mentionedUser ? { users: [mentionedUser] } : {}) }
+            allowedMentions: { parse: [], ...(mentionedUser ? { users: [mentionedUser] } : {}) },
+            goToTop: isLongText(selected.descriptions)
         }, session, token, results);
     }
 
@@ -1367,7 +1383,12 @@ class Scout {
             const view = this.viewFor(explicit || selected);
             if (!view) return interaction.editReply({ content: 'Scouting for that server is temporarily unavailable.', embeds: [], components: [] });
             const payload = await view.teamsPayload(ign, interaction.user.id, interaction.guild);
-            await interaction.editReply(scoutPayload(payload));
+            // The Go to Top button links to this reply, so a long list first needs the reply's message ID.
+            const reply = payload.goToTop ? await interaction.fetchReply().catch(error => {
+                console.warn(`[CC LOG] /scout could not add the Go to Top button: ${error.message}`);
+                return null;
+            }) : null;
+            await interaction.editReply(withGoToTop(scoutPayload(payload), interaction, reply?.id));
             return;
         } catch (error) {
             console.error('[CC LOG] /scout lookup failed:', error);

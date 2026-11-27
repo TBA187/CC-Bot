@@ -40,6 +40,18 @@ function feedbackOutcome(row, root = row, edit = null) {
 
 function missingMessage(error) { return Number(error?.code) === 10008; }
 
+// Officer tools outside the review queue also publish, correct or withdraw reports, so the public reaction and
+// correction reply of each affected message follow them. The refresh runs after the saved change and never delays
+// or undoes it. Officer notes have no Discord message of their own.
+function refreshPublicFeedback(ingestor, messageIds) {
+    for (const id of new Set(messageIds.filter(Boolean).map(String))) {
+        if (id.startsWith('manual_')) continue;
+        void Promise.resolve(ingestor?.refreshMessageFeedback?.(id)).catch(error => {
+            console.warn(`[CC LOG] Could not refresh public scout feedback for ${id}: ${error.message}`);
+        });
+    }
+}
+
 function hasTeamInformation(row) {
     if (!row || row.is_deleted || row.staffOverrides?.hidden || row.review_status === 'not_scout') return false;
     return Boolean(String(row?.team_text || '').trim()) || hasImageEvidence(row?.attachments);
@@ -52,15 +64,20 @@ function completeSingleMessage(row) {
     return species.size >= 6;
 }
 
+// Consecutive messages that one author added to a report within the follow-up window. Each run shows one reaction.
+function reportRuns(sources) {
+    const runs = [];
+    for (const row of sources) {
+        const run = runs.at(-1), previous = run?.at(-1);
+        if (previous && String(previous.author_id) === String(row.author_id)
+            && new Date(row.created_at).getTime() - new Date(previous.created_at).getTime() <= FOLLOW_UP_WINDOW_MS) run.push(row);
+        else runs.push([row]);
+    }
+    return runs;
+}
+
 function feedbackRun(sources, messageId) {
-    const index = sources.findIndex(row => String(row.message_id) === String(messageId));
-    if (index < 0) return [];
-    const joins = (left, right) => String(left.author_id) === String(right.author_id)
-        && new Date(right.created_at).getTime() - new Date(left.created_at).getTime() <= FOLLOW_UP_WINDOW_MS;
-    let first = index, last = index;
-    while (first > 0 && joins(sources[first - 1], sources[first])) first--;
-    while (last + 1 < sources.length && joins(sources[last], sources[last + 1])) last++;
-    return sources.slice(first, last + 1);
+    return reportRuns(sources).find(run => run.some(row => String(row.message_id) === String(messageId))) || [];
 }
 
 class ScoutMessageFeedback {
@@ -421,6 +438,7 @@ class ScoutMessageFeedback {
         if (!rootId || this.stopped()) return;
         // Officer actions refresh the final message even when an earlier source was reviewed.
         try {
+            await this.settleRuns(rootId);
             const related = await this.store.messageFeedbackForReport(rootId, this.channelId);
             for (const state of related) {
                 if (String(state.message_id) !== String(messageId)) {
@@ -429,6 +447,20 @@ class ScoutMessageFeedback {
             }
         } catch (error) {
             console.warn(`[CC LOG] Could not refresh grouped scout feedback for ${rootId}: ${error.message}`);
+        }
+    }
+
+    // Regrouping or an officer move can join messages that each kept their own reaction. As in live feedback, a run
+    // keeps the feedback of its last message that has some, and the earlier messages lose theirs.
+    async settleRuns(rootId) {
+        const sources = (await this.store.sourcesForRoots([String(rootId)], this.channelId)).filter(row => !row.is_deleted);
+        const marked = new Set((await this.store.messageFeedbackForReport(String(rootId), this.channelId))
+            .map(state => String(state.message_id)));
+        for (const run of reportRuns(sources)) {
+            const withFeedback = run.filter(row => marked.has(String(row.message_id)));
+            for (const row of withFeedback.slice(0, -1)) {
+                await this.enqueue(row.message_id, () => this.clearRunFeedback([row]));
+            }
         }
     }
 
@@ -452,4 +484,4 @@ class ScoutMessageFeedback {
     }
 }
 
-module.exports = { ScoutMessageFeedback, completeSingleMessage, feedbackOutcome, reviewFeedbackText };
+module.exports = { ScoutMessageFeedback, completeSingleMessage, feedbackOutcome, refreshPublicFeedback, reviewFeedbackText };

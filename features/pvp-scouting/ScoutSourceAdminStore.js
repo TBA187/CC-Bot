@@ -6,7 +6,7 @@ const { sameValue } = require('./ScoutChanges.js');
 const { randomBytes } = require('node:crypto');
 const { normalizeMessageRow, contentHash } = require('./PvpScoutStore.js');
 const { cleanIgn, normalizeIgn, splitScoutText } = require('./PvpScoutParser.js');
-const { reportVersion } = require('./ScoutReportAdminStore.js');
+const { reportVersion, staleMenu } = require('./ScoutReportAdminStore.js');
 
 function snapshot(raw) {
     const row = normalizeMessageRow(raw);
@@ -46,7 +46,7 @@ class ScoutSourceAdminStore {
             [this.store.channelId, String(sourceId), String(options.targetId || sourceId)]);
             const initialSource = initial.find(row => String(row.message_id) === String(sourceId));
             const initialTarget = initial.find(row => String(row.message_id) === String(options.targetId || sourceId));
-            if (!initialSource || !initialTarget) throw new Error('The source or target report does not exist in the scout archive.');
+            if (!initialSource || !initialTarget) throw staleMenu('The source or target report does not exist in the scout archive.');
             const oldRootId = String(initialSource.root_message_id || sourceId);
             const targetId = String(initialTarget.root_message_id || initialTarget.message_id);
             const [rows] = await connection.query(`SELECT * FROM pvp_scout_messages
@@ -56,15 +56,15 @@ class ScoutSourceAdminStore {
             const target = rows.find(row => String(row.message_id) === targetId);
             const oldRoot = rows.find(row => String(row.message_id) === oldRootId);
             if (!source || !oldRoot || !target || [source, oldRoot, target].some(row => normalizeMessageRow(row).is_deleted)) {
-                throw new Error('The source or report is no longer available. Reopen the menu.');
+                throw staleMenu('The source or report is no longer available. Reopen the menu.');
             }
             if (String(source.root_message_id || sourceId) !== oldRootId || String(target.root_message_id || targetId) !== targetId) {
-                throw new Error('The report grouping changed. Reopen the menu.');
+                throw staleMenu('The report grouping changed. Reopen the menu.');
             }
             const wholeFamily = String(sourceId) === oldRootId && ['attached', 'source_deleted', 'source_edited'].includes(action);
             const affected = wholeFamily ? rows.filter(row => String(row.root_message_id || row.message_id) === oldRootId && !normalizeMessageRow(row).is_deleted) : [source];
             for (const row of [...affected, target, oldRoot]) {
-                if (options.versions?.[String(row.message_id)] !== reportVersion(row)) throw new Error('This report changed while the menu was open. Reopen it before saving.');
+                if (options.versions?.[String(row.message_id)] !== reportVersion(row)) throw staleMenu('This report changed while the menu was open. Reopen it before saving.');
             }
             if (action === 'attached' && oldRootId === targetId) throw new Error('This source already belongs to that report.');
             if (action === 'detached' && String(sourceId) === oldRootId) throw new Error('This is already an independent report.');

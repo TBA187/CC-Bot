@@ -71,7 +71,7 @@ function logServerSelectionFailure(interaction, server, error) {
 function selectionFeedback({ previous, selected }) {
     if (!selected) return `### ${SERVERS[previous].markup} ${SERVERS[previous].label}${previous === 'cross' ? '' : ' Server'} was removed ❌\n\n`
         + 'You currently don\'t have any **Servers** saved! Select a Server by pressing the **Gold**, **Silver**, or **Cross Server** buttons.';
-    if (!previous) return `### ${SERVERS[selected].markup} ${SERVERS[selected].label}${selected === 'cross' ? '' : ' Server'} selected ✅`;
+    if (!previous || previous === selected) return `### ${SERVERS[selected].markup} ${SERVERS[selected].label}${selected === 'cross' ? '' : ' Server'} selected ✅`;
     return `### Server changed from **${SERVERS[previous].label}** to ${SERVERS[selected].markup} **${SERVERS[selected].label}**`;
 }
 

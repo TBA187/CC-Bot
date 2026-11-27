@@ -50,7 +50,7 @@ class ScoutSettings {
         this.sessions = new Map();
         this.entryCache = new Map();
         this.reportManager = config.scoutServers ? new ScoutReportManagerRegistry(config)
-            : config.pvpScoutStore ? new ScoutReportManager(config.pvpScoutStore) : null;
+            : config.pvpScoutStore ? new ScoutReportManager(config.pvpScoutStore, null, config.pvpScoutIngestor || null) : null;
         this.sourceManager = sourceManagerFor(config);
         this.data = new SlashCommandBuilder()
             .setName('scout-settings')

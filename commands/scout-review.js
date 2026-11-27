@@ -15,14 +15,14 @@ const {
     TextInputBuilder,
     TextInputStyle
 } = require('discord.js');
-const { canonicalIgn, cleanIgn, normalizeIgn } = require('../features/pvp-scouting/PvpScoutParser.js');
+const { canonicalIgn, cleanIgn, normalizeIgn, similarKnownNames } = require('../features/pvp-scouting/PvpScoutParser.js');
 const { matchSpeciesHeading } = require('../features/pvp-scouting/PokemonTeamParser.js');
 const { authorDisplay } = require('../features/pvp-scouting/ScoutAuthorDisplay.js');
 const { refreshImageAttachments } = require('../features/pvp-scouting/ScoutImageUrls.js');
 const { mergeOriginalReport, partitionReportSources } = require('../features/pvp-scouting/ScoutReportSources.js');
 const { sourceManagerFor } = require('../features/pvp-scouting/ScoutSourceManager.js');
 const { isButtonLoading } = require('../utils/interactionLoading.js');
-const { scoutPayload, withScoutLoading } = require('../features/pvp-scouting/ScoutPresentation.js');
+const { scoutPayload, similarNameList, similarNameWarning, withScoutLoading } = require('../features/pvp-scouting/ScoutPresentation.js');
 const { interactionServer, bindServer, serverButtons } = require('../features/pvp-scouting/ScoutStaffServers.js');
 const { SERVERS } = require('../features/pvp-scouting/ScoutServerSettings.js');
 const { ScoutArchiveView, reportServer } = require('../features/pvp-scouting/ScoutArchiveView.js');
@@ -112,6 +112,16 @@ function correctionWindowNotice(row, now = Date.now()) {
         '-# The member can still fix this report by editing the scout message, and officers are alerted only if it remains unresolved when the window ends. A decision made here closes the window.'];
 }
 
+// Known names that the parser already offered as "Existing IGN" in the reason are not repeated.
+function similarNameNotice(row) {
+    const offered = new Set([...String(row.review_reason || '').matchAll(/Existing IGN:\s*([^\n]+)/giu)]
+        .map(match => normalizeIgn(match[1])));
+    const names = (row.similarNames || []).filter(item => !offered.has(normalizeIgn(item.ign)));
+    if (!names.length) return [];
+    return [`⚠️ **Similar ${names.length === 1 ? 'name' : 'names'} in this archive:** ${similarNameList(names)}`,
+        '-# If it is the same player, press **Correct** and enter that spelling.'];
+}
+
 function reviewPayload(row, page, total, userId, authorName = null) {
     const { rootSource, originalSources, replies, additionalSources } = partitionReportSources(row, row.linkedSources);
     const originalReport = mergeOriginalReport(originalSources, row.opponent_ign || rootSource.opponent_ign);
@@ -124,6 +134,7 @@ function reviewPayload(row, page, total, userId, authorName = null) {
     const sourceLines = [
         ...correctionWindowNotice(row),
         ...(row.pending_edit ? ['**Review type:** Recent member edit'] : []),
+        ...similarNameNotice(row),
         ...originalSources.filter(source => source.source_url).slice(0, 1).map(source =>
             `**Scout Source:** [**Jump to message**  ↗️](${source.source_url})`),
         ...replies.filter(source => source.source_url).map(source =>
@@ -235,10 +246,23 @@ class ScoutReview {
         return Boolean(roles?.some(role => this.allowedRoles.includes(String(role.id))));
     }
 
-    reviewSources(row) {
+    storeFor(row) {
         const context = this.registry?.get?.(reportServer(row));
-        const store = context && String(context.channelId) === String(row.channel_id) ? context.store : this.store;
-        return store.sourcesForRoots([row.root_message_id || row.message_id], row.channel_id || this.channelId);
+        return context && String(context.channelId) === String(row.channel_id) ? context.store : this.store;
+    }
+
+    reviewSources(row) {
+        return this.storeFor(row).sourcesForRoots([row.root_message_id || row.message_id], row.channel_id || this.channelId);
+    }
+
+    // Opponent names reported in the row's own archive, for typo warnings. The review still works without them.
+    async knownNames(row) {
+        try {
+            return await this.storeFor(row).knownIgnEvidence?.() || null;
+        } catch (error) {
+            console.warn(`[CC LOG] Could not load known opponent names for scout review: ${error.message}`);
+            return null;
+        }
     }
 
     async queuePayload(page, userId, guild = null) {
@@ -265,9 +289,11 @@ class ScoutReview {
         }
         const linkedSources = currentPage === requestedPage ? requestedSources : await this.reviewSources(rows[0]);
         const { rootSource } = partitionReportSources(rows[0], linkedSources);
-        const author = await authorDisplay(guild, rootSource);
+        const [author, knownNames] = await Promise.all([authorDisplay(guild, rootSource),
+            rows[0].opponent_ign ? this.knownNames(rows[0]) : null]);
         rows[0].linkedSources = linkedSources;
         rows[0].reviewAuthor = author;
+        rows[0].similarNames = similarKnownNames(rows[0].opponent_ign, knownNames);
         // Keep form defaults ready so the Correct button can open its modal without a database round trip.
         this.reviewRows.delete(String(rows[0].message_id));
         this.reviewRows.set(String(rows[0].message_id), rows[0]);
@@ -346,7 +372,7 @@ class ScoutReview {
             // Use the panel as a fallback if the separate feedback could not be delivered.
             return { ...payload, content: savedFeedback && !feedbackDelivered
                 ? [savedFeedback, payload.content].filter(Boolean).join('\n\n') : payload.content ?? null };
-        }, { label, logContext: 'Scout review action',
+        }, { label, logContext: 'Scout review action', expectedError: error => error.code === 'SCOUT_REVIEW_STALE',
             errorMessage: error => savedFeedback || error.scoutDecisionSaved
                 ? '⚠️ Your review decision was saved, but the final refresh could not finish. Reopen `/scout-review`.'
                 : error.code === 'SCOUT_REVIEW_STALE' ? `❌ Review action not saved: ${error.message}`
@@ -564,6 +590,7 @@ class ScoutReview {
                 error.code = 'SCOUT_REVIEW_STALE';
                 throw error;
             }
+            const knownNames = normalizeIgn(ign) === normalizeIgn(existing.opponent_ign) ? null : await this.knownNames(existing);
             const saved = await this.store.correctReview(messageId, interaction.user.id, {
                 ign,
                 ignNormalized: normalizeIgn(ign),
@@ -572,7 +599,8 @@ class ScoutReview {
                 notes: interaction.fields.getTextInputValue('notes').trim() || null
             }, { requirePending: true, expectedContentHash: this.reviewRows.get(String(messageId))?.content_hash });
             return `✅ Corrected scout report **${canonicalIgn(saved.opponent_ign)}** (\`${messageId}\`).\n`
-                + correctionSummary(existing, saved);
+                + correctionSummary(existing, saved)
+                + similarNameWarning(saved.opponent_ign, knownNames, saved.root_message_id || messageId);
         }, Math.max(0, Number(pageValue) || 0), ownerId, messageId);
         return true;
     }

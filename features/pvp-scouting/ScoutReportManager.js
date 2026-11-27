@@ -9,9 +9,11 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, FileUploadBu
 const { ScoutReportAdminStore, reportVersion } = require('./ScoutReportAdminStore.js');
 const { discordMessageId } = require('./PvpScoutStore.js');
 const { buildScoutEmbed, autocompleteWithinDeadline } = require('../../commands/scout.js');
-const { scoutPayload, scoutTextInput: input, withScoutLoading } = require('./ScoutPresentation.js');
+const { scoutPayload, scoutTextInput: input, similarNameWarning, withScoutLoading } = require('./ScoutPresentation.js');
+const { normalizeIgn } = require('./PvpScoutParser.js');
 const { downloadImageAttachment, refreshImageAttachments } = require('./ScoutImageUrls.js');
 const { bindServer, interactionServer, serverButtons } = require('./ScoutStaffServers.js');
+const { refreshPublicFeedback } = require('./ScoutMessageFeedback.js');
 
 const PREFIX = 'scout-settings:';
 const TTL = 15 * 60 * 1000;
@@ -86,9 +88,10 @@ function screenshotAttachments(interaction, source) {
 }
 
 class ScoutReportManager {
-    constructor(store, server = null) {
+    constructor(store, server = null, ingestor = null) {
         this.admin = new ScoutReportAdminStore(store);
         this.server = server;
+        this.ingestor = ingestor;
         this.sessions = new Map();
         this.suggestions = new Map();
         this.suggestionRequests = new Map();
@@ -228,6 +231,7 @@ class ScoutReportManager {
 
     async update(interaction, work) {
         return withScoutLoading(interaction, work, { logContext: 'Scout report manager',
+            expectedError: error => error.code === 'SCOUT_REVIEW_STALE',
             errorMessage: error => `Could not load Scout Reports: ${safe(error.message, 300)}` });
     }
 
@@ -254,6 +258,7 @@ class ScoutReportManager {
             return this.update(interaction, async () => {
                 await this.admin.change(session.reportId, session.reportId, owner, {}, session.versions, true);
                 this.sessions.delete(args[0]); this.suggestions.clear();
+                refreshPublicFeedback(this.ingestor, session.report.sources.map(source => source.message_id));
                 return { ...await this.listPanel(owner, session.query, session.page), content: `Scout report ${session.reportId} was deleted from /scout.` };
             });
         }
@@ -304,10 +309,17 @@ class ScoutReportManager {
                     if (uploads.length) attachments.push(...await this.storeUploadedImages(interaction, session, uploads));
                     patch.overrides = { attachments };
                 }
+                const renamed = patch.details && normalizeIgn(patch.details.ign) !== normalizeIgn(session.source.opponent_ign);
+                const knownNames = renamed ? await this.admin.store.knownIgnEvidence?.().catch(error => {
+                    console.warn(`[CC LOG] Could not load known opponent names for the scout report editor: ${error.message}`);
+                    return null;
+                }) : null;
                 const savedReport = await this.admin.change(session.reportId, session.source.message_id, owner, patch, session.versions);
                 this.suggestions.clear();
+                refreshPublicFeedback(this.ingestor, [session.source.message_id, session.reportId]);
                 await interaction.editReply(scoutPayload({ ...await this.detailPanel(owner, session.reportId, session.query, session.page, session.source.message_id, savedReport),
-                    content: 'Scout report saved. The updated values are now available in `/scout`.' }));
+                    content: 'Scout report saved. The updated values are now available in `/scout`.'
+                        + (renamed ? similarNameWarning(savedReport?.root?.opponent_ign, knownNames, session.reportId) : '') }));
             }
         } catch (error) {
             await interaction.editReply({ content: `Could not save this change: ${safe(error.message, 400)}\nReopen the report to refresh it and try again.`, embeds: [], components: [] });
@@ -345,7 +357,7 @@ class ScoutReportManager {
 class ScoutReportManagerRegistry {
     constructor(config) {
         this.managers = new Map(config.scoutServers.contexts().map(context => [context.server,
-            new ScoutReportManager(context.store, context.server)]));
+            new ScoutReportManager(context.store, context.server, context.ingestor)]));
     }
 
     forServer(server = 'gold') { return this.managers.get(server); }

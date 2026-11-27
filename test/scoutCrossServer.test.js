@@ -209,3 +209,32 @@ test('a delayed review screenshot refresh cannot restore a previous archive filt
         assert.equal(edits.length, filter === 'gold' ? 1 : 0);
     }
 });
+
+test('review panels and corrections point out similar known names from the report\'s own archive', async () => {
+    const setup = () => {
+        const f = fixture();
+        f.contexts[0].store.knownIgnEvidence = async () => [{ ign: 'Opponant', authorIds: ['a', 'b', 'c'] }];
+        f.contexts[1].store.knownIgnEvidence = async () => [{ ign: 'Opp0nent', authorIds: ['a', 'b'] },
+            { ign: 'Osqiir93', authorIds: ['a', 'b'] }];
+        return { f, command: new ScoutReview(f.config) };
+    };
+    const { command } = setup();
+    // The newest pending report is the Silver one.
+    const panel = (await command.scoped.get('cross').queuePayload(0, 'owner')).embeds[0].toJSON().description;
+    assert.match(panel, /⚠️ \*\*Similar name in this archive:\*\* \*\*Opp0nent\*\* \(2 scouts\)/u);
+    assert.match(panel, /press \*\*Correct\*\* and enter that spelling/u);
+    assert.doesNotMatch(panel, /Opponant/u, 'the Gold archive is not consulted for a Silver report');
+    const correct = async ign => {
+        const { f, command: review } = setup();
+        const id = f.contexts[1].store.row.message_id, values = { ign, rating: '', team: '', notes: '' };
+        const submit = interaction(`pvp-scout-review:modal:owner:${id}:0:cross`);
+        submit.fields = { getTextInputValue: name => values[name] ?? '' };
+        submit.member = null; submit.inGuild = () => true; submit.message = { id: 'panel', components: [] };
+        await review.handleModal(submit);
+        return submit.calls.find(([action]) => action === 'feedback')?.[1].content || '';
+    };
+    const warned = await correct('Osquiir93');
+    assert.match(warned, /✅ Corrected scout report \*\*Osquiir93\*\*/u);
+    assert.match(warned, /no other report for this opponent, but it has \*\*Osqiir93\*\* \(2 scouts\)/u);
+    for (const ign of ['Osqiir93', 'Unrelated']) assert.doesNotMatch(await correct(ign), /⚠️/u, ign);
+});

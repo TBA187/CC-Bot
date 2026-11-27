@@ -3,7 +3,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { extractScoutData, isClearlyOffTopicText } = require('../features/pvp-scouting/PvpScoutParser.js');
+const { extractRating, extractScoutData, isClearlyOffTopicText } = require('../features/pvp-scouting/PvpScoutParser.js');
 const { buildGroupLinks } = require('../features/pvp-scouting/PvpScoutIngestor.js');
 
 test('groups seven consecutive posts by the same author into one scouting record', () => {
@@ -245,6 +245,121 @@ test('a rebuild moves a reply and its screenshot on different pages without a te
     }
 });
 
+// A Discord channel in memory: messages go through the real ingestor, parser and grouping with a fake OCR result.
+function liveScoutChannel(server, channelId) {
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    const rows = new Map(), links = [], promotions = [], ocrHints = [], observed = [];
+    const ordered = () => [...rows.values()].sort((a, b) => (BigInt(a.message_id) < BigInt(b.message_id) ? -1 : 1));
+    const store = {
+        async knownIgnEvidence() { return []; },
+        async staffReviewLearning() { return null; },
+        async saveMessage(record) {
+            const row = { message_id: record.messageId, channel_id: record.channelId, server: record.server,
+                author_id: record.authorId, created_at: new Date(record.createdAt), message_content: record.content,
+                reply_to_id: record.replyToId, attachments: record.attachments, ocrResults: record.ocrResults,
+                classification: record.classification, opponent_ign: record.ign, ign_normalized: record.ignNormalized,
+                ign_confidence: record.ignConfidence, ign_source: record.ignSource, rating: record.rating,
+                team_text: record.teamText, notes: record.notes, review_status: record.reviewStatus,
+                review_reason: record.reviewReason, root_message_id: record.messageId, is_deleted: false };
+            rows.set(row.message_id, row);
+            return row;
+        },
+        async getMessage(id) { return rows.get(String(id)) || null; },
+        async getPreviousMessage(id) {
+            const list = ordered();
+            return list[list.findIndex(row => row.message_id === String(id)) - 1] || null;
+        },
+        async sourcesForRoots(ids) { return ordered().filter(row => ids.includes(row.root_message_id)); },
+        async setRootLinks(values) {
+            for (const link of values) {
+                links.push(link);
+                rows.get(link.messageId).root_message_id = link.rootMessageId;
+            }
+        },
+        async promoteRootIgn(rootId, sourceId) { promotions.push([rootId, sourceId]); }
+    };
+    const ocr = { async analyzeAttachment(attachment, _messageId, typedIgn) {
+        ocrHints.push(typedIgn);
+        return { attachmentId: attachment.id, name: attachment.name, url: attachment.url, text: 'Selmonbhai VS. Mavywavy\nMavywavy surrendered.',
+            lines: [], width: 750, height: 512, cardRect: { left: 0, top: 0, width: 750, height: 512 }, focusedIgn: 'Mavywavy',
+            focusedConfidence: 0.94, focusedSource: 'result_card_ocr', focusedScanAttempted: true, teamLayoutStatus: 'uncertain' };
+    } };
+    const feedback = { async observeMessage(message) { observed.push(message.id); } };
+    const ingestor = new PvpScoutIngestor({ client: { user: { id: 'bot' } }, store, ocr, feedback, channelId, server, guildId: 'guild' });
+    const at = seconds => new Date(Date.parse('2026-11-22T15:02:37Z') + seconds * 1000);
+    const post = (id, seconds, content, { image = false, author = 'member' } = {}) => ingestor.handleCreate({
+        id, channelId, guildId: 'guild', content, author: { id: author, username: author, bot: false },
+        createdAt: at(seconds), createdTimestamp: at(seconds).getTime(), reference: null,
+        url: `https://discord.com/channels/guild/${channelId}/${id}`,
+        attachments: new Map(image ? [['shot', { id: 'shot', name: 'battle.png', contentType: 'image/png', size: 1000,
+            width: 750, height: 512, url: 'https://cdn.discordapp.com/attachments/1/2/battle.png' }]] : [])
+    });
+    return { rows, links, promotions, ocrHints, observed, post };
+}
+
+const followUpTeam = 'dragaput u-turn, will-o-wisp, dragon dart, hoopa choice band, gardevoir timid spd 31,';
+
+test('a screenshot and the team the same member posts below it are one report on Gold and Silver', async () => {
+    for (const [server, channelId] of [['gold', '1180559470435246132'], ['silver', '1553366937654788236']]) {
+        const channel = liveScoutChannel(server, channelId);
+        await channel.post('1574092751882944562', 0, '', { image: true });
+        await channel.post('1574092974806016031', 53, followUpTeam);
+        const [screenshot, team] = ['1574092751882944562', '1574092974806016031'].map(id => channel.rows.get(id));
+        assert.deepEqual([screenshot.opponent_ign, screenshot.review_status, screenshot.server], ['Mavywavy', 'not_required', server]);
+        assert.deepEqual([team.opponent_ign, team.root_message_id], [null, screenshot.message_id], server);
+        assert.match(team.team_text, /^- Dragapult: U-turn, Will-O-Wisp, Dragon Darts$/mu);
+        assert.deepEqual(channel.links, [{ messageId: team.message_id, rootMessageId: screenshot.message_id }]);
+        assert.deepEqual(channel.ocrHints, [null], 'the screenshot is read without a typed opponent');
+        assert.deepEqual(channel.observed, [screenshot.message_id, team.message_id]);
+    }
+});
+
+test('a team posted before its screenshot joins it, while late or other members\' teams stay separate', async () => {
+    const channelId = '1180559470435246132';
+    const first = liveScoutChannel('gold', channelId);
+    await first.post('1574092751882944562', 0, followUpTeam);
+    await first.post('1574092974806016031', 40, '', { image: true });
+    assert.deepEqual(first.links, [{ messageId: '1574092974806016031', rootMessageId: '1574092751882944562' }]);
+    assert.deepEqual(first.promotions, [['1574092751882944562', '1574092974806016031']], 'the report takes the screenshot opponent');
+    const late = liveScoutChannel('gold', channelId);
+    await late.post('1574092751882944562', 0, '', { image: true });
+    await late.post('1574092974806016031', 16 * 60, followUpTeam);
+    assert.deepEqual(late.links, []);
+    const other = liveScoutChannel('gold', channelId);
+    await other.post('1574092751882944562', 0, '', { image: true });
+    await other.post('1574092974806016031', 30, followUpTeam, { author: 'another-member' });
+    assert.deepEqual(other.links, []);
+});
+
+test('a startup refresh that joins messages into a report settles that report\'s reactions only', async t => {
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    t.mock.method(console, 'log', () => {});
+    const at = seconds => new Date(Date.parse('2026-11-22T15:02:37Z') + seconds * 1000);
+    const screenshot = { message_id: '1574092751882944562', root_message_id: '1574092751882944562', author_id: 'member',
+        channel_id: '9', created_at: at(0), classification: 'scout', ign_normalized: 'mavywavy', review_status: 'not_required',
+        attachments: [{ contentType: 'image/png' }], message_content: '' };
+    const team = { message_id: '1574092974806016031', root_message_id: '1574092974806016031', author_id: 'member', channel_id: '9',
+        created_at: at(53), classification: 'review', ign_normalized: null, review_status: 'pending', attachments: [],
+        review_reason: 'Message looks like scouting information but the opponent IGN is unclear.',
+        message_content: 'dragaput u-turn, will-o-wisp, dragon dart, hoopa choice band',
+        team_text: '- Dragapult: U-turn, Will-O-Wisp, Dragon Darts\n- Hoopa (Item: Choice Band)' };
+    const startWith = async rows => {
+        const settled = [];
+        const store = { ensureSchema: async () => {}, autocomplete: async () => [], refreshAutomaticRecords: async () => 0,
+            listMessagesAfter: async cursor => cursor ? [] : rows, promoteRootIgn: async () => {},
+            setRootLinks: async links => { for (const link of links) rows.find(row => row.message_id === link.messageId).root_message_id = link.rootMessageId; } };
+        const ingestor = new PvpScoutIngestor({ store, ocr: {}, channelId: '9', feedback: { settleRuns: async id => { settled.push(id); } } });
+        ingestor.startCatchup = () => {};
+        await ingestor.start();
+        await new Promise(setImmediate);
+        return settled;
+    };
+    const rows = [{ ...screenshot }, { ...team }];
+    assert.deepEqual(await startWith(rows), [screenshot.message_id]);
+    assert.equal(rows[1].root_message_id, screenshot.message_id);
+    assert.deepEqual(await startWith(rows), [], 'a restart without regrouping leaves reactions alone');
+});
+
 test('short parsed item and ability continuations retain all four original Machao sources', () => {
     const created = offset => new Date(Date.UTC(2025, 2, 20, 1, 41, 14) + offset * 1000);
     const root = { message_id: '1352109704586989587', author_id: 'reporter',
@@ -317,4 +432,37 @@ test('several name fields in one message are separate reports, and a profile "Na
     assert.deepEqual(parsed.extraSections.map(section => [section.ign, section.reviewStatus]), [['bbb222', 'not_required']]);
     assert.equal(extractScoutData({ content: 'name: Foobar12 Garchomp, Zapdos, Scizor, Rotom', attachments: [] }).ign, 'Foobar12');
     assert.equal(candidateFromOcr('Name: Foobar12\nSome text\nmore'), null);
+});
+
+test('a team preview naming a Pokémon the full written team lacks keeps the written six and asks officers to check', () => {
+    const content = 'Noche\n\n[Bronzong] Stealth Rock, Explosion\n[Marowak Alolan] Shadow Bone\n[Mega Mawile] Play Rough\n'
+        + '[Porygon] Ice Beam, Tri Attack, Recover\n[Cresselia] Moonlight\n[Volcanion] Steam Eruption';
+    const ocrText = '[17:11:53] System: Ranked Opponent Found: NOche (376)\n[17:11:53] System: Teampreview vs NOche |\n'
+        + 'Bronzong, Volcanion, Marowak-Alolan, Cresselia, Mawile, |\nPorygon2 |\n[17:12:07] System: You are no longer AFK!';
+    const parsed = extractScoutData({ content, attachments: [{ name: 'team.png', contentType: 'image/png' }] },
+        { ocrResults: [{ text: ocrText }] });
+
+    assert.equal(parsed.teamText.split('\n').length, 6);
+    assert.match(parsed.teamText, /^- Porygon: Ice Beam, Tri Attack, Recover$/mu);
+    assert.doesNotMatch(parsed.teamText, /Porygon2/u);
+    assert.equal(parsed.reviewStatus, 'pending');
+    assert.match(parsed.reviewReason, /team preview also shows Porygon2, which would make more than six Pokémon/u);
+});
+
+test('a numbered list line is never read as the opponent IGN', () => {
+    const parsed = extractScoutData({ content: '1.jolly-M. Loppunny:fake out / HJ.K/\n2.jolly-Gliscor:protect/?\n3.timid-zapdos:hurricane/volt swith/?' });
+    assert.equal(parsed.ign, null);
+});
+
+test('PvP ratings are read in the many ways scouts write them, and numbers that are no rating are left alone', () => {
+    for (const [text, ign, rating] of [['Thêjester32 (241rt)', 'Thejester32', 241], ['vennus(341)\nlando', 'Venuus', 341],
+        ['Charank (275 rt now)', ['Charank358', 'Charank'], 275], ['Minglil - 260 rank', 'Minglil', 260], ['Name [241]\nlando', 'Name', 241],
+        ['Name - 241\nlando', 'Name', 241], ['Name: 241 rt', 'Name', 241], ['Name rt 241', 'Name', 241], ['Name\nrt: 241', 'Name', 241],
+        ['Name\n241 rating', 'Name', 241], ['Name\nelo 241', 'Name', 241], ['Name\npvp: 241', 'Name', 241],
+        ['Name (241 pvp rating)', 'Name', 241]]) {
+        assert.equal(extractRating(text, ign), rating, text);
+    }
+    for (const text of ['Name\nlando - 252 speed', 'Name - 2 lando', 'Name\nkeldeo 31 spd', 'Name 241\nlando', 'Name\nheart 25']) {
+        assert.equal(extractRating(text, 'Name'), null, text);
+    }
 });

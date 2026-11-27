@@ -2,7 +2,7 @@
 'use strict';
 
 const { IGN_LABEL, IGN_LABEL_SEPARATOR, commaRosterEntries, hasKnownTeamDetail, inlineSeparatedEntries, isSeparatorLine, matchKnownTermHeading,
-    matchSpeciesHeading, mergePreviewTeam, splitScoutText, teamFromPreview } = require('./PokemonTeamParser.js');
+    matchSpeciesHeading, mergePreviewTeam, paddedLineBreaks, splitScoutText, teamFromPreview, withoutOtherLabel } = require('./PokemonTeamParser.js');
 const { reviewedTextKey, reviewPatternKey } = require('./ScoutReviewLearning.js');
 
 const IGN_PATTERN = '[\\p{L}\\p{N}_.-]{2,32}';
@@ -60,23 +60,122 @@ function joinedSpeciesDetail(value) {
         && hasKnownTeamDetail(name.slice(heading.end + 1), { allowTypo: true }));
 }
 
+// A name that spells a Pokémon, or misspells one by a letter or by sound, heads that Pokémon's notes instead of
+// naming the opponent: "dragaput u-turn, will-o-wisp" lists Dragapult. A wider misspelling or a nickname counts
+// only when the text after it describes a Pokémon, since names such as "Magikarpsh" are real IGNs. Names that
+// several scouts already reported are IGNs.
+function namesPokemon(name, following = '', knownNames = null) {
+    const value = String(name || '').trim();
+    if (!value || knownNames?.has(normalizeIgn(value))) return false;
+    const pokemon = matchSpeciesHeading(value, { allowTypo: true, allowBroadAlias: true });
+    if (!pokemon?.species || pokemon.end !== value.length) return false;
+    if (pokemon.kind === 'exact' || pokemon.kind === 'typo' && pokemon.distance <= 1) return true;
+    const detail = String(following || '').replace(/^\s*(?:-{1,2}>|=>|[:;,([–—-])*\s*/u, '').split(/[,;\n]/u)[0];
+    return Boolean(matchKnownTermHeading(detail)) || /^z\s*[- ]?moves?\b/iu.test(detail);
+}
+
+// Letters that small game fonts blur together, so OCR reads one for the other.
+const OCR_LOOKALIKE_PAIRS = new Set(['1i', '1l', 'il', 'it', 'lt', '1t', 'ij', 'jl', 'ft', '0o', 'oq', '5s', '8s', '8b', '2z',
+    '4d', '6b', 'bh', '9g', 'gq', 'uv', 'mn', 'nr', 'ce']);
+// Narrow marks that OCR adds between letters.
+const OCR_THIN_MARKS = new Set(['i', 'l', '1', 't', 'j', 'f', '.', '-', '_']);
+// Letter pairs that OCR reads as one letter, or one letter it splits in two, as in "Fmancebro", "Justbhillionare"
+// and "Mawvywavy".
+const OCR_JOINED_LETTERS = [['rn', 'm'], ['in', 'm'], ['vv', 'w'], ['cl', 'd'], ['bh', 'b'], ['wv', 'v']];
+
+// Players number their alternate accounts, so Norex, Norex2 and Norex3 are different opponents. Names that differ
+// only by such a number are never one name misspelt, and a name is never mapped to another account's known
+// spelling across a number. A long number such as the one in "Jatin00989" is part of the name, and a digit in it
+// can still be mistyped.
+function numberedAccounts(left, right) {
+    const a = normalizeIgn(left), b = normalizeIgn(right);
+    if (!a || !b || a === b) return false;
+    const [, baseA, numberA] = a.match(/^(.*?)[-_]?(\d*)$/u);
+    const [, baseB, numberB] = b.match(/^(.*?)[-_]?(\d*)$/u);
+    return baseA.length >= 3 && baseA === baseB && numberA !== numberB
+        && (!numberA || !numberB || numberA.length <= 2 && numberB.length <= 2);
+}
+
+// Whether OCR could have read name as read. Each difference must be a lookalike letter, a narrow mark added,
+// a letter pair read as one letter or the reverse, or a character lost at either edge of the name strip, as the
+// last one beside the trophy icon. A letter missing from the middle of the read is more often an extra letter the
+// member typed, as in "Lysandfre" for Lysandre. Names under eight characters allow one such slip and longer names two.
+function ocrMisreadOf(name, read) {
+    const a = normalizeIgn(name), b = normalizeIgn(read);
+    if (!a || !b || a === b || Math.min(a.length, b.length) < 5) return false;
+    // OCR can lose the last digit at the card's edge ("jimmyspan7" read as "Jimmyspan"), but a read with a number
+    // the name lacks is another account.
+    const number = value => value.match(/\d+$/u)?.[0] || '';
+    if (numberedAccounts(a, b) && !number(a).startsWith(number(b))) return false;
+    const allowed = a.length >= 8 ? 2 : 1;
+    const limit = allowed + 1;
+    const slips = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(limit));
+    slips[0][0] = 0;
+    const relax = (i, j, value) => { if (value < slips[i][j]) slips[i][j] = value; };
+    for (let i = 0; i <= a.length; i++) {
+        for (let j = 0; j <= b.length; j++) {
+            const here = slips[i][j];
+            if (here >= limit) continue;
+            if (i < a.length && j < b.length) {
+                if (a[i] === b[j]) relax(i + 1, j + 1, here);
+                else if (OCR_LOOKALIKE_PAIRS.has([a[i], b[j]].sort().join(''))) relax(i + 1, j + 1, here + 1);
+            }
+            if (i === 0 && j === 0 || i === a.length - 1 && j === b.length) relax(i + 1, j, here + 1);
+            if (j < b.length && OCR_THIN_MARKS.has(b[j])) relax(i, j + 1, here + 1);
+            for (const [pair, wide] of OCR_JOINED_LETTERS) {
+                if (a.startsWith(pair, i) && b[j] === wide) relax(i + 2, j + 1, here + 1);
+                if (a[i] === wide && b.startsWith(pair, j)) relax(i + 1, j + 2, here + 1);
+            }
+        }
+    }
+    return slips[a.length][b.length] <= allowed;
+}
+
+function sameOrMisread(name, read) {
+    return Boolean(normalizeIgn(name)) && (normalizeIgn(name) === normalizeIgn(read) || ocrMisreadOf(name, read));
+}
+
+// The name as a pattern that also accepts OCR lookalikes, so "Ranked Opponent Found: NOche (376)" gives N0che's rating.
+function lookalikeNamePattern(name) {
+    return [...String(name)].map(character => {
+        const lower = character.toLocaleLowerCase('en-US');
+        if (lower === 'o' || lower === '0') return '[o0]';
+        if (lower === 'i' || lower === 'l' || lower === '1') return '[il1|]';
+        return escapeRegExp(character);
+    }).join('');
+}
+
+// ign can list several spellings, such as the typed "Osquiir93 (265)" heading of a report saved as Osqiir93.
 function extractRating(text, ign = null, { fromOcr = false } = {}) {
     const source = String(text || '');
+    const names = [...new Set([ign].flat().filter(Boolean).map(String))];
+    // A heading a letter away from the opponent's name still carries its rating: "vennus(341)" for Venuus.
+    const heading = !fromOcr && source.match(/^\s*\**([\p{L}\p{N}_.-]{3,32})\**\s*\(/u)?.[1];
+    if (heading && !names.includes(heading) && names.some(value => closeIgnSpelling(heading, value))) names.push(heading);
+    const name = names.length ? `(?:${names.map(lookalikeNamePattern).join('|')})` : null;
     const patterns = [
-        new RegExp(`ranked\\s+opponent\\s+found\\s*:\\s*${ign ? escapeRegExp(ign) : '[^\\s(]{2,32}'}\\s*\\(\\s*(\\d{1,4})\\s*\\)`, 'iu'),
+        new RegExp(`ranked\\s+opponent\\s+found\\s*:\\s*${name || '[^\\s(]{2,32}'}\\s*\\(\\s*(\\d{1,4})\\s*\\)`, 'iu'),
         /\bopponent\s+(?:pvp\s+)?rating\s*[:=]?\s*(?![+-])(\d{1,4})/iu,
-        // Bold markers may sit between a heading's name and its rating: "**Name** (312)".
-        ign ? new RegExp(`${escapeRegExp(ign)}\\*{0,2}\\s*\\(\\s*(\\d{1,4})\\s*(?:(?:pvp\\s*)?(?:rating|rtg|rt))?\\s*\\)`, 'iu') : null
+        // Bold markers may sit between a heading's name and its rating: "**Name** (312)", "Name (241rt)",
+        // "Name (275 rt now)".
+        name ? new RegExp(`${name}\\*{0,2}\\s*\\(\\s*(\\d{1,4})\\s*(?:(?:pvp\\s*)?(?:rating|rtg|rt)(?:\\s+(?:now|atm|rn|currently))?)?\\s*\\)`, 'iu') : null
     ].filter(Boolean);
     // Result screens show Rating:+16 for the scout's rating change, not the opponent's rating.
     if (!fromOcr) {
+        if (name) {
+            // A number beside the opponent's name in brackets, or after a dash or colon at the end of the line or before a
+            // rating word: "Name [241]", "Name - 241", "Name: 241 rt", "Name - 230 rank", "Name rt 241".
+            patterns.push(new RegExp(`${name}\\*{0,2}\\s*[[{]\\s*(\\d{2,4})\\s*(?:(?:pvp\\s*)?(?:rating|rtg|rt|elo))?\\s*[\\]}]`, 'iu'));
+            patterns.push(new RegExp(`(?:^|\\n)[^\\S\\n]*\\*{0,2}${name}\\*{0,2}[^\\S\\n]*[-:|–—][^\\S\\n]*(\\d{2,4})[^\\S\\n]*(?:(?:pvp[^\\S\\n]*)?(?:rating|rtg|rt|elo|pts|points|rank)\\b|[.!]?[^\\S\\n]*(?=\\n|$))`, 'iu'));
+            patterns.push(new RegExp(`${name}\\*{0,2}\\s*[-:–—]?\\s*(?:pvp\\s*)?(?:rating|rtg|rt|elo)\\s*[:=]?\\s*(\\d{2,4})\\b`, 'iu'));
+        }
         patterns.push(/\b(?:pvp\s*)?rating\s*[:=]?\s*(?![+-])(\d{1,4})/iu);
-        patterns.push(/\b(\d{2,4})\s+(?:pvp\s+)?(?:rating|rtg)\b/iu);
-        // Players also write "Opponent - 230 rank". Bind this shorthand to
-        // the opponent heading so unrelated rankings cannot become ratings.
-        if (ign) patterns.push(new RegExp(`(?:^|\\n)\\s*${escapeRegExp(ign)}\\s*[-:–—]\\s*(\\d{1,4})\\s+rank\\b`, 'iu'));
+        // "241 rating", "241rt", "(275 rt now)", "rt: 241", "elo 241" and "pvp: 241".
+        patterns.push(/(?<![\p{L}\p{N}])(\d{2,4})\s*(?:pvp\s*)?(?:rating|rtg|rt|elo)(?![\p{L}\p{N}])/iu);
+        patterns.push(/(?<![\p{L}\p{N}])(?:rtg|rt|elo)\s*[:=]?\s*(\d{2,4})(?![\p{L}\p{N}])/iu);
+        patterns.push(/(?<![\p{L}\p{N}])pvp\s*[:=]\s*(\d{2,4})(?![\p{L}\p{N}])/iu);
     } else if (ign) {
-        const profileName = new RegExp(`\\b(?:inspect|name)\\s*[:=]\\s*${escapeRegExp(ign)}(?![\\p{L}\\p{N}_.-])`, 'iu');
+        const profileName = new RegExp(`\\b(?:inspect|name)\\s*[:=]\\s*${name}(?![\\p{L}\\p{N}_.-])`, 'iu');
         // Inspect windows show an absolute rating alongside wins/losses. Bind
         // those unsigned values to the selected profile so result-card deltas
         // and another player's profile cannot supply an opponent's rating.
@@ -101,6 +200,7 @@ function closeIgnSpelling(left, right) {
     const b = normalizeIgn(right);
     if (!a || !b) return false;
     if (a === b) return true;
+    if (numberedAccounts(a, b)) return false;
     const limit = Math.min(a.length, b.length) >= 10 ? 2 : 1;
     if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > limit) return false;
     let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
@@ -143,6 +243,30 @@ function relatedIgnShape(left, right) {
     return prefix >= 4 && suffix >= 3 && prefix + suffix >= Math.min(a.length, b.length) * 0.55;
 }
 
+// The last text line of a screenshot is usually battle text or a menu, read as fragments such as "gm", "5A" or
+// "pen", words ending in a period, or Pokémon names, rather than the opponent.
+function junkScreenshotName(ign) {
+    const value = String(ign || '').trim();
+    return String(normalizeIgn(value) || '').replace(/[^\p{L}\p{N}]/gu, '').length <= 3 || /\.$/u.test(value)
+        || matchSpeciesHeading(value)?.end === value.length;
+}
+
+// Known opponents whose names differ from ign the way a typo or an OCR misread would, and that more scouts
+// reported than ign itself, most reported first.
+function similarKnownNames(ign, evidence, limit = 3) {
+    const key = normalizeIgn(ign);
+    if (!key || !Array.isArray(evidence)) return [];
+    const own = establishedNameSupport(ign, evidence);
+    return evidence.filter(item => {
+        const other = normalizeIgn(item.ign);
+        if (!other || other === key) return false;
+        // "Vegeta" can be a shortened Vegeta111, but "Norex2" is never a misspelt Norex.
+        if (numberedAccounts(other, key)) return /\d$/u.test(other) && !/\d$/u.test(key);
+        return closeIgnSpelling(other, key) || obviousIgnTypo(other, key) || ocrMisreadOf(other, key) || ocrMisreadOf(key, other);
+    }).map(item => ({ ign: item.ign, scouts: new Set(item.authorIds || []).size }))
+        .filter(item => item.scouts > own).sort((a, b) => b.scouts - a.scouts).slice(0, limit);
+}
+
 function establishedNameSupport(name, evidence = []) {
     const match = Array.isArray(evidence)
         ? evidence.find(item => normalizeIgn(item.ign) === normalizeIgn(name)) : null;
@@ -159,6 +283,7 @@ function obviousIgnTypo(left, right) {
     const b = normalizeIgn(right);
     if (!a || !b || Math.min(a.length, b.length) < 6) return false;
     if (a === b) return true;
+    if (numberedAccounts(a, b)) return false;
     if (Math.abs(a.length - b.length) === 1) {
         const [longer, shorter] = a.length > b.length ? [a, b] : [b, a];
         return [...longer].some((_, index) => longer.slice(0, index) + longer.slice(index + 1) === shorter);
@@ -175,7 +300,7 @@ function obviousIgnTypo(left, right) {
 function distinctiveLongIgnTypo(left, right) {
     const a = normalizeIgn(left);
     const b = normalizeIgn(right);
-    if (!a || !b || Math.min(a.length, b.length) < 10) return false;
+    if (!a || !b || Math.min(a.length, b.length) < 10 || numberedAccounts(a, b)) return false;
     if (Math.abs(a.length - b.length) === 1) {
         const [longer, shorter] = a.length > b.length ? [a, b] : [b, a];
         return [...longer].some((_, index) => longer.slice(0, index) + longer.slice(index + 1) === shorter);
@@ -231,8 +356,9 @@ function fieldLabelledIgns(text) {
 }
 
 // OCR text passes fieldLabels: false. A "Name:" row in a screenshot is a profile field,
-// which candidateFromOcr accepts only alongside other profile evidence.
-function candidateFromText(text, { fieldLabels = true } = {}) {
+// which candidateFromOcr accepts only alongside other profile evidence. knownNames holds normalized
+// opponent names that several scouts reported, which stay IGNs even when they resemble a Pokémon.
+function candidateFromText(text, { fieldLabels = true, knownNames = null } = {}) {
     const source = String(text || '').replace(/\r/g, '');
     const sectionHeading = /^(?:team|notes?|scout|opponent|pokemon|pok[eé]mon|ign|rating|pvp|moves?|info|details|name|player|username|nick(?:name)?|trainer|enemy|opp)$/iu;
     const ratingInFront = source.match(new RegExp(`^\\s*(?:\\d{2,4}|[1-9]xx)\\s*(?:rtg|rating|rt)\\s*\\(\\s*(${IGN_PATTERN})\\s*\\)`, 'iu'));
@@ -243,7 +369,7 @@ function candidateFromText(text, { fieldLabels = true } = {}) {
     const ratedHeading = source.match(/^\s*([\p{L}\p{N}_.-]{3,32})\s*\(\s*\d{2,4}\s*\)\s*(?:(?:current|top|ranked|rating|pvp)\b|[\p{L}\s]{0,24}\bteam\b)/iu);
     if (ratedHeading && splitScoutText(source).teamText) {
         const ign = cleanIgn(ratedHeading[1]);
-        if (ign && !genericInferredIgn(ign) && !matchSpeciesHeading(ign, { allowTypo: true })?.species) {
+        if (ign && !genericInferredIgn(ign) && !namesPokemon(ign, source.slice(ratedHeading[0].length), knownNames)) {
             return { ign, confidence: 0.9, source: 'rated_name' };
         }
     }
@@ -277,11 +403,10 @@ function candidateFromText(text, { fieldLabels = true } = {}) {
     const namedReport = source.match(/^\s*\*{0,2}([\p{L}\p{N}_.-]{2,32}?)\*{0,2}\s*(?:\(\s*\d{1,4}\s*\))?\s*(?:-{1,2}>|=>|:)\s*([\s\S]+)/iu);
     if (namedReport) {
         const ign = cleanIgn(namedReport[1]);
-        const pokemonHeading = ign && matchSpeciesHeading(ign, { allowTypo: true });
         const details = namedReport[2];
         const detailTeamRows = splitScoutText(details, ign).teamText?.split('\n').filter(Boolean).length || 0;
         if (ign && !genericInferredIgn(ign) && !sectionHeading.test(ign)
-            && !(pokemonHeading?.species && pokemonHeading.end === ign.length)
+            && !namesPokemon(ign, details, knownNames)
             && !joinedSpeciesDetail(ign)
             && (detailTeamRows >= 2 || detailTeamRows === 1 && hasKnownTeamDetail(details))) {
             return { ign, confidence: 0.93, source: 'named_report' };
@@ -298,7 +423,7 @@ function candidateFromText(text, { fieldLabels = true } = {}) {
         ));
         const ign = cleanIgn(statusHeading?.[1]);
         if (ign && !genericInferredIgn(ign) && !sectionHeading.test(ign)
-            && !matchSpeciesHeading(ign, { allowTypo: true })?.species
+            && !namesPokemon(ign, statusHeading[2], knownNames)
             && withoutMatchmakingStatus(statusHeading[2]) !== null) {
             // The status can be a separate Discord message. Preserve it as a
             // provisional named root so consecutive posts by this author join
@@ -326,7 +451,9 @@ function candidateFromText(text, { fieldLabels = true } = {}) {
         const singleDetailedPokemon = parsedLeadingTeam.length === 1
             && hasKnownTeamDetail(firstTeamLine)
             && /^(?:[-•]|\d+[.)]|[^\s:]{2,35}\s*[:(])/u.test(firstTeamLine.trim());
+        // "1.jolly-M. Loppunny:fake out" starts a numbered list, not with a name.
         if (!genericInferredIgn(leadingName[1]) && !sectionHeading.test(leadingName[1]) && !matchKnownTermHeading(source.trim())
+            && !/^\d{1,2}[.)]/u.test(leadingName[1])
             && !/^(?:scarf|band|specs|sash|leftovers|sandveil|wilowisp|wisp|bold|impish|modest|timid|mega|life|choice)$/iu.test(leadingName[1])
             && ((inlineTeam && !inlineTeam.before && inlineTeam.entries.length >= 3)
             || commaTeam?.entries.length >= 3
@@ -335,8 +462,7 @@ function candidateFromText(text, { fieldLabels = true } = {}) {
             || parsedLeadingTeam.length >= 2 && (/[,:;]/u.test(firstTeamLine)
                 || hasKnownTeamDetail(firstTeamLine)))) {
             const ign = cleanIgn(leadingName[1]);
-            const pokemonHeading = ign && matchSpeciesHeading(ign);
-            if (ign && !(pokemonHeading?.species && pokemonHeading.end === ign.length)
+            if (ign && !namesPokemon(ign, source.slice(leadingName[0].length), knownNames)
                 && !joinedSpeciesDetail(ign)) {
                 return { ign, confidence: 0.9, source: 'leading_ign_team' };
             }
@@ -346,15 +472,15 @@ function candidateFromText(text, { fieldLabels = true } = {}) {
     const lines = source.split(/\n+/).map(line => line.trim()).filter(Boolean);
     if (lines.length >= 2) {
         const first = lines[0]
-            .replace(/^(?:>+|[-*•\s])+/, '')
+            .replace(/^(?:>+|[-*•+\s])+/, '')
             .replace(/\s+\[[^\]]+\]$/, '')
             .replace(/\s+\([^)]{1,80}\)$/, '')
             .trim();
         const ign = cleanIgn(first);
-        const pokemonHeading = ign && matchSpeciesHeading(ign);
         const details = lines.slice(1).join('\n');
         const detailTeamRows = splitScoutText(details, ign).teamText?.split('\n').filter(Boolean).length || 0;
-        if (ign && !genericInferredIgn(ign) && !(pokemonHeading?.species && pokemonHeading.end === ign.length)
+        const afterName = lines[0].replace(/^(?:>+|[-*•+\s])+/u, '').replace(/^[\p{L}\p{N}_.-]+/u, '').trim();
+        if (ign && !genericInferredIgn(ign) && !namesPokemon(ign, afterName || details, knownNames)
             && !joinedSpeciesDetail(ign) && !IGN_LABEL_WORD.test(ign)
             && !/^(?:team|notes?|scout|opponent|ranked|pvp|vs|ign)$/i.test(ign)) {
             // A heading followed by numbered Pokémon notes identifies the opponent.
@@ -687,7 +813,7 @@ function sectionHeader(line, afterBreak) {
 // Splits a message that lists several opponents, each followed by its own team, into one text per
 // report. Returns null for an ordinary single report.
 function splitScoutSections(text) {
-    const lines = String(text || '').replace(/\r/g, '').split('\n');
+    const lines = paddedLineBreaks(text).replace(/\r/g, '').split('\n');
     const blank = line => !line.trim() || isSeparatorLine(line.trim().replace(/^>+\s*/u, ''));
     const candidates = [];
     let afterBreak = true, firstContent = -1;
@@ -743,6 +869,20 @@ function namesSeveralOpponents(text) {
         && !matchSpeciesHeading(sharedTeam[2])?.species);
 }
 
+// Some members type an opponent's name with spaces above the team, as in "90s kid" for 90skid. Only a name
+// that several scouts reported, or an OCR-style misreading of one, is joined back together.
+function spacedKnownName(content, evidence = []) {
+    const [first, ...rest] = String(content || '').split(/\n/u).map(line => line.trim()).filter(Boolean);
+    const words = String(first || '').replace(/^(?:>+|[-*•+\s])+/u, '').replace(/\*/gu, '').trim().split(/\s+/u);
+    if (words.length < 2 || words.length > 3 || !rest.length || !Array.isArray(evidence)) return null;
+    const joined = cleanIgn(words.join(''));
+    if (!joined) return null;
+    const known = evidence.filter(item => new Set(item.authorIds || []).size >= 2 && sameOrMisread(item.ign, joined)
+        && !numberedAccounts(item.ign, joined));
+    if (known.length !== 1 || !splitScoutText(rest.join('\n')).teamText) return null;
+    return { ign: known[0].ign, confidence: 0.9, source: 'known_scouts' };
+}
+
 // One message can hold several reports. The first belongs to the message itself, with its screenshots;
 // the others are returned as extraSections for the caller to save as separate reports.
 function extractSectionedScoutData(message, options) {
@@ -767,10 +907,20 @@ function extractSectionedScoutData(message, options) {
     return parsed.ign ? { ...parsed, extraSections } : null;
 }
 
+// "(Mavuika) Anhklopper123 (331): Keldeo …" puts an aside before the opponent's heading. The report is read
+// without it, and the aside is kept as a note.
+function leadingAside(text) {
+    const match = text.match(/^\(\s*(?![\d\s]+\))([^()\n]{1,40}?)\s*\)[ \t]+(?=\S)/u);
+    return match && candidateFromText(text.slice(match[0].length))
+        ? { note: match[0].trim(), rest: text.slice(match[0].length) } : null;
+}
+
 function extractScoutData(message = {}, options = {}) {
     const sectioned = options.singleReport ? null : extractSectionedScoutData(message, options);
     if (sectioned) return sectioned;
-    const content = String(message.content || '').trim();
+    const fullContent = paddedLineBreaks(message.content).trim();
+    const aside = leadingAside(fullContent);
+    const content = aside ? aside.rest : fullContent;
     const attachments = Array.isArray(message.attachments) ? message.attachments : [];
     const images = hasImageEvidence(attachments);
     const results = Array.isArray(options.ocrResults) ? options.ocrResults : [];
@@ -818,10 +968,23 @@ function extractScoutData(message = {}, options = {}) {
                     return { ...read, ign: matches[0].ign, confidence: Math.max(0.91, read.confidence) };
                 }
             }
+            // Small game fonts make OCR swap lookalike letters, as in "Gallleo" for Gal1leo. A read that only one
+            // name reported by several scouts explains that way is that name. An unanchored bottom line keeps
+            // its low confidence, so an officer still checks it.
+            if (Array.isArray(options.knownIgnEvidence) && establishedNameSupport(read.ign, options.knownIgnEvidence) < 2) {
+                const known = options.knownIgnEvidence.filter(item => new Set(item.authorIds || []).size >= 2
+                    && ocrMisreadOf(item.ign, read.ign) && !numberedAccounts(item.ign, read.ign));
+                if (known.length === 1) {
+                    read = { ...read, ign: known[0].ign,
+                        confidence: read.source === 'bottom_ocr_line' ? read.confidence : Math.max(0.86, read.confidence) };
+                }
+            }
             if (anchoredResultCardName(result, read)
                 && !resemblesEstablishedIgn(read.ign, options.knownIgnEvidence)) {
                 return { ...read, confidence: Math.max(read.confidence, 0.87), source: 'result_card_ocr' };
             }
+            if (read.source === 'bottom_ocr_line' && junkScreenshotName(read.ign)
+                && !establishedNameSupport(read.ign, options.knownIgnEvidence)) return null;
             if (!['result_card_ocr', 'result_outcome_ocr'].includes(read.source)) return read;
             const corroborated = Array.isArray(options.knownIgnEvidence)
                 && normalizeIgn(read.ign)?.length >= 4
@@ -837,19 +1000,21 @@ function extractScoutData(message = {}, options = {}) {
         })
         .filter(Boolean)
         .sort((a, b) => b.confidence - a.confidence);
-    const contentCandidate = candidateFromText(content);
+    const establishedNames = new Set((options.knownIgnEvidence || [])
+        .filter(item => new Set(item.authorIds || []).size >= 2).map(item => normalizeIgn(item.ign)).filter(Boolean));
+    const contentCandidate = candidateFromText(content, { knownNames: establishedNames })
+        || spacedKnownName(content, options.knownIgnEvidence);
     const ocrCandidate = ocrCandidates[0] || null;
     let candidate = contentCandidate;
     if (!candidate && images && content.split(/\n+/).filter(Boolean).length === 1) {
         const oneLineIgn = cleanIgn(content.replace(/\s+\([^)]{1,80}\)$/, ''));
         if (oneLineIgn && !genericInferredIgn(oneLineIgn) && !isClearlyOffTopicText(content)) {
-            const pokemonCaption = matchSpeciesHeading(content);
             const screenshotAgrees = normalizeIgn(ocrCandidate?.ign) === normalizeIgn(oneLineIgn)
                 && Number(ocrCandidate?.confidence || 0) >= 0.85;
             const otherScoutAgrees = options.knownIgnEvidence?.some(item =>
                 normalizeIgn(item.ign) === normalizeIgn(oneLineIgn)
                 && item.authorIds?.some(id => String(id) !== String(options.authorId || '')));
-            candidate = pokemonCaption?.species && pokemonCaption.end === content.length
+            candidate = namesPokemon(content, '', establishedNames)
                 && ocrCandidate?.confidence >= 0.85
                 ? ocrCandidate
                 : { ign: oneLineIgn, confidence: screenshotAgrees ? 0.92 : otherScoutAgrees ? 0.86 : 0.74,
@@ -902,6 +1067,11 @@ function extractScoutData(message = {}, options = {}) {
             // spelling is more useful for an IGN search than OCR's guess.
             candidate = contentCandidate;
             resolvedImageDifference = true;
+        } else if (ocrMisreadOf(contentCandidate.ign, screenshotCandidate.ign)) {
+            // The same holds for other letters the small font blurs, such as l, i, 1 and t. Repeated OCR
+            // passes repeat the same misreading, so the typed spelling wins over a strong image read too.
+            candidate = contentCandidate;
+            resolvedImageDifference = true;
         } else if (close && normalizeIgn(contentCandidate.ign)?.length >= 6
             && (imageRead || screenshotCandidate.source === 'inspect_profile_ocr'
                 && screenshotCandidate.confidence >= 0.94)) {
@@ -934,12 +1104,15 @@ function extractScoutData(message = {}, options = {}) {
     let historicalSuggestion = null;
     if (candidate && !screenshotCandidate && Array.isArray(options.knownIgnEvidence)) {
         const matches = options.knownIgnEvidence.filter(item =>
-            normalizeIgn(item.ign) !== normalizeIgn(candidate.ign)
-            && (obviousIgnTypo(item.ign, candidate.ign)
+            normalizeIgn(item.ign) !== normalizeIgn(candidate.ign) && !numberedAccounts(item.ign, candidate.ign)
+            && (obviousIgnTypo(item.ign, candidate.ign) || ocrMisreadOf(item.ign, candidate.ign)
                 || normalizeIgn(item.ign)?.length >= 10
                     && normalizeIgn(ocrCandidate?.ign) === normalizeIgn(item.ign)
                     && closeIgnSpelling(item.ign, candidate.ign))
-            && item.authorIds?.filter(id => id !== options.authorId).length >= 2);
+            // The author's own earlier spelling counts beside another scout's: "shadowgon" from them and
+            // a fellow scout makes their later "shadowngon" a typo.
+            && new Set(item.authorIds || []).size >= 2
+            && item.authorIds.some(id => String(id) !== String(options.authorId || '')));
         const establishedCurrent = options.knownIgnEvidence.some(item =>
             normalizeIgn(item.ign) === normalizeIgn(candidate.ign) && item.authorIds?.length >= 2);
         if (!establishedCurrent && matches.length === 1) {
@@ -961,8 +1134,10 @@ function extractScoutData(message = {}, options = {}) {
             const imageAndHistoryAgree = authors >= 2
                 && normalizeIgn(ocrCandidate?.ign) === normalizeIgn(matches[0].ign)
                 && closeIgnSpelling(matches[0].ign, candidate.ign);
+            // Members copy names from the same small font, so "Go1denPikachu" is a misreading of Goldenp1kachu.
+            const copiedMisread = ocrMisreadOf(matches[0].ign, candidate.ign);
             if (sharedCount >= 2 || supportedShortTypo || supportedAcrossReports || stronglyEstablishedTypo
-                || imageAndHistoryAgree || distinctiveLongIgnTypo(matches[0].ign, candidate.ign)) {
+                || imageAndHistoryAgree || copiedMisread || distinctiveLongIgnTypo(matches[0].ign, candidate.ign)) {
                 candidate = { ign: matches[0].ign, confidence: sharedCount >= 2 || supportedAcrossReports ? 0.93 : 0.9,
                     source: 'known_scouts' };
             } else {
@@ -972,6 +1147,16 @@ function extractScoutData(message = {}, options = {}) {
             }
         } else if (!establishedCurrent && matches.length > 1) {
             candidate = { ...candidate, confidence: Math.min(candidate.confidence, 0.79) };
+        }
+        // A scout can shorten a numbered name, as "Vegeta" for Vegeta111, but the shorter name can also be its own
+        // account, so an officer chooses. A typed number, as in "Norex2" beside a known Norex, is another account.
+        const numbered = options.knownIgnEvidence.filter(item => numberedAccounts(item.ign, candidate.ign)
+            && /\d$/u.test(normalizeIgn(item.ign)) && !/\d$/u.test(normalizeIgn(candidate.ign))
+            && new Set(item.authorIds || []).size >= 2);
+        if (!establishedCurrent && !historicalSuggestion && candidate.source !== 'known_scouts' && numbered.length) {
+            if (numbered.length === 1) historicalSuggestion = numbered[0].ign;
+            candidate = { ...candidate, confidence: Math.min(candidate.confidence, 0.79),
+                source: numbered.length === 1 ? 'possible_ign_typo' : candidate.source };
         }
     }
 
@@ -1014,9 +1199,8 @@ function extractScoutData(message = {}, options = {}) {
         candidate = { ...candidate, confidence: 0.86 };
     }
     const conflictingOcr = ocrCandidates.some(item => item.confidence >= 0.8
-        && normalizeIgn(item.ign) !== normalizeIgn(ocrCandidate?.ign));
-    const imageAgrees = ocrCandidates.some(item => normalizeIgn(item.ign) === normalizeIgn(candidate?.ign)
-        && item.confidence >= 0.85);
+        && !sameOrMisread(ocrCandidate?.ign, item.ign) && !sameOrMisread(item.ign, ocrCandidate?.ign));
+    const imageAgrees = ocrCandidates.some(item => sameOrMisread(candidate?.ign, item.ign) && item.confidence >= 0.85);
     const otherScoutsAgree = ['first_line', 'image_message_line'].includes(candidate?.source)
         && (options.knownIgnEvidence || []).some(item => normalizeIgn(item.ign) === normalizeIgn(candidate.ign)
             && item.authorIds?.filter(id => String(id) !== String(options.authorId || '')).length >= 2)
@@ -1041,8 +1225,7 @@ function extractScoutData(message = {}, options = {}) {
             || ['named_report', 'numbered_team_heading', 'leading_ign_team', 'first_line'].includes(candidate.source)
                 && candidate.confidence >= 0.86
                 && (structuredText.teamText?.split('\n').filter(Boolean).length || 0) >= 2
-                && !conflictingOcr && (!screenshotCandidate
-                    || normalizeIgn(screenshotCandidate.ign) === normalizeIgn(candidate.ign));
+                && !conflictingOcr && (!screenshotCandidate || sameOrMisread(candidate.ign, screenshotCandidate.ign));
         if (reviewed >= 6 && wrong >= 3 && wrong / reviewed >= 0.4 && candidate.confidence < 0.95
             && !directlySupported) {
             candidate = { ...candidate, confidence: Math.min(candidate.confidence, 0.79) };
@@ -1055,7 +1238,7 @@ function extractScoutData(message = {}, options = {}) {
         }
     }
 
-    const rating = extractRating(content, candidate?.ign || null)
+    const rating = extractRating(content, [candidate?.ign, contentCandidate?.ign])
         ?? extractRating(ocrText, candidate?.ign || null, { fromOcr: true });
     const likelyText = isLikelyScoutText(content);
     const previewTeam = teamFromPreview(ocrText);
@@ -1151,9 +1334,14 @@ function extractScoutData(message = {}, options = {}) {
         }
     }
 
-    const teamText = mergePreviewTeam(structuredText.teamText, previewTeam.teamText);
-    const notes = structuredText.notes?.split('\n')
-        .map(line => withoutMatchmakingStatus(line) ?? line)
+    const previewMerge = mergePreviewTeam(structuredText.teamText, previewTeam.teamText);
+    const teamText = previewMerge.teamText;
+    if (classification !== 'ignored' && previewMerge.leftOut.length) {
+        const shown = previewMerge.leftOut.map(line => line.replace(/^-\s*/u, '')).slice(0, 3).join(', ');
+        reviewReasons.push(`The screenshot's team preview also shows ${shown}, which would make more than six Pokémon. Check which Pokémon the message means.`);
+    }
+    const notes = [aside?.note, ...structuredText.notes?.split('\n')
+        .map(line => withoutMatchmakingStatus(line) ?? line) || []]
         .filter(Boolean).join('\n') || null;
 
     const parsed = {
@@ -1171,7 +1359,7 @@ function extractScoutData(message = {}, options = {}) {
         hasImages: images
     };
     if (!images && reviewLearning) {
-        const key = reviewedTextKey(content);
+        const key = reviewedTextKey(fullContent);
         if (reviewLearning.rejectedText?.has(key)) {
             return { ...parsed, classification: 'ignored', ign: null, ignNormalized: null,
                 ignConfidence: 0, ignSource: 'staff_review_history', rating: null,
@@ -1182,7 +1370,7 @@ function extractScoutData(message = {}, options = {}) {
             return { ...parsed, classification: 'scout', ign: correction.ign,
                 ignNormalized: normalizeIgn(correction.ign), ignConfidence: 0.94,
                 ignSource: 'staff_review_history', rating: correction.rating,
-                teamText: correction.teamText, notes: correction.notes,
+                teamText: withoutOtherLabel(correction.teamText), notes: correction.notes,
                 reviewStatus: 'not_required', reviewReason: null };
         }
     }
@@ -1205,7 +1393,9 @@ module.exports = {
     nameFromResultLine,
     normalizeIgn,
     obviousIgnTypo,
+    ocrMisreadOf,
     opponentFromBattleBanner,
+    similarKnownNames,
     splitScoutSections,
     splitScoutText
 };

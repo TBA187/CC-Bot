@@ -4,14 +4,14 @@
 const sharp = require('sharp');
 const { ocrWorkerPoolFor, configureImageMemory } = require('../../utils/runtimeMemoryOcr.js');
 configureImageMemory(sharp);
-const { candidateFromOcr, closeIgnSpelling, nameFromResultLine, normalizeIgn,
+const { candidateFromOcr, closeIgnSpelling, nameFromResultLine, normalizeIgn, ocrMisreadOf,
     opponentFromBattleBanner } = require('./PvpScoutParser.js');
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 30 * 1000 * 1000;
 const MAX_OCR_WIDTH = 2400;
 const MAX_FRAME_SCAN_DIMENSION = 1600;
-const SCAN_VERSION = 8;
+const SCAN_VERSION = 9;
 
 async function battleBannerBands(image, sharpInstance, width, height) {
     // The yellow VS marker sits on a dark battle banner. Scan the entire
@@ -601,6 +601,19 @@ class PvpScoutOcr {
                         && average >= 80 && (!opponentIgn || closeIgnSpelling(winner.name, opponentIgn));
                     focusedConfidence = matchesTyped || corroboratedCardRead ? 0.94
                         : strongImageRead ? 0.89 : 0.86;
+                }
+                // Small fonts blur letters such as l, i, 1 and t differently in each pass. When no reading wins,
+                // close-ups that differ from the typed name only by such lookalikes confirm the typed spelling.
+                if (!focusedIgn && opponentIgn) {
+                    const usable = reads.filter(read => read.name && read.confidence >= 40);
+                    const typed = usable.filter(read => normalizeIgn(read.name) === normalizeIgn(opponentIgn)
+                        || ocrMisreadOf(opponentIgn, read.name));
+                    if (typed.length >= 2 && new Set(typed.map(read => read.family)).size >= 2
+                        && typed.length > usable.length - typed.length) {
+                        focusedIgn = opponentIgn;
+                        focusedConfidence = 0.9;
+                        focusedSource = 'result_card_ocr';
+                    }
                 }
                 if (!focusedIgn && cardArea.width >= 300) {
                     const bottomText = selected.text.split(/\n/u).slice(-5).join('')

@@ -13,6 +13,9 @@ const { buildReviewLearning } = require('./ScoutReviewLearning.js');
 const { reportContextSpecies, splitScoutText } = require('./PokemonTeamParser.js');
 
 const MISSING_TEAM_REASON = 'The scout report names an opponent but contains no Pokémon team information or screenshot.';
+
+// The officer alert for a report with more than six Pokémon shares the review alert table with a key of its own.
+function overSixAlertKey(reportId) { return `${reportId}:over6`; }
 const AUTOCOMPLETE_INDEX_LIMIT = 10000;
 const REOPEN_RESOLVED_CORRECTION_WINDOW = `ON DUPLICATE KEY UPDATE
     started_at_ms = IF(status = 'resolved', NULL, started_at_ms),
@@ -264,8 +267,9 @@ class PvpScoutStore {
             SELECT opponent_ign, ign_normalized, author_id, team_text, created_at
             FROM pvp_scout_messages
             WHERE channel_id = ? AND is_deleted = 0 AND classification = 'scout'
-              AND review_status IN ('not_required','confirmed','corrected')
-              AND ign_confidence >= 0.86 AND opponent_ign IS NOT NULL
+              AND (review_status IN ('confirmed','corrected')
+                OR review_status = 'not_required' AND ign_confidence >= 0.86)
+              AND opponent_ign IS NOT NULL
               AND COALESCE(ign_source, '') <> 'staff_review_history'
               AND message_id = root_message_id
             ORDER BY created_at DESC
@@ -1540,14 +1544,18 @@ class PvpScoutStore {
         if (!ids.length) return [];
         const placeholders = ids.map(() => '?').join(', ');
         const editOnly = ['edit_accepted', 'edit_rejected'].includes(event.action);
+        // A change to any report the event touches also answers that report's alert for more than six Pokémon.
+        const reportIds = [...new Set([...ids, event.reportId, ...(event.sources || []).flatMap(source =>
+            [source.before?.rootMessageId, source.after?.rootMessageId])].filter(Boolean).map(String))];
+        const alertKeys = [...ids, ...reportIds.map(overSixAlertKey)];
         const [rows] = await this.db.query(`
             ${editOnly ? '' : `SELECT alert_message_id FROM pvp_scout_review_alerts
-                WHERE channel_id = ? AND message_id IN (${placeholders})
+                WHERE channel_id = ? AND message_id IN (${alertKeys.map(() => '?').join(', ')})
                 UNION ALL`}
             SELECT alert_message_id FROM pvp_scout_edit_reviews
             WHERE channel_id = ? AND message_id IN (${placeholders}) AND alerted_revision = revision
             ${editOnly ? 'AND revision = ?' : ''}
-        `, [...(editOnly ? [] : [this.channelId, ...ids]), this.channelId, ...ids,
+        `, [...(editOnly ? [] : [this.channelId, ...alertKeys]), this.channelId, ...ids,
             ...(editOnly ? [event.editRevision] : [])]);
         return [...new Set(rows.map(row => row.alert_message_id).filter(Boolean).map(String))];
     }
@@ -1588,6 +1596,7 @@ module.exports = {
     MISSING_TEAM_REASON,
     contentHash,
     discordMessageId,
+    overSixAlertKey,
     scoutVersion,
     decode,
     normalizeMessageRow

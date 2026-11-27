@@ -1,7 +1,7 @@
 // Holds the Random PvP set list in memory and resolves the Pokémon lists used by /randompvp.
 'use strict';
 
-const { adjacentSwap, editDistanceWithin, matchSpeciesHeading } = require('../pvp-scouting/PokemonTeamParser.js');
+const { adjacentSwap, editDistanceWithin, matchSpeciesHeading, soundKey } = require('../pvp-scouting/PokemonTeamParser.js');
 const speciesNames = require('../pvp-scouting/PokemonSpecies.js');
 
 const MAX_POKEMON = 6;
@@ -97,13 +97,6 @@ function normalizeKey(text) {
 }
 
 const speciesKeys = new Set(speciesNames.map(normalizeKey));
-
-// Spellings that sound alike share a key, so "Onyx", "Lukario", "Snorlacks" and "Dragonight" find Onix, Lucario,
-// Snorlax and Dragonite. A silent final "e" is left out.
-function soundKey(key) {
-    return key.replace(/ph/g, 'f').replace(/igh/g, 'i').replace(/ck|c|q/g, 'k').replace(/x/g, 'ks').replace(/y/g, 'i')
-        .replace(/z/g, 's').replace(/(.)\1+/g, '$1').replace(/([^aeiou])e$/, '$1');
-}
 
 // The fewest edits that turn term into some part of text, such as 1 for "kazzam" in "alakazam", or limit + 1 once
 // more than limit edits are certain.

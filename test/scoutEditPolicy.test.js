@@ -27,8 +27,10 @@ test('authors can change all scout details before the exact 48-hour cutoff, and 
         { attachments: [...base.attachments, { id: 'second', name: 'second.jpg' }] }]) {
         assert.equal(canAutoApplyScoutEdit(base, { ...base, ...patch }, { now: now + 1 }), true, JSON.stringify(patch));
     }
-    // A rewrite, a different opponent or a removed screenshot waits for an officer after the window.
-    for (const patch of [rewrite, { content: oldText.replace('Vegeta111', 'Brandnew9'), ign: 'Brandnew9' }, { attachments: [] }]) {
+    // A rewrite, a different opponent (including the same name without its number, which can be another account)
+    // or a removed screenshot waits for an officer after the window.
+    for (const patch of [rewrite, { content: oldText.replace('Vegeta111', 'Brandnew9'), ign: 'Brandnew9' },
+        { content: oldText.replace('Vegeta111', 'Vegeta'), ign: 'Vegeta' }, { attachments: [] }]) {
         assert.equal(canAutoApplyScoutEdit(base, { ...base, ...patch }, { now: now + 1 }), false, JSON.stringify(patch));
     }
 });
@@ -278,4 +280,46 @@ test('historical pending edits notify officers and deduplicate report/message ID
     assert.equal(sent.length, 1);
     assert.match(sent[0].content, /Scout Message ID: 123/u);
     assert.doesNotMatch(sent[0].content, /Scout Report ID/u);
+});
+
+test('a report whose messages name more than six Pokémon sends officers one alert with what to check', async () => {
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor');
+    const now = Date.now();
+    const root = { message_id: '100', root_message_id: '100', channel_id: 'channel', opponent_ign: 'Kanzensaimin',
+        ign_normalized: 'kanzensaimin', classification: 'scout', review_status: 'not_required', author_id: 'a', author_username: 'Scout',
+        created_at: new Date(now - 60_000), source_url: 'https://discord.com/channels/1/2/100', attachments: [], message_content: 'Kanzensaimin team',
+        team_text: '- Mega Latias: Mist Ball\n- Ninetales-Alola\n- Victini: V-create\n- Golem-Alola\n- Magnezone\n- Volcanion' };
+    const reply = { ...root, message_id: '101', reply_to_id: '100', author_id: 'b', author_username: 'Helper_1', opponent_ign: null,
+        ign_normalized: null, created_at: new Date(now - 1000), source_url: 'https://discord.com/channels/1/2/101',
+        message_content: '+ anihilape ( final gambit )', team_text: '- Annihilape: Final Gambit\n- Magnezone: Iron Defense\n- Tinkaton: Knock Off' };
+    const setup = ({ sources = [root, reply], officerChannelId = 'staff' } = {}) => {
+        const alerts = new Map(), sent = [];
+        const store = { async getMessage(id) { return sources.find(row => row.message_id === id) || null; },
+            async sourcesForRoots() { return sources; },
+            async claimReviewAlert(key) { if (alerts.has(key)) return false; alerts.set(key, null); return true; },
+            async markReviewAlertSent(key, id) { alerts.set(key, id); }, async releaseReviewAlert(key) { alerts.delete(key); } };
+        const ingestor = new PvpScoutIngestor({ store, channelId: 'channel', officerChannelId, ocr: {}, feedback: {},
+            client: { channels: { cache: new Map([['staff', { async send(payload) { sent.push(payload); return { id: 'alert-1' }; } }]]) } } });
+        return { ingestor, alerts, sent };
+    };
+    const { ingestor, alerts, sent } = setup();
+    await ingestor.notifyOverSix(reply);
+    await ingestor.notifyOverSix(reply);
+    assert.equal(sent.length, 1, 'one alert per report');
+    assert.match(sent[0].content, /^⚠️ A \*\*Scout Report\*\* for \*\*Kanzensaimin\*\* names \*\*8 Pokémon\*\*/u);
+    assert.match(sent[0].content, /\*\*Pokémon:\*\* Mega Latias, Ninetales-Alola, Victini, Golem-Alola, Magnezone, Volcanion, Annihilape, Tinkaton/u);
+    assert.ok(sent[0].content.includes('by **Helper\\_1** • [**Jump to message**](https://discord.com/channels/1/2/101)'),
+        'the author name is escaped for Markdown');
+    assert.match(sent[0].content, /Manage report sources \/ replies\*\* \(report `100`\)/u);
+    assert.match(sent[0].content, /Scout Report ID: 100\n- \[\*\*Jump to Scout Report\*\*\]\(https:\/\/discord\.com\/channels\/1\/2\/100\)$/u);
+    assert.deepEqual(sent[0].allowedMentions, { parse: [] });
+    assert.deepEqual([...alerts], [['100:over6', 'alert-1']]);
+    // Six Pokémon, an old message, or no officer channel send nothing.
+    const six = setup({ sources: [root] });
+    await six.ingestor.notifyOverSix(root);
+    const old = setup();
+    await old.ingestor.notifyOverSix({ ...reply, created_at: new Date(now - 2 * 24 * 60 * 60 * 1000) });
+    const noChannel = setup({ officerChannelId: '' });
+    await noChannel.ingestor.notifyOverSix(reply);
+    assert.deepEqual([six.sent.length, old.sent.length, noChannel.sent.length], [0, 0, 0]);
 });

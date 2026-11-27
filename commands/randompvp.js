@@ -6,6 +6,7 @@ const { MAX_POKEMON, defaultCatalog } = require('../features/random-pvp/RandomPv
 const { buildSetMessages, needsTopLink } = require('../features/random-pvp/RandomPvpPresentation.js');
 const { RandomPvpEmojis } = require('../features/random-pvp/RandomPvpEmojis.js');
 const { canUseGuildSettings } = require('../features/pvp-scouting/ScoutServerSettings.js');
+const { messageUrl } = require('../utils/goToTop.js');
 
 const OPTION_NAME = 'pokemon';
 const NO_PERMISSION = '### ❌  No permission!\n- `/randompvp` is only available to Crow Control guild members.';
@@ -78,7 +79,7 @@ class RandomPvp {
         // The Go to Top button needs the first message's ID, which exists only after it is sent.
         const response = await interaction.reply({ ...privately(messages[0]), withResponse: true });
         const firstId = response?.resource?.message?.id;
-        const topUrl = firstId && `https://discord.com/channels/${interaction.guildId ?? '@me'}/${interaction.channelId}/${firstId}`;
+        const topUrl = firstId && messageUrl(interaction.guildId, interaction.channelId, firstId);
         const linked = firstId ? buildSetMessages(entries, setCount, { icon, topUrl }) : messages;
         for (const payload of linked.slice(1)) await interaction.followUp(privately(payload));
         if (firstId && linked.length === 1) {

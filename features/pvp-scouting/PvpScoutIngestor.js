@@ -2,12 +2,14 @@
 'use strict';
 
 const { PvpScoutOcr, SCAN_VERSION } = require('./PvpScoutOcr.js');
-const { extractScoutData, extractRating, candidateFromText, cleanIgn, isClearlySpamTeam, normalizeIgn, hasImageEvidence, isClearlyOffTopicText } = require('./PvpScoutParser.js');
+const { extractScoutData, extractRating, candidateFromText, canonicalIgn, cleanIgn, isClearlySpamTeam, normalizeIgn, hasImageEvidence,
+    isClearlyOffTopicText } = require('./PvpScoutParser.js');
 const { hasKnownTeamDetail, isPokemonDetailNote, matchKnownTermHeading, matchSpeciesHeading,
     reportContextSpecies, resolveNoteShorthand, sameTeamSpecies, splitScoutText } = require('./PokemonTeamParser.js');
 const { setImmediate: yieldToEvents } = require('node:timers/promises');
 const { ScoutMessageFeedback, feedbackOutcome } = require('./ScoutMessageFeedback.js');
-const { contentHash, discordMessageId, scoutVersion } = require('./PvpScoutStore.js');
+const { contentHash, discordMessageId, overSixAlertKey, scoutVersion } = require('./PvpScoutStore.js');
+const { reportTeam: shownReportTeam } = require('./ScoutReportSources.js');
 const { runtimeActivity } = require('../../utils/runtimeActivity.js');
 const { ScoutDeletionReview } = require('./ScoutDeletionReview.js');
 
@@ -120,7 +122,7 @@ function rowHasScoutEvidence(row, contextual = false, contextSpecies = []) {
     const zMove = pokemon?.species && /^[\s:(=-]*z[\s).!?]*$/iu.test(heading.slice(pokemon.end));
     return team.size > 0 && (zMove || contextual && isPokemonDetailNote(heading)
         || hasKnownTeamDetail(heading, { allowTypo: true }) || /[:=()]/u.test(text)
-        || /\((?:Item|Ability|Nature|Other):|:\s*\S/iu.test(parsedDetails));
+        || /\((?:Item|Ability|Nature|Other):|\((?:Z-Move|\+Speed)[;)]|:\s*\S/iu.test(parsedDetails));
 }
 
 function mayJoinReport(row, root, previous, explicitReply, windowMs = FOLLOW_UP_WINDOW_MS) {
@@ -399,11 +401,18 @@ class PvpScoutIngestor {
                 this.store.autocomplete('', this.channelId).catch(error => {
                     console.warn(`${this.logPrefix} Autocomplete preload failed: ${error.message}`);
                 });
+                const joinedRoots = new Set();
                 const { updatedRecords, archivedMessages } = await this.enqueue(async () => {
                     const updated = await this.store.refreshAutomaticRecords();
-                    const grouped = await this.rebuildGroups();
+                    const grouped = await this.rebuildGroups(joinedRoots);
                     return { updatedRecords: updated, archivedMessages: grouped };
                 });
+                // Messages that the refresh joined to another report can each still show their own reaction.
+                for (const rootId of joinedRoots) {
+                    void Promise.resolve(this.feedback.settleRuns?.(rootId)).catch(error => {
+                        console.warn(`${this.logPrefix} Could not settle reactions of regrouped report ${rootId}: ${error.message}`);
+                    });
+                }
                 await this.store.autocomplete('', this.channelId).catch(error => {
                     console.warn(`${this.logPrefix} Autocomplete refresh failed: ${error.message}`);
                 });
@@ -656,7 +665,56 @@ class PvpScoutIngestor {
             });
         }
         if (saved) await this.feedback.observeMessage(message);
+        if (saved) await this.notifyOverSix(saved).catch(error => {
+            console.warn(`${this.logPrefix} Over-six alert failed for ${saved.message_id}: ${error.message}`);
+        });
         return saved;
+    }
+
+    // Messages that together name more than six Pokémon mix battles or misread a Pokémon. Officers get one alert per
+    // report that says what to check, while the report keeps its review status and public reaction.
+    async notifyOverSix(saved) {
+        if (!this.officerChannelId || this.stopped || !saved || saved.is_deleted) return;
+        const age = Date.now() - messageTimestamp(saved.created_at);
+        if (age < -5 * 60 * 1000 || age > EDIT_REVIEW_WINDOW_MS) return;
+        const reportId = String(saved.root_message_id || saved.message_id);
+        const root = await this.store.getMessage(reportId);
+        if (!root || root.is_deleted || root.review_status === 'not_scout' || !root.opponent_ign) return;
+        const sources = await this.store.sourcesForRoots([reportId]);
+        const merged = shownReportTeam(root, sources.length ? sources : [root]);
+        if (!merged.overflow.length) return;
+        const key = overSixAlertKey(reportId);
+        if (!await this.store.claimReviewAlert(key)) return;
+        let posted = false;
+        try {
+            const channel = this.client.channels.cache.get(this.officerChannelId)
+                || await this.client.channels.fetch(this.officerChannelId);
+            if (!channel?.send) throw new Error('Officer channel is unavailable or cannot receive messages.');
+            const escape = value => String(value || '').replace(/([\\*_~`|>])/gu, '\\$1').replace(/@/gu, '＠');
+            const pokemon = [...merged.teamText.split('\n'), ...merged.overflow].map(line => {
+                const body = line.replace(/^-\s*/u, '');
+                const heading = matchSpeciesHeading(body, { allowTypo: true, allowBroadAlias: true });
+                return heading?.species ? body.slice(0, heading.end).trim() : null;
+            }).filter(Boolean);
+            const author = escape(String(saved.author_username || 'Unknown member').slice(0, 128));
+            const message = await channel.send({
+                content: `⚠️ A **Scout Report** for **${escape(canonicalIgn(root.opponent_ign))}** names **${pokemon.length} Pokémon** `
+                    + 'across its messages, more than one team can have.\n'
+                    + `- **Pokémon:** ${pokemon.map(escape).join(', ')}\n`
+                    + `- **Latest message:** by **${author}**${saved.source_url ? ` • [**Jump to message**](${saved.source_url})` : ''}\n`
+                    + 'If a reply describes another battle, make it its own report with `/scout-review` → '
+                    + `**Manage report sources / replies** (report \`${reportId}\`). `
+                    + 'If a Pokémon was misread, correct the team in `/scout-settings` → **Scout Reports**.\n'
+                    + `-# - Scout Report ID: ${reportId}\n`
+                    + (root.source_url ? `- [**Jump to Scout Report**](${root.source_url})` : ''),
+                allowedMentions: { parse: [] }
+            });
+            posted = true;
+            await this.store.markReviewAlertSent(key, message.id);
+        } catch (error) {
+            if (!posted) await this.store.releaseReviewAlert(key).catch(() => {});
+            throw error;
+        }
     }
 
     async notifyNewReview(saved) {
@@ -850,6 +908,9 @@ class PvpScoutIngestor {
             }
         }
         if (result.saved) await this.feedback.observeMessage(result.message);
+        if (result.saved && !result.stagedEdit) await this.notifyOverSix(result.saved).catch(error => {
+            console.warn(`${this.logPrefix} Over-six alert failed for ${result.saved.message_id}: ${error.message}`);
+        });
         return result.saved;
     }
 
@@ -912,7 +973,8 @@ class PvpScoutIngestor {
         if (errors.length) throw new AggregateError(errors, 'Some deleted scouting messages could not be updated.');
     }
 
-    async rebuildGroups() {
+    // joinedRoots, when given, collects the reports that messages moved into during this rebuild.
+    async rebuildGroups(joinedRoots = null) {
         let cursor = null;
         let count = 0;
         const state = { roots: new Map(), messageRoots: new Map(), previous: null, supplement: null };
@@ -935,6 +997,7 @@ class PvpScoutIngestor {
                     const link = grouped.get(id);
                     if (String(row.root_message_id || '') !== expected || link?.teamDetails) {
                         links.set(id, link || { messageId: id, rootMessageId: expected });
+                        if (String(row.root_message_id || '') !== expected) joinedRoots?.add(expected);
                     } else links.delete(id);
                 }
                 promotions.push(...result.promotions);

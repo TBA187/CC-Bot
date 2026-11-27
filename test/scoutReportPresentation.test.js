@@ -365,3 +365,44 @@ test('cached formatting preserves Pokémon detail notes and still expands compac
     assert.match(expanded, /Gliscor.*Toxic\n- Starmie.*Scald\n- Aegislash/u);
     assert.equal(teamDisplayText(compact, '90skid'), expanded);
 });
+
+test('rating sections appear only for reported ratings, and Cross Server lists only servers that have one', async () => {
+    const unrated = longReports(2, 0);
+    for (const { root } of unrated) root.rating = null;
+    const command = new Scout({ pvpScoutStore: {} });
+    const teams = (await command.teamsPayload('Blacku', 'owner', null, unrated)).embeds[0].toJSON().description;
+    assert.doesNotMatch(teams, /PvP Rating|No PvP ratings/u);
+    const detail = (await command.payloadFor('Blacku', 0, 'owner', null, unrated)).embeds[0].toJSON().description;
+    assert.doesNotMatch(detail, /PvP Rating|No PvP ratings/u);
+    const cross = new Scout({ pvpScoutStore: {}, scoutServer: 'cross' });
+    const mixed = longReports(2, 0);
+    mixed[0].root.server = 'gold'; mixed[0].root.rating = 410;
+    mixed[1].root.server = 'silver'; mixed[1].root.rating = null;
+    const summary = cross.ratingSummaryForResults(mixed, true);
+    assert.match(summary, /^\*\*Average PvP Rating:\*\*\n- \S+ Gold: \*\*410\*\*/u);
+    assert.match(summary, /\*\*Last reported PvP Rating:\*\*\n- \S+ Gold: \*\*410\*\*/u);
+    assert.doesNotMatch(summary, /Silver|No PvP ratings/u);
+    assert.equal(cross.ratingSummaryForResults(unrated, true), '');
+});
+
+test('team pages show a report\'s notes on one line above Scouted by, and only when it has notes', async () => {
+    const [noted, plain] = longReports(2, 0);
+    noted.root.team_text = '- Mega Charizard X: Dragon Dance';
+    // A comma that separated the note from the details before it is left out.
+    noted.root.notes = '(Mavuika)\n , He switches a lot';
+    plain.root.team_text = '- Zapdos: Roost';
+    plain.root.notes = null;
+    const command = new Scout({ pvpScoutStore: {} });
+    const description = (await command.teamsPayload('Blacku', 'owner', null, [noted, plain])).embeds[0].toJSON().description;
+    const blocks = description.split(/\n(?=<t:)/u);
+    const notedBlock = blocks.find(block => block.includes('Mega Charizard X'));
+    assert.match(notedBlock, /\*\*Mega Charizard X\*\*: Dragon Dance\n-# \*\*Note:\*\* \(Mavuika\) • He switches a lot\n-# Scouted by:/u);
+    assert.doesNotMatch(blocks.find(block => block.includes('Zapdos')), /Note:/u);
+    // Long notes are shortened on the team page; Detailed View shows them in full.
+    noted.root.notes = `Long note ${'x'.repeat(500)}`;
+    const long = (await command.teamsPayload('Blacku', 'owner', null, [noted])).embeds[0].toJSON().description;
+    const line = long.split('\n').find(text => text.startsWith('-# **Note:**'));
+    assert.ok(line.length <= '-# **Note:** '.length + 300 && line.endsWith('…'));
+    const detail = (await command.payloadFor('Blacku', 0, 'owner', null, [noted])).embeds[0].toJSON().description;
+    assert.ok(detail.includes(noted.root.notes));
+});

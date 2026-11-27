@@ -10,6 +10,7 @@ const { ScoutSourceAdminStore } = require('./ScoutSourceAdminStore.js');
 const { ScoutReportAdminStore } = require('./ScoutReportAdminStore.js');
 const { scoutTextInput: field, withScoutLoading } = require('./ScoutPresentation.js');
 const { bindServer, interactionServer } = require('./ScoutStaffServers.js');
+const { refreshPublicFeedback } = require('./ScoutMessageFeedback.js');
 
 const PREFIX = 'scout-sources:';
 const TTL = 15 * 60 * 1000;
@@ -174,10 +175,12 @@ class ScoutSourceManager {
                 const result = await this.mutation(() => this.admin.change('attached', session.source.message_id, owner,
                     { targetId: session.target.root.message_id, versions: session.versions }));
                 this.sessions.delete(token);
+                refreshPublicFeedback(this.ingestor, [result.sourceId, session.root.message_id, result.rootId]);
                 payload = await this.panel(owner, result.sourceId, `Attached to report ${result.rootId}. /scout now includes this information.`);
             } else if (action === 'confirm-delete' && session.kind === 'delete') {
                 await this.mutation(() => this.admin.change('source_deleted', session.source.message_id, owner, { versions: session.versions }));
                 this.sessions.delete(token);
+                refreshPublicFeedback(this.ingestor, [session.source.message_id, session.root.message_id]);
                 payload = session.source.message_id === session.root.message_id
                     ? { content: 'The report was deleted from /scout. The parser will not learn from this deletion.', embeds: [], components: [] }
                     : await this.panel(owner, session.root.message_id, 'The selected reply was deleted. The parser will not learn from this deletion.');
@@ -205,6 +208,7 @@ class ScoutSourceManager {
                 } else if (session.kind === 'add-text') {
                     const result = await this.mutation(() => this.admin.change('reply_added', session.root.message_id, owner,
                         { text: get('text'), username: interaction.user.username, versions: session.versions }));
+                    refreshPublicFeedback(this.ingestor, [result.rootId]);
                     payload = await this.panel(owner, result.sourceId, 'Extra scouting information was saved.');
                 } else if (session.kind === 'edit' || session.kind === 'detach') {
                     const fullText = (name, original) => {
@@ -214,6 +218,7 @@ class ScoutSourceManager {
                     const result = await this.mutation(() => this.admin.change(session.kind === 'detach' ? 'detached' : 'source_edited',
                         session.source.message_id, owner, { versions: session.versions, ign: get('ign'), rating: get('rating'),
                             teamText: fullText('team', session.source.team_text), notes: fullText('notes', session.source.notes) }));
+                    refreshPublicFeedback(this.ingestor, [result.sourceId, session.root.message_id]);
                     payload = await this.panel(owner, result.sourceId,
                         session.kind === 'detach' ? `Source ${result.sourceId} is now its own scout report.` : 'Scout details saved. /scout now shows the updated values.');
                 }
@@ -221,7 +226,7 @@ class ScoutSourceManager {
             }
             if (!payload) throw new Error('This source action is no longer available. Reopen the report.');
             return bindServer(payload, this.server);
-        }, { newMessage: isModal, logContext: 'Scout source action',
+        }, { newMessage: isModal, logContext: 'Scout source action', expectedError: error => error.code === 'SCOUT_REVIEW_STALE',
             errorMessage: error => `Could not save: ${safe(error.message, 400)}` });
     }
 }

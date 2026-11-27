@@ -18,6 +18,11 @@ function visible(row) {
         && !(row.ign_source === 'member_submission' && row.review_status === 'pending');
 }
 
+// A staff menu opened before the report last changed. The officer reopens it; the bot has not failed.
+function staleMenu(message) {
+    return Object.assign(new Error(message), { code: 'SCOUT_REVIEW_STALE' });
+}
+
 function snapshot(raw) {
     const row = normalizeMessageRow(raw);
     return { messageId: row.message_id, rootMessageId: row.root_message_id, sourceUrl: row.source_url, authorId: row.author_id,
@@ -105,12 +110,12 @@ class ScoutReportAdminStore {
                 ORDER BY message_id FOR UPDATE`, [this.store.channelId, String(reportId)]);
             const root = rows.find(row => String(row.message_id) === String(reportId));
             const source = rows.find(row => String(row.message_id) === String(sourceId));
-            if (!visible(root) || !source || source.review_status === 'not_scout') throw new Error('This report is no longer available. Reload Scout Reports.');
+            if (!visible(root) || !source || source.review_status === 'not_scout') throw staleMenu('This report is no longer available. Reload Scout Reports.');
             const versionsToCheck = (deleting ? rows : [source, ...(source === root ? rows.filter(row => row !== root) : [])])
                 .filter(row => row.review_status !== 'not_scout');
             for (const row of versionsToCheck) {
                 if (!expectedVersions?.[String(row.message_id)] || expectedVersions[String(row.message_id)] !== reportVersion(row)) {
-                    throw new Error('This report changed while your form was open. Reload it before saving.');
+                    throw staleMenu('This report changed while your form was open. Reload it before saving.');
                 }
             }
             if (deleting) {
@@ -181,4 +186,4 @@ class ScoutReportAdminStore {
     }
 }
 
-module.exports = { ScoutReportAdminStore, reportVersion, visible, searchFilter, PUBLIC_WHERE };
+module.exports = { ScoutReportAdminStore, reportVersion, staleMenu, visible, searchFilter, PUBLIC_WHERE };

@@ -1,8 +1,10 @@
 // Shares modal inputs, branded embeds, and loading feedback across scout commands.
 'use strict';
 
-const { EmbedBuilder, LabelBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
+const { ActionRowBuilder, ComponentType, EmbedBuilder, LabelBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { withButtonLoading } = require('../../utils/interactionLoading.js');
+const { goToTopButton, messageUrl } = require('../../utils/goToTop.js');
+const { canonicalIgn, normalizeIgn, similarKnownNames } = require('./PvpScoutParser.js');
 
 const LOGO_NAME = 'cc_logo.webp';
 const isBrandLogo = attachment => attachment.name === LOGO_NAME;
@@ -39,9 +41,44 @@ function scoutPayload(payload, message = null) {
     return result;
 }
 
-function withScoutLoading(interaction, work, options = {}) {
-    return withButtonLoading(interaction, async () => scoutPayload(await work(),
-        options.newMessage ? null : interaction.message), options);
+// A long team list sets payload.goToTop. Its button links to the message that shows the list, so it needs that
+// message's ID; without one the button is left out. It ends the second button row, after the page buttons, and
+// a one-page list gets that row for the button alone.
+function withGoToTop(payload, interaction, messageId) {
+    if (!payload || !('goToTop' in payload)) return payload;
+    const { goToTop, ...rest } = payload;
+    if (!goToTop || !messageId) return rest;
+    const button = goToTopButton(messageUrl(interaction.guildId, interaction.channelId, messageId));
+    const rows = [...rest.components || []];
+    const [first, second] = rows.flatMap((row, index) => (row.toJSON?.() || row).components
+        .every(component => component.type === ComponentType.Button) ? [index] : []);
+    if (second !== undefined && (rows[second].toJSON?.() || rows[second]).components.length < 5) {
+        rows[second] = ActionRowBuilder.from(rows[second]).addComponents(button);
+    } else if (second === undefined && first !== undefined && rows.length < 5) {
+        rows.splice(first + 1, 0, new ActionRowBuilder().addComponents(button));
+    }
+    return { ...rest, components: rows };
 }
 
-module.exports = { scoutPayload, scoutTextInput, withScoutLoading };
+function withScoutLoading(interaction, work, options = {}) {
+    const message = options.newMessage ? null : interaction.message;
+    return withButtonLoading(interaction, async () => withGoToTop(scoutPayload(await work(), message), interaction, message?.id),
+        options);
+}
+
+function similarNameList(names) {
+    return names.map(item => `**${canonicalIgn(item.ign).replace(/([\\`*_~|])/gu, '\\$1')}** `
+        + `(${item.scouts} ${item.scouts === 1 ? 'scout' : 'scouts'})`).join(', ');
+}
+
+// Warns an officer who saved an opponent name that this archive does not know yet but that resembles known names,
+// as a typo such as "Osquiir93" for Osqiir93 would. Returns an empty string otherwise.
+function similarNameWarning(ign, evidence, reportId) {
+    if (!Array.isArray(evidence) || evidence.some(item => normalizeIgn(item.ign) === normalizeIgn(ign))) return '';
+    const names = similarKnownNames(ign, evidence);
+    if (!names.length) return '';
+    return `\n⚠️ This archive has no other report for this opponent, but it has ${similarNameList(names)}. `
+        + `If it is the same player, edit report \`${reportId}\` in \`/scout-settings\` → **Scout Reports** and use that spelling.`;
+}
+
+module.exports = { scoutPayload, scoutTextInput, similarNameList, similarNameWarning, withGoToTop, withScoutLoading };

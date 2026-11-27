@@ -42,9 +42,11 @@ function loadingRows(original, interaction, label, frame, spinner) {
 // remain private, with the original page's controls restored afterward.
 async function withButtonLoading(interaction, work, {
     label, newMessage = false, errorMessage = 'Could not load this page. Please try again.',
-    logContext = 'Scout page', onLoaded, loadingContent
+    logContext = 'Scout page', onLoaded, loadingContent, expectedError = () => false
 } = {}) {
     const feedback = error => typeof errorMessage === 'function' ? errorMessage(error) : errorMessage;
+    // An expected refusal, such as a stale panel, is explained to the member and kept out of staff warnings.
+    const logFailure = error => (expectedError(error) ? console.log : console.warn)(`[CC LOG] ${logContext} failed: ${error.message}`);
     if (!interaction.message) {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
@@ -60,7 +62,7 @@ async function withButtonLoading(interaction, work, {
             await interaction.editReply(payload);
             onLoaded?.(payload);
         } catch (error) {
-            console.warn(`[CC LOG] ${logContext} failed: ${error.message}`);
+            logFailure(error);
             await interaction.editReply({ content: feedback(error), embeds: [], components: [] });
         }
         return true;
@@ -130,7 +132,7 @@ async function withButtonLoading(interaction, work, {
         await stop();
         // Let the interaction dispatcher handle a failed acknowledgement.
         if (!acknowledged) throw error;
-        console.warn(`[CC LOG] ${logContext} failed: ${error.message}`);
+        logFailure(error);
         await interaction.editReply({ components: original }).catch(() => {});
         await interaction.followUp({ content: feedback(error), flags: MessageFlags.Ephemeral });
     } finally {

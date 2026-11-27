@@ -856,6 +856,18 @@ test('new deliveries stop the history check once it predates their durable queue
     assert.equal(sends, 1);
 });
 
+test('deleting an announcement deletes its message, and a deleted one rejects with Unknown Message', async () => {
+    const deleted = [];
+    const channel = { isTextBased: () => true, async send() { assert.fail('Deleting must not post'); }, messages: { async fetch(id) {
+        if (id === 'gone') throw Object.assign(new Error('Unknown Message'), { status: 404, code: 10008 });
+        return { id, async delete() { deleted.push(id); } };
+    } } };
+    const notifier = new AuctionDiscordNotifier({ client: { user: { id: 'bot' }, channels: { cache: new Map([['123', channel]]) } }, channelId: '123' });
+    await notifier.delete('901');
+    assert.deepEqual(deleted, ['901']);
+    await assert.rejects(notifier.delete('gone'), { code: 10008 });
+});
+
 test('auction edits remove logo attachments, retain other files and use the hosted bot avatar only as a footer icon', async () => {
     const edits = [];
     const message = { attachments: new Collection([

@@ -560,6 +560,12 @@ class AuctionDiscordNotifier {
         });
     }
 
+    // Deletes an announcement. An announcement that is already gone rejects with Discord error 10008.
+    async delete(messageId) {
+        const message = await (await this.channel()).messages.fetch(String(messageId));
+        await message.delete();
+    }
+
     async sendBidUpdate(userId, key, job) {
         const user = this.client.users.cache.get(String(userId)) || await this.client.users.fetch(String(userId));
         const channel = user.dmChannel || await user.createDM();

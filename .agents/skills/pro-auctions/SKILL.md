@@ -17,13 +17,14 @@ Both listings grow over time: an auction without bids stays active until someone
 | --- | --- |
 | `index.js` | `createAuctionMonitor({ client, db, config, rootPath, storageMode })` builds the store (`data/forum_auctions.json`), notifier, monitor (enabled only when `config.auctionChannelID` is set) and `monitor.followService`. |
 | `AuctionStatus.js` | `active()` (`Active` or `Instant Price`, and not `sourceUnavailable`) and `ended()` (inactive, ended, closed, sold, completed, expired, cancelled). The forum shows `Active` and `Ended`. |
+| `AuctionScam.js` | `scamAuction(auction)`: the title or description lists a US toll-free number (800, 833, 844, 855, 866, 877 or 888, with an optional leading 1). Up to six characters may separate its groups, except letters, commas, semicolons and slashes, so obfuscated numbers such as `855>>917<<1234` match and price lists such as `800k, 500k, 1000k` do not. |
 | `AuctionBids.js` | `bidKey` (SHA-256 of bidder URL or lowercased name, amount without separators, time and bid/offer kind), `bidTimestamp` (forum `YYYY-MM-DD HH:MM:SS` read as UTC), `notificationKey`, `burstGroups` (90-second groups; bids and price offers stay apart). |
 | `AuctionForumClient.js` | `AuctionForumClient`: requests limited to the forum origin (manual redirects, at most 3; 4 MiB HTML cap; 15-second timeout; HTML content type only; `Retry-After`), `parseListing` (IDs plus a card `signature`) and `parseAuction`. Throws `AuctionForumRequestError` with `code` (`HTTP_<status>`, `ETIMEDOUT` or a network code), `status` and `retryAfterMs`. |
 | `AuctionMonitor.js` | `AuctionMonitor`: scheduling, discovery scans, restart catch-up, the listing sweep and refresh schedule, retention cleanup, announcement delivery, per-item and whole-run backoff, and the shared forum request queue. |
 | `AuctionFollowService.js` | `AuctionFollowService` (`follow`, `unfollow`, `observe`, `pause`, `cleanupEnded`, `drain`) and `validFollowState`. |
 | `AuctionStore.js` | `AuctionStore`: copy-on-write updates, cheap reads, JSON-only mode, MySQL mode with a local operation journal and replay, and receipt pruning. |
 | `AuctionSqlRepository.js` | `AuctionSqlRepository`: flattens state into rows, revision-checked transactional `apply` with operation receipts, `load`, `pruneReceipts`, and runtime `ensureSchema`. Also exports `changesBetween`, `projectOperation` and `operationHash`. |
-| `AuctionDiscord.js` | Announcement and DM payload builders, private pages (images, bids, description, payment), `handleAuctionButton`, `temporaryAuctionFailure`, and `AuctionDiscordNotifier` (`send`, paced `edit`, `sendBidUpdate`, duplicate search). |
+| `AuctionDiscord.js` | Announcement and DM payload builders, private pages (images, bids, description, payment), `handleAuctionButton`, `temporaryAuctionFailure`, and `AuctionDiscordNotifier` (`send`, paced `edit`, `delete`, `sendBidUpdate`, duplicate search). |
 | `sql/create_forum_auction_tables.sql` | `forum_auction_control` (with `applied_at`), `forum_auctions`, `forum_auction_subscriptions`, `forum_auction_outbox`. `schemaStatements()` creates the same tables at runtime; keep both definitions identical (covered by `test/auctionSqlRepository.test.js`). |
 
 Wiring: `app/createBotApplication.js` creates the monitor, `app/BotApplication.js` starts it in `onReady` and stops it in `stopAndExit`, and `app/interactionRouter.js` sends every `auction:` button to `handleAuctionButton` with `getAuctionRecord`, `channelId: appConfig.auctionChannelID`, `guildId` and `followService`. The notifier receives the whole `config.json`: `proAuctionsRoleID` is pinged on new announcements and `selfRoleChannelID` appears in the role instructions. Operator guidance is in the "Forum monitors and scouting" section of `docs/operations.md`.
@@ -44,12 +45,12 @@ Wiring: `app/createBotApplication.js` creates the monitor, `app/BotApplication.j
 
 `runOnce({ scheduled })`:
 
-1. `store.reconcile()`, then `followService.cleanupEnded()` (removes follow data from ended auctions), then `pruneStale()` (retention below, plus receipt pruning at most hourly).
+1. `store.reconcile()`, then `followService.cleanupEnded()` (removes follow data from ended auctions), then `pruneStale()` (retention below, plus receipt pruning at most hourly), then `removeScamCards()` (scam posts below).
 2. Discovery (`scan()`) runs on the first run, whenever `nextDiscoveryAt` is due (every `intervalMs`, 90 seconds), and on every direct call:
    - **Uninitialized store:** a silent baseline at the highest ID seen; queued announcements are cleared.
    - **First scan of a process with initialized storage (`queueStartupCatchUp`):** read active and inactive listings above the saved `inactiveWatermark`, at most 11 new entries each (the extra one shows whether older ones exist), merge them with announcements still queued, skip tracked auctions, keep the 10 highest IDs (`CATCH_UP_LIMIT`), keep queued entries' original `queuedAt`, and log `PRO auction startup catch-up queued N auctions posted while the bot was offline[; older ones were skipped].`
    - **Later scans:** queue unseen IDs above the watermark oldest first, then raise the watermark only to the highest ID on active page 1.
-   - Each scan delivers at most `DELIVERY_BATCH_SIZE` (5) announcements, oldest first. A delivery stores the card signature seen on page 1.
+   - Each scan delivers at most `DELIVERY_BATCH_SIZE` (5) announcements, oldest first. A delivery stores the card signature seen on page 1. A queued scam post is dropped from the queue instead (scam posts below).
 3. `sweepListings(first)` starts only in a run that fetched active page 1, at most every 10 minutes (`SWEEP_INTERVAL_MS`), and reads up to 10 pages per run (`SWEEP_PAGES_PER_RUN`), continuing in the next runs:
    - **Regular sweep:** from page 1 down to the first page whose lowest ID is below the oldest fresh tracked auction (fresh means announced within 7 days, read from the Discord message ID's timestamp; implausible IDs count as fresh). At most 50 pages (`RECENT_SWEEP_PAGE_LIMIT`), with one warning if reached.
    - **Full sweep:** every active page once a day (`FULL_SWEEP_INTERVAL_MS`, first one at a random time within the first day).
@@ -67,7 +68,7 @@ Wiring: `app/createBotApplication.js` creates the monitor, `app/BotApplication.j
    | Failing | Never before the item's backoff (`itemFailures`) |
 
    After a restart the timing state is empty; each auction's first regular check starts at a random point in its interval (`refreshBase`), so there is no burst. Direct runs (`runOnce()` without `scheduled`, used by tests) ignore the schedule and refresh the least recently refreshed auctions first, except deleted posts without followers.
-5. For each refresh: fetch the page, keep the stored `auctionDuration` and `listingSignature`, call `followService.observe()`, and edit the announcement only when the auction changed apart from its signature (`withoutSignature`). HTTP 404 or 410 edits the post once to `Unavailable` with `sourceUnavailable: true` and `unavailableSince`; the next successful fetch replaces the stored auction, which clears both. Discord error `10008` sets `messageMissing` and stops embed updates.
+5. For each refresh: fetch the page, keep the stored `auctionDuration` and `listingSignature`, call `followService.observe()`, and edit the announcement only when the auction changed apart from its signature (`withoutSignature`). HTTP 404 or 410 edits the post once to `Unavailable` with `sourceUnavailable: true` and `unavailableSince`; the next successful fetch replaces the stored auction, which clears both. Its `is unavailable` line is logged once: an auction already stored as unavailable (or a queued one with `unavailableSince`) is not logged again after a restart (`itemFailed`'s `known`). Discord error `10008` sets `messageMissing` and stops embed updates. A fetched auction that is a scam post is saved and its card deleted instead of updated.
 6. `followService.drain(eligible)` sends queued bid DMs for auctions observed active in this run, at most 20 attempts.
 7. Errors for which `batchFailure()` is true (shutdown, HTTP 429 or 5xx, network codes, `fetch failed`) abort the run and back off the whole monitor with `forumRetryDelay` (up to 30 minutes). Other errors back off only the item.
 
@@ -88,6 +89,13 @@ Every card edit goes through `AuctionDiscordNotifier.edit`, which queues it in t
 - A queued announcement whose page keeps returning 404/410 gets `unavailableSince` on its pending entry (cleared when a fetch succeeds but the send fails) and is dropped 30 days later.
 - Active auctions are never removed, however long they wait for bids. Discord posts are never edited or deleted by cleanup; their buttons answer `This auction is no longer available. Open its forum page for details.` (`follow()` returns `{ unavailable: true, removed: true }`).
 - Log lines: `Removed N stale PRO auction records (ended or unavailable for more than 30 days).`, `Dropped N queued PRO auction announcements whose forum page stayed unavailable for 30 days.`, `Removed N PRO auction change receipts older than 30 days.`
+
+## Scam posts
+
+Fake support posts (Courtyard.io, Norton, Cash App or eBay "help lines") appear in the Trade Zone until forum moderators delete them. `scamAuction` recognizes them by their toll-free number.
+
+- **Not announced:** `deliverPending` drops a queued scam post from `pending` after fetching it and logs `PRO auction {id} was not announced: its title or description lists a toll-free phone number.` The ID goes into the in-memory `skippedScams`, so later scans of the same process do not queue it again while it is above the watermark.
+- **Deleted when posted:** `removeScamCards()` deletes the card (`notifier.delete`) of every tracked auction whose stored auction is a scam, whatever its status, and removes the record with its follow data, at most `refreshBatchSize` per run. A refresh that fetches a scam saves it and deletes the card at once. A missing card (`messageMissing` or Discord `10008`) still removes the record; another error keeps the record for a retry under the item key `removal {id}`. Each removal logs `PRO auction {id} was removed from the auction channel: its title or description lists a toll-free phone number.`
 
 ## State shape
 
@@ -145,7 +153,7 @@ Every custom ID starts with `auction:` and is handled by `handleAuctionButton`:
 - `PRO auction monitor is unavailable. Retrying in …` joins the shared "PRO forum" incident of all forum monitors, which alerts after 30 minutes. `PRO auction monitor connection restored.` recovers the auction source; the incident recovers once every forum monitor has.
 - While that auction outage lasts, `PRO auction monitor failed; retaining pending work` stays in the console because it usually has the same cause; data and storage failures still alert.
 - Every other `console.warn` or `console.error` alerts immediately (grouped for 5 minutes), including `PRO auction monitor failed; retaining pending work` outside a forum outage, item failures (`PRO auction {id} failed; retrying separately`), DM failures, `Shared auction state unavailable` and the 50-page sweep warning.
-- Unavailable pages (404 or 410), retention, catch-up, sweep stops and recoveries use `console.log` and stay in the console.
+- Unavailable pages (404 or 410), retention, catch-up, sweep stops, skipped or removed scam posts and recoveries use `console.log` and stay in the console. A failed scam card deletion is an item failure (`PRO auction removal {id} failed; retrying separately`).
 
 Keep log texts stable, or update `STATUS_EVENTS` and `test/discordDiagnostics.test.js` together.
 
@@ -154,7 +162,8 @@ Keep log texts stable, or update `STATUS_EVENTS` and `test/discordDiagnostics.te
 | Area | Test file |
 | --- | --- |
 | Parsing, signatures, requests, cancellation | `test/auctionForumClient.test.js` (inline HTML fixtures, `listingCard()`) |
-| Monitor, catch-up, sweep, schedule, retention, retry, shutdown | `test/auctionMonitor.test.js` (`fixture(t)`, `scheduleFixture(t, now)`, `snowflakeAt()`, `realNotifierFixture(t)` for the real notifier and pacer) |
+| Monitor, catch-up, sweep, schedule, retention, retry, scam posts, shutdown | `test/auctionMonitor.test.js` (`fixture(t)`, `scheduleFixture(t, now)`, `snowflakeAt()`, `realNotifierFixture(t)` for the real notifier and pacer) |
+| Scam rule | `test/auctionScam.test.js` |
 | Follow service and DM retries | `test/auctionFollow.test.js` |
 | Store, copy-on-write updates, journal, replay, receipts | `test/auctionStore.test.js` (`setup(t)`) |
 | SQL repository, receipt times and schema consistency | `test/auctionSqlRepository.test.js` |

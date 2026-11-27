@@ -6,6 +6,7 @@ const { shutdownError, abortableDelay } = require('../../utils/abortable.js');
 const { forumRetryDelay } = require('../../utils/forumRetry.js');
 const { AuctionForumRequestError } = require('./AuctionForumClient.js');
 const { ended, active } = require('./AuctionStatus.js');
+const { scamAuction } = require('./AuctionScam.js');
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -114,6 +115,8 @@ class AuctionMonitor {
         this.nextRefreshAttemptAt = Infinity;
         this.nextReceiptPruneAt = 0;
         this.itemFailures = new Map();
+        // Scam posts this process chose not to announce, so a later scan does not queue them again.
+        this.skippedScams = new Set();
         this.runFinished = null;
         this.generation = 0;
         this.needsStartupBaseline = true;
@@ -204,6 +207,8 @@ class AuctionMonitor {
             await this.store.reconcile?.();
             await this.followService?.cleanupEnded();
             await this.pruneStale();
+            this.checkRunning();
+            await this.removeScamCards();
             this.checkRunning();
             let discovery = null;
             if (!scheduled || this.needsStartupBaseline || this.clock() >= this.nextDiscoveryAt) {
@@ -343,14 +348,15 @@ class AuctionMonitor {
         return this.clock() >= (this.itemFailures.get(key)?.nextAttemptAt || 0);
     }
 
-    itemFailed(key, error, { sourceUnavailable = false } = {}) {
+    // known: storage already shows the forum page as unavailable, so its line was logged in an earlier run of the bot.
+    itemFailed(key, error, { sourceUnavailable = false, known = false } = {}) {
         const previous = this.itemFailures.get(key);
         const count = (previous?.count || 0) + 1;
         const delay = forumRetryDelay(this.intervalMs, count, MAX_BACKOFF_MS, error.retryAfterMs);
         this.itemFailures.set(key, { count, nextAttemptAt: this.clock() + delay, sourceUnavailable });
         if (!previous || Boolean(previous.sourceUnavailable) !== sourceUnavailable) {
-            if (sourceUnavailable) console.log(`[CC LOG] PRO auction ${key} is unavailable (HTTP ${error.status || error.statusCode}); retrying separately.`);
-            else console.warn(`[CC LOG] PRO auction ${key} failed; retrying separately:`, error.message);
+            if (!sourceUnavailable) console.warn(`[CC LOG] PRO auction ${key} failed; retrying separately:`, error.message);
+            else if (!known) console.log(`[CC LOG] PRO auction ${key} is unavailable (HTTP ${error.status || error.statusCode}); retrying separately.`);
         }
     }
 
@@ -437,6 +443,42 @@ class AuctionMonitor {
         }
     }
 
+    // An announced auction that shows a toll-free phone number is a fake support post, whether the number was there
+    // when it was announced or came with a later edit. Its card is deleted and its record removed, a few per run.
+    async removeScamCards() {
+        const ids = await this.store.readTracked((record, id) => scamAuction(record.auction) ? id : undefined);
+        let attempted = 0;
+        for (const id of ids) {
+            if (attempted >= this.refreshBatchSize) break;
+            if (!this.itemReady(`removal ${id}`)) continue;
+            attempted++;
+            this.checkRunning();
+            const record = await this.store.getAuctionRecord(id);
+            if (record) await this.removeScamCard(id, record);
+        }
+    }
+
+    async removeScamCard(id, record) {
+        const key = `removal ${id}`;
+        if (!scamAuction(record.auction)) return;
+        if (!record.messageMissing) {
+            try { await this.notifier.delete(record.messageId); }
+            catch (error) {
+                if (this.batchFailure(error)) throw error;
+                if (!unknownMessage(error)) {
+                    this.itemFailed(key, error);
+                    return;
+                }
+            }
+        }
+        await this.store.update(data => {
+            if (String(data.tracked[id]?.messageId) === String(record.messageId)) delete data.tracked[id];
+        });
+        this.forgetAuction(id);
+        this.itemFailures.delete(key);
+        console.log(`[CC LOG] PRO auction ${id} was removed from the auction channel: its title or description lists a toll-free phone number.`);
+    }
+
     async deliverPending(delivered, attempted) {
         const state = await this.store.getMeta();
         const ids = [...new Set([...(state.pendingOrder || []), ...Object.keys(state.pending)])];
@@ -451,18 +493,32 @@ class AuctionMonitor {
             let auction;
             let message;
             let fetched = false;
+            let scam = false;
             try {
                 auction = await this.fetchAuction(id);
                 fetched = true;
                 this.checkRunning();
-                message = await this.notifier.send(auction, { queuedAt: entry.queuedAt });
-                if (!message?.id) throw new Error(`Auction ${id} delivery returned no Discord message ID.`);
+                scam = scamAuction(auction);
+                if (!scam) {
+                    message = await this.notifier.send(auction, { queuedAt: entry.queuedAt });
+                    if (!message?.id) throw new Error(`Auction ${id} delivery returned no Discord message ID.`);
+                }
             } catch (error) {
                 if (this.batchFailure(error)) throw error;
                 const sourceUnavailable = error instanceof AuctionForumRequestError && [404, 410].includes(Number(error.status));
-                this.itemFailed(key, error, { sourceUnavailable });
+                this.itemFailed(key, error, { sourceUnavailable, known: sourceUnavailable && Boolean(entry.unavailableSince) });
                 if (sourceUnavailable && !entry.unavailableSince) await this.markPendingUnavailable(id, new Date(this.clock()).toISOString());
                 else if (fetched && entry.unavailableSince) await this.markPendingUnavailable(id, null);
+                continue;
+            }
+            if (scam) {
+                await this.store.update(data => {
+                    delete data.pending[id];
+                    data.pendingOrder = (data.pendingOrder || []).filter(item => item !== id);
+                });
+                this.skippedScams.add(id);
+                this.itemFailures.delete(key);
+                console.log(`[CC LOG] PRO auction ${id} was not announced: its title or description lists a toll-free phone number.`);
                 continue;
             }
             const signature = this.discoverySignatures.get(id);
@@ -548,7 +604,7 @@ class AuctionMonitor {
         await this.store.update(data => {
             const items = [...found.values()].sort((a, b) => byIdAscending(a.id, b.id));
             for (const item of items) {
-                if (!data.pending[item.id] && !data.tracked[item.id]) {
+                if (!data.pending[item.id] && !data.tracked[item.id] && !this.skippedScams.has(item.id)) {
                     data.pending[item.id] = { ...item, queuedAt: new Date(this.clock()).toISOString() };
                     data.pendingOrder.push(item.id);
                 }
@@ -766,10 +822,17 @@ class AuctionMonitor {
                         return false;
                     }
                 }
-                this.itemFailed(key, error, { sourceUnavailable: true });
+                this.itemFailed(key, error, { sourceUnavailable: true, known: Boolean(record.auction.sourceUnavailable) });
                 return false;
             }
             this.itemFailed(key, error);
+            return false;
+        }
+        if (scamAuction(auction)) {
+            this.itemRestored(key);
+            // Saved first, so a removal that fails is retried from the stored record.
+            await this.store.update(data => { if (data.tracked[id]) data.tracked[id].auction = auction; });
+            if (this.itemReady(`removal ${id}`)) await this.removeScamCard(id, { ...record, auction });
             return false;
         }
         await this.followService?.observe(id, auction);

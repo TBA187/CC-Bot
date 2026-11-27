@@ -1362,3 +1362,99 @@ test('a listing with more than 1,000 pages is scanned normally when the checkpoi
     assert.equal(await f.monitor.runOnce(), true);
     assert.deepEqual(f.sent, ['11']);
 });
+
+const SCAM_TITLE = 'Courtyard.io Support Number 1-855-917-1234';
+
+test('an auction that lists a toll-free number is not announced, and later scans do not queue it again', async t => {
+    const f = fixture(t), logs = [];
+    f.pages.set(1, ['10']);
+    await f.monitor.runOnce();
+    // The scam is newer than the active listing's top, so the watermark stays below it.
+    f.pages.set(1, ['11', '10']);
+    f.inactivePages.set(1, ['12']);
+    f.auctions.set('11', { id: '11', status: 'Active', title: 'Shiny Teddiursa', bids: [] });
+    f.auctions.set('12', { id: '12', status: 'Active', title: 'Cash App help', description: 'Call 855>>917<<1234 now', bids: [] });
+    const fetched = [];
+    const fetchAuction = f.monitor.forumClient.fetchAuction;
+    f.monitor.forumClient.fetchAuction = async id => { fetched.push(id); return fetchAuction(id); };
+    t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(f.sent, ['11']);
+    const state = await f.store.getState();
+    assert.deepEqual(Object.keys(state.pending), []);
+    assert.equal(state.tracked['12'], undefined);
+    assert.ok(logs.some(line => /PRO auction 12 was not announced: its title or description lists a toll-free phone number\./u.test(line)));
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(fetched.filter(id => id === '12'), ['12'], 'the skipped scam is fetched once');
+    assert.deepEqual(f.sent, ['11']);
+});
+
+test('announced scam cards are deleted and their records removed, whether unavailable, ended or already missing', async t => {
+    const f = fixture(t), logs = [], deleted = [];
+    f.pages.set(1, ['10']);
+    await f.monitor.runOnce();
+    await f.store.update(data => {
+        data.tracked['21'] = { messageId: 'message-21', auction: { id: '21', status: 'Unavailable', sourceUnavailable: true,
+            unavailableSince: new Date().toISOString(), title: SCAM_TITLE } };
+        data.tracked['22'] = { messageId: 'message-22', auction: { id: '22', status: 'Ended', title: 'GTA 6 help',
+            description: 'Call 1 (888) 555-0199' } };
+        data.tracked['23'] = { messageId: 'message-23', messageMissing: true, auction: { id: '23', status: 'Active', title: SCAM_TITLE } };
+        data.tracked['24'] = { messageId: 'message-24', auction: { id: '24', status: 'Active', title: SCAM_TITLE } };
+        data.tracked['25'] = { messageId: 'message-25', auction: { id: '25', status: 'Ended', title: 'Prices 800k, 500k, 1000k' } };
+    });
+    f.monitor.notifier.delete = async messageId => {
+        deleted.push(messageId);
+        if (messageId === 'message-24') throw Object.assign(new Error('Unknown Message'), { status: 404, code: 10008 });
+    };
+    t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(deleted.sort(), ['message-21', 'message-22', 'message-24']);
+    assert.deepEqual(Object.keys((await f.store.getState()).tracked), ['25']);
+    assert.equal(logs.filter(line => /was removed from the auction channel: its title or description lists a toll-free phone number\./u
+        .test(line)).length, 4);
+});
+
+test('a card whose post gains a toll-free number is deleted at its next refresh, and a failed deletion is retried', async t => {
+    const f = fixture(t), deleted = [], warnings = [];
+    f.pages.set(1, ['10']);
+    await f.monitor.runOnce();
+    f.pages.set(1, ['11', '10']);
+    f.auctions.set('11', { id: '11', status: 'Active', title: 'Shiny Teddiursa', bids: [] });
+    await f.monitor.runOnce();
+    assert.deepEqual(f.sent, ['11']);
+    f.auctions.set('11', { id: '11', status: 'Active', title: 'Shiny Teddiursa', description: 'Support: 1-> 8559171234', bids: [] });
+    let failing = true;
+    f.monitor.notifier.delete = async messageId => {
+        deleted.push(messageId);
+        if (failing) throw Object.assign(new Error('Missing Permissions'), { status: 403, code: 50013 });
+    };
+    t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(deleted, ['message-11']);
+    assert.match((await f.store.getAuctionRecord('11')).auction.description, /8559171234/u, 'the scam reading is kept for the retry');
+    assert.ok(warnings.some(line => /PRO auction removal 11 failed; retrying separately/u.test(line)));
+    assert.deepEqual(f.edited, [], 'a scam card is never updated');
+    failing = false;
+    f.monitor.itemFailures.get('removal 11').nextAttemptAt = 0;
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(deleted, ['message-11', 'message-11']);
+    assert.equal(await f.store.getAuctionRecord('11'), null);
+});
+
+test('a deleted forum page is logged once, not again after a restart', async t => {
+    const f = fixture(t), logs = [];
+    f.pages.set(1, ['10']);
+    await f.monitor.runOnce();
+    f.pages.set(1, ['11', '10']);
+    f.auctions.set('11', { id: '11', status: 'Active', bids: [] });
+    await f.monitor.runOnce();
+    f.monitor.forumClient.fetchAuction = async () => { throw new AuctionForumRequestError('page missing', { status: 404 }); };
+    t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+    const unavailable = () => logs.filter(line => /PRO auction refresh 11 is unavailable \(HTTP 404\)/u.test(line)).length;
+    await f.monitor.runOnce();
+    assert.equal(unavailable(), 1);
+    await f.monitor.stop();
+    assert.equal(await restartedMonitor(f).runOnce(), true);
+    assert.equal((await f.store.getAuctionRecord('11')).auction.sourceUnavailable, true);
+    assert.equal(unavailable(), 1);
+});

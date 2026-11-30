@@ -73,9 +73,13 @@ function networkDetails(network) {
         `network in the last ${(periodMs / 3_600_000).toFixed(1)} h received ${mib(period.rx)} MiB, sent ${mib(period.tx)} MiB`];
 }
 
+// The six busiest hosts are named; the rest, including the stats' own 'other' bucket, are summed
+// so the listed counts add up to the total.
 function requestDetails(requests) {
     if (!requests) return [];
-    const hosts = requests.hosts.slice(0, 6).map(([host, count]) => `${host} ${count}`).join(', ');
+    const named = requests.hosts.filter(([host]) => host !== 'other').slice(0, 6);
+    const rest = requests.total - named.reduce((sum, [, count]) => sum + count, 0);
+    const hosts = [...named.map(([host, count]) => `${host} ${count}`), ...(rest > 0 ? [`other hosts ${rest}`] : [])].join(', ');
     return [`HTTP requests since the previous report ${requests.total}${hosts ? ` (${hosts})` : ''}`];
 }
 

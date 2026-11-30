@@ -86,6 +86,40 @@ test('first scan is silent, new customer posts send DMs, and Tba7 posts are skip
     assert.equal((await store.getShop('forumShop')).lastSeenPostId, '102');
 });
 
+test('a shop address updated after a topic rename keeps notifying from the saved post', async () => {
+    const posts = [post(100, 'Customer')];
+    const notifications = [];
+    const dataFile = tempFile();
+    const shopAt = topicUrl => ({
+        key: 'forumShop',
+        name: 'PRO Forum Shop',
+        emoji: '🛒',
+        topicUrl,
+        forumClient: {
+            async fetchPage() { return { page: 1, lastPage: 1, posts: [...posts] }; },
+            async downloadPostImages() { return []; }
+        }
+    });
+    const run = async shop => {
+        const store = new TbaForumShopStore({ dataFile, storageMode: 'json' });
+        await store.initialize([shop]);
+        const monitor = new TbaForumShopMonitor({ shops: [shop], store, enabled: 1,
+            notifier: { async notify(selectedShop, selectedPost) { notifications.push(selectedPost.postId); } } });
+        await monitor.runOnce();
+        return store;
+    };
+
+    await run(shopAt('https://pokemonrevolution.net/forum/topic/239813-old-title/'));
+    posts.push(post(101, 'Customer'));
+    const store = await run(shopAt('https://pokemonrevolution.net/forum/topic/239813-new-title/'));
+    assert.deepEqual(notifications, ['101'], 'the reply posted around the rename is not skipped');
+    assert.equal((await store.getShop('forumShop')).lastSeenPostId, '101');
+
+    posts.push(post(102, 'Customer'));
+    await run(shopAt('https://pokemonrevolution.net/forum/topic/250000-another-shop/'));
+    assert.deepEqual(notifications, ['101'], 'another topic starts with a silent baseline');
+});
+
 test('disabled shop notifications create the JSON file without fetching the forum', async () => {
     const dataFile = tempFile();
     let fetches = 0;

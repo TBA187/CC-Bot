@@ -382,6 +382,21 @@ test('a known end deadline pauses DMs and a confirmed extension can resume them'
     assert.equal(f.sent.length, 1);
 });
 
+test('a scam post takes no followers, whether it is stored as one or its page now lists a toll-free number', async t => {
+    const f = await fixture(t);
+    let fetched = 0;
+    const service = new AuctionFollowService({ store: f.store, notifier: f.notifier,
+        fetchAuction: async id => { fetched++; return structuredClone(f.auctions.get(id)); } });
+    f.auctions.get('101').description = 'Courtyard.io support: 1-855-917-1234';
+    assert.deepEqual(await service.follow('101', '111', 'message-101'), { unavailable: true, removed: true });
+    assert.equal((await f.record('101')).follow, undefined);
+    assert.equal(fetched, 1);
+    await f.store.update(data => { data.tracked['202'].auction.title = 'Cash App help 855>>917<<1234'; });
+    assert.deepEqual(await service.follow('202', '111', 'message-202'), { unavailable: true, removed: true });
+    assert.equal(fetched, 1, 'a stored scam is answered without a forum request');
+    assert.equal((await f.record('202')).follow, undefined);
+});
+
 test('following an auction whose record was removed reports it as removed', async t => {
     const f = await fixture(t);
     await f.store.update(data => { delete data.tracked['101']; });

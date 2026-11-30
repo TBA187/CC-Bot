@@ -372,8 +372,12 @@ test('reports add network use, request counts, native memory, the live OCR helpe
     assert.match(logs.at(-1), /network since start received 20\.0 MiB, sent 10\.0 MiB/);
     assert.match(logs.at(-1), /network in the last 6\.0 h received 10\.0 MiB, sent 5\.0 MiB/);
     assert.match(logs.at(-1), /HTTP requests since the previous report 0;/);
+    for (const host of ['a', 'a', 'a', 'b', 'b', 'c', 'd', 'e', 'f', 'g']) channel.publish({ request: { origin: `https://${host}.test` } });
+    channel.publish({ request: { origin: 'not a url' } }); channel.publish({ request: { origin: 'not a url' } });
     network = { rx: 1 * MIB, tx: 1 * MIB }; now += 1000;
     await health.sample();
     assert.doesNotMatch(logs.at(-1), /network since start/, 'recreated interface counters start a new baseline');
+    assert.match(logs.at(-1), /HTTP requests since the previous report 12 \(a\.test 3, b\.test 2, c\.test 1, d\.test 1, e\.test 1, f\.test 1, other hosts 3\)/,
+        'hosts after the six busiest and unknown origins are summed');
     health.stop();
 });

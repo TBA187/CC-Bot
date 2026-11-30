@@ -17,6 +17,7 @@ function createTbaForumShopMonitor(options = {}) {
             key: 'forumShop',
             name: 'PRO Forum Shop',
             emoji: '🛒',
+            configKey: 'tbaProForumShop',
             topicUrl: config.tbaProForumShop,
             startDelayMs: FORUM_SHOP_START_DELAY_MS
         },
@@ -24,6 +25,7 @@ function createTbaForumShopMonitor(options = {}) {
             key: 'dungeonShop',
             name: 'PRO Dungeon Shop',
             emoji: '🏰',
+            configKey: 'tbaProDungeonShop',
             topicUrl: config.tbaProDungeonShop,
             startDelayMs: DUNGEON_SHOP_START_DELAY_MS
         }
@@ -33,6 +35,8 @@ function createTbaForumShopMonitor(options = {}) {
         ...shop,
         forumClient: new TbaForumShopClient({
             topicUrl: shop.topicUrl,
+            name: shop.name,
+            configKey: shop.configKey,
             fetch: options.fetch
         })
     }));

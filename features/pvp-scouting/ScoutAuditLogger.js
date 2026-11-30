@@ -143,7 +143,32 @@ function memberEditPayload(event, logoPath = path.join(__dirname, '../../images/
     return { embeds: [embed], files, allowedMentions: { parse: [] } };
 }
 
+// Addresses come from a validated same-topic redirect; code spans keep them exact for copying.
+function topicMovedPayload(event, ownerId, logoPath) {
+    const { name, from, to, configKey } = event.topicMove;
+    const code = value => `\`${String(value).replace(/`/gu, '%60')}\``;
+    const link = String(to).replace(/\(/gu, '%28').replace(/\)/gu, '%29');
+    const setting = configKey ? `the value of ${code(configKey)}` : 'the topic address';
+    const embed = new EmbedBuilder().setColor(0xE67E22)
+        .setTitle('🔀 Forum URL Address Changed')
+        .setDescription(`The **[${escapeMarkdown(name)}](${link})** topic now has a new URL address, usually because its title changed. `
+            + `The bot already follows it, so no posts are missed.\n- **[Open forum page ↗️](${link})**`)
+        .addFields(
+            { name: 'Old URL address', value: code(from).slice(0, 1024), inline: false },
+            { name: 'New URL address', value: code(to).slice(0, 1024), inline: false },
+            { name: 'Instructions', value: `In \`config.json\`, replace ${setting} with the new URL address, then restart the bot. `
+                + 'Keeping the old URL costs an extra forum request after every restart, whereas the new URL points directly '
+                + 'to the topic and eliminates that step.', inline: false })
+        .setFooter({ text: 'Crow Control • PRO Forum Logging', iconURL: 'attachment://cc_logo.webp' })
+        .setTimestamp(event.timestamp ? new Date(event.timestamp) : new Date());
+    return { content: ownerId ? `<@${ownerId}>` : undefined, embeds: [embed],
+        files: [new AttachmentBuilder(logoPath, { name: 'cc_logo.webp' })],
+        ...(event.nonce ? { nonce: event.nonce, enforceNonce: true } : {}),
+        allowedMentions: { parse: [], users: ownerId ? [String(ownerId)] : [] } };
+}
+
 function diagnosticPayload(event, ownerId, logoPath = path.join(__dirname, '../../images/cc_logo.webp')) {
+    if (event.topicMove) return topicMovedPayload(event, ownerId, logoPath);
     const warning = event.level === 'warn';
     const reportId = String(event.reportId || '').trim();
     const footer = reportId && reportId !== 'N/A' ? scoutIdFooter(reportId, event.messageId)

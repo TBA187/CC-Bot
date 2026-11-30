@@ -11,6 +11,7 @@ const { Events } = require('discord.js');
 const { DiscordDiagnosticLogger, redactDiagnostic } = require('../utils/discordDiagnostics.js');
 const { CommandRegistration } = require('../utils/commandRegistration.js');
 const { InteractionDiagnostics } = require('../utils/interactionDiagnostics.js');
+const { forumTopicMovedLog } = require('../utils/forumTopicRequest.js');
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -200,6 +201,20 @@ test('repeated errors do not flood the log channel, and a later alert includes t
     assert.equal(f.sent.length, 2); assert.equal(f.sent[1].repeats, 2);
     f.consoleObject.error('A different failure');
     assert.equal(f.sent.length, 3);
+    f.logger.stop();
+});
+
+test('a changed forum topic address alerts the owner once with both addresses', () => {
+    const f = fixture(); f.logger.start();
+    const move = { name: 'PRO Forum Shop', configKey: 'tbaProForumShop',
+        from: 'https://pokemonrevolution.net/forum/topic/239813-old_title/',
+        to: 'https://pokemonrevolution.net/forum/topic/239813-new_title/' };
+    f.consoleObject.warn(forumTopicMovedLog(move));
+    f.consoleObject.warn(forumTopicMovedLog(move));
+    assert.equal(f.sent.length, 1);
+    assert.deepEqual(f.sent[0].topicMove, move, 'the addresses are kept exactly, without Markdown escapes');
+    assert.equal(f.sent[0].component, 'PRO forum');
+    assert.equal(f.sent[0].level, 'warn');
     f.logger.stop();
 });
 

@@ -3,6 +3,7 @@
 // Fetches the PRO topic and reduces each forum post to the text and images the monitor needs.
 const cheerio = require('cheerio');
 const { discoverForumLastPage } = require('../../../utils/forumPagination.js');
+const { fetchForumTopicPage, forumTopicMovedLog } = require('../../../utils/forumTopicRequest.js');
 const { parseRetryAfter } = require('../../../utils/forumRetry.js');
 const { readResponseBuffer, cancelResponseBody } = require('../../../utils/readResponseBuffer.js');
 const path = require('path');
@@ -154,20 +155,20 @@ class ProForumClient {
         return `${this.pageUrl(page)}#findComment-${postId}`;
     }
 
-    async request(url, timeoutMs = this.requestTimeoutMs, consume = response => response) {
+    async request(url, timeoutMs = this.requestTimeoutMs, consume = response => response, { topicPage = false } = {}) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
         timeout.unref?.();
 
         try {
-            const response = await this.fetch(url, {
+            const init = {
                 signal: controller.signal,
                 headers: {
                     'user-agent': 'CrowControlDiscordBot/1.0 (+guild application monitor)',
                     accept: 'text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8'
-                },
-                redirect: 'follow'
-            });
+                }
+            };
+            const response = topicPage ? await this.fetchTopicPage(url, init) : await this.fetch(url, { ...init, redirect: 'follow' });
 
             if (!response.ok) {
                 await cancelResponseBody(response);
@@ -187,6 +188,16 @@ class ProForumClient {
         } finally {
             clearTimeout(timeout);
         }
+    }
+
+    async fetchTopicPage(url, init) {
+        const { response, topicUrl } = await fetchForumTopicPage(this.fetch, url, this.topicUrl, init);
+        if (topicUrl !== this.topicUrl) {
+            console.warn(forumTopicMovedLog({ name: 'Guild application', configKey: 'forumGuildApplicationPage',
+                from: this.topicUrl, to: topicUrl }));
+            this.topicUrl = topicUrl;
+        }
+        return response;
     }
 
     discoverLastPage($) {
@@ -301,7 +312,7 @@ class ProForumClient {
     }
 
     async fetchPage(page = 1) {
-        const html = await this.request(this.pageUrl(page), this.requestTimeoutMs, response => response.text());
+        const html = await this.request(this.pageUrl(page), this.requestTimeoutMs, response => response.text(), { topicPage: true });
         const parsed = this.extractPosts(html, page);
         if (!parsed.posts.length) throw new ForumRequestError(`PRO Forum page ${page} did not contain any readable posts.`);
         return { page: Number(page), posts: parsed.posts, lastPage: parsed.lastPage };

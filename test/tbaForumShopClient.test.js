@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TbaForumShopClient } = require('../features/tba-forum-shops/TbaForumShopClient.js');
+const { TbaForumShopClient, TbaForumRequestError } = require('../features/tba-forum-shops/TbaForumShopClient.js');
 
 const TOPIC_URL = 'https://pokemonrevolution.net/forum/topic/123-test-shop/';
 
@@ -55,6 +55,53 @@ test('shop client reads Retry-After when the forum rate limits a request', async
         () => client.fetchPage(1),
         error => error.status === 429 && error.retryAfterMs === 90_000
     );
+});
+
+test('shop client follows a renamed topic, warns once and requests the new address afterwards', async t => {
+    const moved = 'https://pokemonrevolution.net/forum/topic/123-renamed-shop/';
+    const requests = [], logs = [];
+    t.mock.method(console, 'warn', (...args) => logs.push(args.join(' ')));
+    const html = `<article data-commentid="456"><h3 data-ips-hook="postUsername"><a href="/forum/profile/10-buyer/">Buyer</a></h3>
+        <time datetime="2026-11-30T12:00:00Z"></time><div data-role="commentContent"><p>Hello</p></div></article>`;
+    const client = new TbaForumShopClient({
+        topicUrl: TOPIC_URL,
+        name: 'PRO Dungeon Shop',
+        configKey: 'tbaProDungeonShop',
+        fetch: async (url, init) => {
+            requests.push([url, init.redirect]);
+            if (url.includes('123-test-shop')) {
+                return { ok: false, status: 301, headers: new Headers({ location: url.replace('123-test-shop', '123-renamed-shop') }) };
+            }
+            return { ok: true, status: 200, headers: new Headers(), text: async () => html };
+        }
+    });
+
+    const first = await client.fetchPage(1);
+    assert.equal(first.posts[0].postUrl, `${moved}#findComment-456`);
+    await client.fetchPage(2);
+    await client.request('https://example.com/image.png');
+    assert.deepEqual(requests, [[TOPIC_URL, 'manual'], [moved, 'manual'], [`${moved}page/2/`, 'manual'],
+        ['https://example.com/image.png', 'follow']]);
+    assert.deepEqual(logs, [`[CC LOG] PRO Dungeon Shop topic address changed: ${TOPIC_URL} now redirects to ${moved}. `
+        + 'The bot uses the new address until it restarts; replace `tbaProDungeonShop` in config.json with it.']);
+});
+
+test('the shop monitor names each shop and its config.json key for address change alerts', () => {
+    const { createTbaForumShopMonitor } = require('../features/tba-forum-shops/index.js');
+    const monitor = createTbaForumShopMonitor({ config: { tbaProForumShop: TOPIC_URL,
+        tbaProDungeonShop: 'https://pokemonrevolution.net/forum/topic/456-dungeons/' }, store: {}, notifier: {} });
+    assert.deepEqual(monitor.shops.map(shop => [shop.forumClient.name, shop.forumClient.configKey]),
+        [['PRO Forum Shop', 'tbaProForumShop'], ['PRO Dungeon Shop', 'tbaProDungeonShop']]);
+});
+
+test('shop client refuses a topic redirect to another topic', async () => {
+    const client = new TbaForumShopClient({
+        topicUrl: TOPIC_URL,
+        fetch: async () => ({ ok: false, status: 301, headers: new Headers({ location: '/forum/topic/999-other-shop/' }) })
+    });
+    await assert.rejects(() => client.fetchPage(1),
+        error => error instanceof TbaForumRequestError && /redirected to .*999-other-shop.* instead of topic 123/.test(error.message));
+    assert.equal(client.topicUrl, TOPIC_URL);
 });
 
 test('shop client falls back to alternate post markup and records missing details', () => {

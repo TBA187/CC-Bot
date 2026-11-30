@@ -3,6 +3,7 @@
 // Reads post IDs, authors, timestamps, and message text from one PRO forum topic.
 const cheerio = require('cheerio');
 const { discoverForumLastPage } = require('../../utils/forumPagination.js');
+const { fetchForumTopicPage, forumTopicMovedLog } = require('../../utils/forumTopicRequest.js');
 const { parseRetryAfter } = require('../../utils/forumRetry.js');
 const { readResponseBuffer, cancelResponseBody } = require('../../utils/readResponseBuffer.js');
 const path = require('path');
@@ -37,6 +38,9 @@ function cleanText(value) {
 class TbaForumShopClient {
     constructor(options = {}) {
         this.topicUrl = String(options.topicUrl || '').trim();
+        // Name the shop and its config.json key in the alert sent when the topic address changes.
+        this.name = options.name || 'PRO Forum shop';
+        this.configKey = options.configKey || null;
         this.fetch = options.fetch || global.fetch;
         this.requestTimeoutMs = options.requestTimeoutMs || REQUEST_TIMEOUT_MS;
         this.imageTimeoutMs = options.imageTimeoutMs || IMAGE_DOWNLOAD_TIMEOUT_MS;
@@ -56,20 +60,21 @@ class TbaForumShopClient {
         return `${this.pageUrl(page)}#findComment-${postId}`;
     }
 
-    async request(url, timeoutMs = this.requestTimeoutMs, accept = 'text/html,application/xhtml+xml', consume = response => response) {
+    async request(url, timeoutMs = this.requestTimeoutMs, accept = 'text/html,application/xhtml+xml', consume = response => response,
+        { topicPage = false } = {}) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
         timeout.unref?.();
 
         try {
-            const response = await this.fetch(url, {
+            const init = {
                 signal: controller.signal,
                 headers: {
                     accept,
                     'user-agent': 'CrowControlDiscordBot/1.0 (+TBA forum shop monitor)'
-                },
-                redirect: 'follow'
-            });
+                }
+            };
+            const response = topicPage ? await this.fetchTopicPage(url, init) : await this.fetch(url, { ...init, redirect: 'follow' });
             if (!response.ok) {
                 await cancelResponseBody(response);
                 throw new TbaForumRequestError(`PRO Forum request failed with HTTP ${response.status}.`, {
@@ -87,6 +92,15 @@ class TbaForumShopClient {
         } finally {
             clearTimeout(timeout);
         }
+    }
+
+    async fetchTopicPage(url, init) {
+        const { response, topicUrl } = await fetchForumTopicPage(this.fetch, url, this.topicUrl, init);
+        if (topicUrl !== this.topicUrl) {
+            console.warn(forumTopicMovedLog({ name: this.name, configKey: this.configKey, from: this.topicUrl, to: topicUrl }));
+            this.topicUrl = topicUrl;
+        }
+        return response;
     }
 
     discoverLastPage($) {
@@ -194,7 +208,8 @@ class TbaForumShopClient {
     }
 
     async fetchPage(page = 1) {
-        const html = await this.request(this.pageUrl(page), this.requestTimeoutMs, 'text/html,application/xhtml+xml', response => response.text());
+        const html = await this.request(this.pageUrl(page), this.requestTimeoutMs, 'text/html,application/xhtml+xml', response => response.text(),
+            { topicPage: true });
         const parsed = this.extractPosts(html, page);
         if (!parsed.posts.length) throw new TbaForumRequestError(`PRO Forum shop page ${page} did not contain any readable posts.`);
         return { page: Number(page), ...parsed };

@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { writeJsonIfChanged } = require('../../utils/jsonFile.js');
+const { forumTopic, sameForumTopic } = require('../../utils/forumTopicRequest.js');
 const { DATA_VERSION, DEFAULT_DATA_FILE } = require('./constants.js');
 
 function parseStorageMode(value) {
@@ -28,23 +29,28 @@ function normalizedCheckpoint(shop, value = {}) {
     };
 }
 
+// A checkpoint saved under an earlier address of the same topic (renamed title) keeps its
+// progress; a checkpoint for another topic is discarded. The result uses the configured address.
 function mergeCheckpoints(shop, local, remote) {
-    const left = normalizedCheckpoint(shop, local);
-    const right = normalizedCheckpoint(shop, remote);
-    if (left.topicUrl !== shop.topicUrl) return right.topicUrl === shop.topicUrl
-        ? right
-        : normalizedCheckpoint(shop);
-    if (right.topicUrl !== shop.topicUrl) return left;
+    const sameTopic = [normalizedCheckpoint(shop, local), normalizedCheckpoint(shop, remote)]
+        .filter(checkpoint => sameForumTopic(checkpoint.topicUrl, shop.topicUrl));
+    if (!sameTopic.length) return normalizedCheckpoint(shop);
 
-    const leftPost = postNumber(left.lastSeenPostId);
-    const rightPost = postNumber(right.lastSeenPostId);
-    const newest = rightPost > leftPost ? right : left;
+    const newest = sameTopic.reduce((current, checkpoint) =>
+        postNumber(checkpoint.lastSeenPostId) > postNumber(current.lastSeenPostId) ? checkpoint : current);
     return {
         topicUrl: shop.topicUrl,
-        initialized: left.initialized || right.initialized,
-        lastSeenPostId: newest.lastSeenPostId || left.lastSeenPostId || right.lastSeenPostId || null,
-        lastPage: Math.max(left.lastPage, right.lastPage, 1)
+        initialized: sameTopic.some(checkpoint => checkpoint.initialized),
+        lastSeenPostId: newest.lastSeenPostId || sameTopic.find(checkpoint => checkpoint.lastSeenPostId)?.lastSeenPostId || null,
+        lastPage: Math.max(1, ...sameTopic.map(checkpoint => checkpoint.lastPage))
     };
+}
+
+// A REGEXP pattern matching the stored addresses of the same topic, so the shared row keeps its
+// progress across a renamed title. Null for an address without a topic ID: only an equal one matches.
+function sameTopicPattern(topicUrl) {
+    const topic = forumTopic(topicUrl);
+    return topic ? `^${topic.origin.replace(/[.[]/g, '[$&]')}/(.*/)?topic/${topic.id}([^0-9]|$)` : null;
 }
 
 class TbaForumShopStore {
@@ -158,24 +164,25 @@ class TbaForumShopStore {
 
     async mysqlSaveShop(key, checkpoint) {
         await this.ensureSchema();
+        const pattern = sameTopicPattern(checkpoint.topicUrl);
         await this.db.query(`
             INSERT INTO tba_forum_shop_checkpoints (
                 shop_key, topic_url, initialized, last_seen_post_id, last_page
             ) VALUES (?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 initialized = CASE
-                    WHEN topic_url <> VALUES(topic_url) THEN VALUES(initialized)
-                    ELSE GREATEST(initialized, VALUES(initialized))
+                    WHEN topic_url = VALUES(topic_url) OR COALESCE(topic_url REGEXP ?, 0) THEN GREATEST(initialized, VALUES(initialized))
+                    ELSE VALUES(initialized)
                 END,
                 last_seen_post_id = CASE
-                    WHEN topic_url <> VALUES(topic_url) THEN VALUES(last_seen_post_id)
+                    WHEN NOT (topic_url = VALUES(topic_url) OR COALESCE(topic_url REGEXP ?, 0)) THEN VALUES(last_seen_post_id)
                     WHEN CAST(COALESCE(last_seen_post_id, '0') AS UNSIGNED) <= CAST(COALESCE(VALUES(last_seen_post_id), '0') AS UNSIGNED)
                         THEN VALUES(last_seen_post_id)
                     ELSE last_seen_post_id
                 END,
                 last_page = CASE
-                    WHEN topic_url <> VALUES(topic_url) THEN VALUES(last_page)
-                    ELSE GREATEST(last_page, VALUES(last_page))
+                    WHEN topic_url = VALUES(topic_url) OR COALESCE(topic_url REGEXP ?, 0) THEN GREATEST(last_page, VALUES(last_page))
+                    ELSE VALUES(last_page)
                 END,
                 topic_url = VALUES(topic_url)
         `, [
@@ -183,7 +190,10 @@ class TbaForumShopStore {
             checkpoint.topicUrl,
             checkpoint.initialized ? 1 : 0,
             checkpoint.lastSeenPostId,
-            checkpoint.lastPage
+            checkpoint.lastPage,
+            pattern,
+            pattern,
+            pattern
         ]);
     }
 
@@ -199,7 +209,9 @@ class TbaForumShopStore {
         for (const shop of shops) {
             this.shops.set(shop.key, shop);
             let checkpoint = normalizedCheckpoint(shop, data.shops[shop.key]);
-            if (checkpoint.topicUrl !== shop.topicUrl) checkpoint = normalizedCheckpoint(shop);
+            checkpoint = sameForumTopic(checkpoint.topicUrl, shop.topicUrl)
+                ? { ...checkpoint, topicUrl: shop.topicUrl }
+                : normalizedCheckpoint(shop);
 
             if (this.canUseMysql()) {
                 try {

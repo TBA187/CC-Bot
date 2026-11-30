@@ -1441,6 +1441,55 @@ test('a card whose post gains a toll-free number is deleted at its next refresh,
     assert.equal(await f.store.getAuctionRecord('11'), null);
 });
 
+test('a followed scam whose card deletion fails is not refreshed when its forum page disappears, and the deletion is retried', async t => {
+    const f = fixture(t), deleted = [], fetched = [];
+    let now = Date.now();
+    f.monitor.clock = () => now;
+    f.pages.set(1, ['10']);
+    await f.monitor.runOnce();
+    f.pages.set(1, ['11', '10']);
+    f.auctions.set('11', { id: '11', status: 'Active', title: 'Shiny Teddiursa', bids: [] });
+    await f.monitor.runOnce();
+    await f.store.update(data => {
+        data.tracked['11'].follow = { seenBids: [], users: { '123456789012345678': { followedAt: new Date(now).toISOString() } }, pending: {} };
+    });
+    f.auctions.set('11', { id: '11', status: 'Active', title: SCAM_TITLE, bids: [] });
+    let failing = true;
+    f.monitor.notifier.delete = async messageId => {
+        deleted.push(messageId);
+        if (failing) throw Object.assign(new Error('Missing Permissions'), { status: 403, code: 50013 });
+    };
+    t.mock.method(console, 'warn', () => {});
+    const failedAt = now;
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(deleted, ['message-11']);
+
+    // Forum moderators delete the post while the card deletion waits for its retry.
+    f.monitor.forumClient.fetchAuction = async id => {
+        fetched.push(id);
+        throw new AuctionForumRequestError('page missing', { status: 404 });
+    };
+    now += 1000;
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(deleted, ['message-11'], 'the deletion waits for its backoff');
+    // The follower's interval and the deletion backoff both end now; only the deletion runs.
+    now = failedAt + f.monitor.intervalMs;
+    assert.equal(await f.monitor.runOnce({ scheduled: true }), true);
+    assert.deepEqual(deleted, ['message-11', 'message-11']);
+    assert.deepEqual(fetched, [], 'a stored scam is never refreshed');
+    assert.deepEqual(f.edited, [], 'a scam card is never edited');
+    const record = await f.store.getAuctionRecord('11');
+    assert.equal(record.auction.title, SCAM_TITLE);
+    assert.equal(record.auction.sourceUnavailable, undefined);
+
+    failing = false;
+    now = f.monitor.itemFailures.get('removal 11').nextAttemptAt;
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.deepEqual(deleted, ['message-11', 'message-11', 'message-11']);
+    assert.equal(await f.store.getAuctionRecord('11'), null);
+    assert.deepEqual(fetched, []);
+});
+
 test('a deleted forum page is logged once, not again after a restart', async t => {
     const f = fixture(t), logs = [];
     f.pages.set(1, ['10']);

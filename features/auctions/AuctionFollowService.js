@@ -2,6 +2,7 @@
 'use strict';
 
 const { active, ended } = require('./AuctionStatus.js');
+const { scamAuction } = require('./AuctionScam.js');
 const { forumRetryDelay } = require('../../utils/forumRetry.js');
 const { AuctionForumRequestError } = require('./AuctionForumClient.js');
 const { bidKey, notificationBids, notificationKey, burstGroups } = require('./AuctionBids.js');
@@ -92,6 +93,8 @@ class AuctionFollowService {
         // Records are removed 30 days after an auction ends; its Discord post stays.
         if (!saved) return { unavailable: true, removed: true };
         if (saved.messageMissing || String(saved.messageId) !== String(messageId)) return { unavailable: true };
+        // A scam post's card waits for deletion by the monitor and never sends bid DMs.
+        if (scamAuction(saved.auction)) return { unavailable: true, removed: true };
         if (ended(saved.auction)) return { ended: true, auction: saved.auction };
         let auction = null;
         try { auction = await this.fetchAuction(id); }
@@ -105,6 +108,7 @@ class AuctionFollowService {
             this.checkRunning();
             const record = data.tracked[id];
             if (!record || record.messageMissing || String(record.messageId) !== String(messageId)) { result = { unavailable: true }; return; }
+            if (scamAuction(record.auction) || scamAuction(auction)) { result = { unavailable: true, removed: true }; return; }
             if (ended(record.auction) || ended(auction)) { delete record.follow; result = { ended: true, auction: auction || record.auction }; return; }
             record.follow ||= { seenBids: (record.auction.bids || []).map(bidKey), users: {}, pending: {} };
             // Observe before adding a new follower, so existing bids only reach

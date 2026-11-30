@@ -11,6 +11,7 @@ const { runtimeActivity } = require('../../utils/runtimeActivity.js');
 const { shutdownError } = require('../../utils/abortable.js');
 const { uniqueForumPosts } = require('../../utils/forumPagination.js');
 const { forumRetryDelay } = require('../../utils/forumRetry.js');
+const { sameForumTopic } = require('../../utils/forumTopicRequest.js');
 const { FailureStreak } = require('../../utils/failureStreak.js');
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -213,7 +214,7 @@ class TbaForumShopMonitor {
         this.checkRunning();
         const lastPage = Math.max(1, Number(firstPage.lastPage) || 1);
 
-        if (!state?.initialized || state.topicUrl !== shop.topicUrl) {
+        if (!state?.initialized || !sameForumTopic(state.topicUrl, shop.topicUrl)) {
             await this.setBaseline(shop, firstPage, lastPage);
             return;
         }

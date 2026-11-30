@@ -812,7 +812,7 @@ test('giveaway duration options list the accepted formats within the description
     const command = new Giveaways({ giveawayStore: {} });
     const options = command.data.toJSON().options;
     const duration = name => options.find(option => option.name === name).options.find(option => option.name === 'duration');
-    assert.equal(duration('create').description, "Relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).");
+    assert.equal(duration('create').description, "Enter a relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).");
     assert.equal(duration('edit').description, "New duration: relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).");
     for (const name of ['create', 'edit']) assert.ok(duration(name).description.length <= 100);
 });

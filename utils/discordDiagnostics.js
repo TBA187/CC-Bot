@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const { escapeMarkdown, Events, GatewayCloseCodes } = require('discord.js');
 const { stripBotLogPrefix } = require('./logFormat.js');
 const { DiagnosticIncidents } = require('./diagnosticIncidents.js');
+const { forumTopicMove } = require('./forumTopicRequest.js');
 
 const TRANSIENT_CONNECTION_CODES = /^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENOTFOUND|PROTOCOL_CONNECTION_LOST|ER_CON_COUNT_ERROR)$/u;
 const DISCORD_CONNECTION_KEYS = new Set(['discord:gateway', 'discord:interaction-warmup', 'discord:tag-verification']);
@@ -208,7 +209,10 @@ class DiscordDiagnosticLogger {
         const key = createHash('sha256').update(`${level}:${reportId || ''}:${category}`).digest('hex');
         const previous = this.recent.get(key), now = this.now();
         if (previous && now - previous.at < repeatMs) { previous.repeats++; return; }
-        const event = { level, message: escapeMarkdown(stripBotLogPrefix(clean)).slice(0, 3500), component: autocompleteStatus ? 'PvP scouting' : runtimeWarning ? 'Bot runtime' : context.component
+        // A renamed forum topic gets its own alert with the old and new address (ScoutAuditLogger).
+        const topicMove = level === 'warn' ? forumTopicMove(clean) : null;
+        const event = { level, message: escapeMarkdown(stripBotLogPrefix(clean)).slice(0, 3500), ...(topicMove ? { topicMove } : {}),
+            component: topicMove ? 'PRO forum' : autocompleteStatus ? 'PvP scouting' : runtimeWarning ? 'Bot runtime' : context.component
                 || (/MySQL|\[DB LOG\]|Pool is closed/iu.test(clean) ? 'MySQL'
                     : /^\[CC TAG\]/u.test(clean) ? 'CC tag verification'
                         : /scout/iu.test(clean) ? 'PvP scouting' : /Discord|interaction/iu.test(clean) ? 'Discord' : 'Bot runtime'),

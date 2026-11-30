@@ -2,7 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ProForumClient } = require('../features/guild-applications/forum/ProForumClient.js');
+const { ProForumClient, ForumRequestError } = require('../features/guild-applications/forum/ProForumClient.js');
+const { forumTopicMove } = require('../utils/forumTopicRequest.js');
 
 const html = `
 <!doctype html>
@@ -137,6 +138,38 @@ test('keeps the public image URL when an attachment download fails validation', 
     assert.equal(image.url, 'https://example.com/card.png');
     assert.equal(image.buffer, null);
     assert.match(image.error.message, /not an image/i);
+});
+
+test('a renamed application topic is followed once and later pages use its new address', async t => {
+    const topic = 'https://pokemonrevolution.net/forum/topic/228820-old-name/';
+    const moved = 'https://pokemonrevolution.net/forum/topic/228820-new-name/';
+    const requests = [], logs = [];
+    t.mock.method(console, 'warn', (...args) => logs.push(args.join(' ')));
+    const client = new ProForumClient({
+        topicUrl: topic,
+        fetch: async (url, init) => {
+            requests.push([url, init.redirect]);
+            if (url.includes('228820-old-name')) return { ok: false, status: 308, headers: new Headers({ location: moved }) };
+            return { ok: true, status: 200, headers: new Headers(), text: async () => html };
+        }
+    });
+    const first = await client.fetchPage(1);
+    assert.equal(first.posts[0].postUrl, `${moved}#findComment-1729000`);
+    assert.equal(first.lastPage, 12, 'pagination links of the old address still count for the same topic');
+    await client.fetchPage(2);
+    assert.deepEqual(requests, [[topic, 'manual'], [moved, 'manual'], [`${moved}page/2/`, 'manual']]);
+    assert.equal(logs.length, 1);
+    assert.deepEqual(forumTopicMove(logs[0]), { name: 'Guild application', from: topic, to: moved, configKey: 'forumGuildApplicationPage' });
+});
+
+test('an application topic that redirects to another topic fails without reading it', async () => {
+    const requests = [];
+    const client = new ProForumClient({ fetch: async url => {
+        requests.push(url);
+        return { ok: false, status: 301, headers: new Headers({ location: 'https://pokemonrevolution.net/forum/topic/1-announcements/' }) };
+    } });
+    await assert.rejects(() => client.fetchPage(1), error => error instanceof ForumRequestError && /instead of topic 228820/.test(error.message));
+    assert.equal(requests.length, 1);
 });
 
 test('later Vangogsan posts retain real application images instead of being treated as recruitment templates', () => {

@@ -30,10 +30,12 @@ test('shop store creates one small file and preserves both topic checkpoints', a
     assert.equal(data.shops.dungeonShop.initialized, false);
 });
 
-test('two hosts merge through the shared MySQL checkpoint without moving backward', async () => {
-    const rows = new Map();
-    const db = {
+// Mirrors the shared checkpoint upsert: the stored row keeps its progress when its address is the
+// same or matches the same-topic REGEXP pattern, and takes the written values otherwise.
+function sharedCheckpointDb(rows = new Map()) {
+    return {
         hasRequiredConfig: true,
+        rows,
         async query(sql, params = []) {
             const normalized = String(sql).replace(/\s+/g, ' ').trim().toLowerCase();
             if (normalized.startsWith('create table')) return [{ affectedRows: 0 }, []];
@@ -42,9 +44,10 @@ test('two hosts merge through the shared MySQL checkpoint without moving backwar
                 return [[...(row ? [row] : [])], []];
             }
             if (normalized.startsWith('insert into tba_forum_shop_checkpoints')) {
-                const [key, topicUrl, initialized, lastSeenPostId, lastPage] = params;
+                const [key, topicUrl, initialized, lastSeenPostId, lastPage, pattern] = params;
                 const current = rows.get(String(key));
-                const reset = current && current.topic_url !== topicUrl;
+                const reset = current && current.topic_url !== topicUrl
+                    && !(pattern !== null && new RegExp(pattern, 'i').test(current.topic_url));
                 const currentPost = reset ? 0 : Number(current?.last_seen_post_id || 0);
                 const incomingPost = Number(lastSeenPostId || 0);
                 rows.set(String(key), {
@@ -59,6 +62,10 @@ test('two hosts merge through the shared MySQL checkpoint without moving backwar
             throw new Error(`Unexpected SQL: ${normalized}`);
         }
     };
+}
+
+test('two hosts merge through the shared MySQL checkpoint without moving backward', async () => {
+    const db = sharedCheckpointDb();
     const shop = { key: 'forumShop', topicUrl: 'https://example.com/forum-shop/' };
     const firstHost = new TbaForumShopStore({
         db,
@@ -82,6 +89,53 @@ test('two hosts merge through the shared MySQL checkpoint without moving backwar
 
     await secondHost.updateShop(shop.key, { lastSeenPostId: '499', lastPage: 11 });
     assert.equal((await firstHost.getShop(shop.key)).lastSeenPostId, '500');
+});
+
+test('a renamed topic keeps its shop progress, while another topic starts a new baseline', async () => {
+    const oldAddress = 'https://pokemonrevolution.net/forum/topic/239813-pok%C3%A9vault-old-title/';
+    const newAddress = 'https://pokemonrevolution.net/forum/topic/239813-pokevault-new-title/';
+    const db = sharedCheckpointDb(), file = tempFile();
+    const store = new TbaForumShopStore({ db, dataFile: file });
+    await store.initialize([{ key: 'forumShop', topicUrl: oldAddress }]);
+    await store.updateShop('forumShop', { initialized: true, lastSeenPostId: '1746126', lastPage: 37 });
+
+    // The owner updates config.json with the new address and restarts.
+    const renamed = { key: 'forumShop', topicUrl: newAddress };
+    const restarted = new TbaForumShopStore({ db, dataFile: file });
+    await restarted.initialize([renamed]);
+    assert.deepEqual(await restarted.getShop('forumShop'),
+        { topicUrl: newAddress, initialized: true, lastSeenPostId: '1746126', lastPage: 37 });
+    assert.equal(db.rows.get('forumShop').topic_url, newAddress);
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).shops.forumShop.topicUrl, newAddress);
+
+    // A host still configured with the old address cannot move the shared progress backward.
+    const oldHost = new TbaForumShopStore({ db, dataFile: tempFile() });
+    await oldHost.initialize([{ key: 'forumShop', topicUrl: oldAddress }]);
+    await oldHost.updateShop('forumShop', { lastSeenPostId: '1746000', lastPage: 36 });
+    assert.equal(db.rows.get('forumShop').last_seen_post_id, '1746126');
+    assert.equal(db.rows.get('forumShop').last_page, 37);
+
+    for (const other of ['https://pokemonrevolution.net/forum/topic/242719-dungeon-service/',
+        'https://pokemonrevolution.net/forum/topic/2398130-pokevault-new-title/']) {
+        const replaced = new TbaForumShopStore({ db, dataFile: file });
+        await replaced.initialize([{ key: 'forumShop', topicUrl: other }]);
+        assert.deepEqual(await replaced.getShop('forumShop'), { topicUrl: other, initialized: false, lastSeenPostId: null, lastPage: 1 });
+        assert.equal(db.rows.get('forumShop').last_seen_post_id, null);
+        await replaced.updateShop('forumShop', { initialized: true, lastSeenPostId: '1746126', lastPage: 37 });
+    }
+});
+
+test('without MySQL, the local checkpoint also follows a renamed topic and resets for another topic', async () => {
+    const file = tempFile();
+    const store = new TbaForumShopStore({ dataFile: file, storageMode: 'json' });
+    await store.initialize([{ key: 'dungeonShop', topicUrl: 'https://pokemonrevolution.net/forum/topic/242719-old-title/' }]);
+    await store.updateShop('dungeonShop', { initialized: true, lastSeenPostId: '1744609', lastPage: 11 });
+    const renamed = new TbaForumShopStore({ dataFile: file, storageMode: 'json' });
+    await renamed.initialize([{ key: 'dungeonShop', topicUrl: 'https://pokemonrevolution.net/forum/topic/242719-new-title/' }]);
+    assert.equal((await renamed.getShop('dungeonShop')).lastSeenPostId, '1744609');
+    const replaced = new TbaForumShopStore({ dataFile: file, storageMode: 'json' });
+    await replaced.initialize([{ key: 'dungeonShop', topicUrl: 'https://pokemonrevolution.net/forum/topic/250000-new-shop/' }]);
+    assert.equal((await replaced.getShop('dungeonShop')).initialized, false);
 });
 
 function checkpointDb() {

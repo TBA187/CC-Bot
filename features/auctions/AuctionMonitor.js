@@ -751,9 +751,12 @@ class AuctionMonitor {
         return Math.max(due, this.itemFailures.get(`refresh ${info.id}`)?.nextAttemptAt || 0);
     }
 
+    // A stored scam post is never refreshed: its card must not be edited and its followers get no
+    // bid DMs. removeScamCards() retries its deletion, even after the forum deletes the post.
     async refreshTracked(delivered = new Set(), { onlyDue = false } = {}) {
         const now = this.clock();
-        const infos = await this.store.readTracked((record, id) => ended(record.auction) ? undefined : this.refreshInfo(record, id, now));
+        const infos = await this.store.readTracked((record, id) => ended(record.auction) || scamAuction(record.auction)
+            ? undefined : this.refreshInfo(record, id, now));
         const candidates = new Set(infos.map(info => info.id));
         for (const map of [this.refreshedAt, this.refreshBase, this.sweepFlags, this.cardSignatures]) {
             for (const id of map.keys()) if (!candidates.has(id)) map.delete(id);

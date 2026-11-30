@@ -96,6 +96,7 @@ Fake support posts (Courtyard.io, Norton, Cash App or eBay "help lines") appear 
 
 - **Not announced:** `deliverPending` drops a queued scam post from `pending` after fetching it and logs `PRO auction {id} was not announced: its title or description lists a toll-free phone number.` The ID goes into the in-memory `skippedScams`, so later scans of the same process do not queue it again while it is above the watermark.
 - **Deleted when posted:** `removeScamCards()` deletes the card (`notifier.delete`) of every tracked auction whose stored auction is a scam, whatever its status, and removes the record with its follow data, at most `refreshBatchSize` per run. A refresh that fetches a scam saves it and deletes the card at once. A missing card (`messageMissing` or Discord `10008`) still removes the record; another error keeps the record for a retry under the item key `removal {id}`. Each removal logs `PRO auction {id} was removed from the auction channel: its title or description lists a toll-free phone number.`
+- **Never refreshed or followed:** `refreshTracked` leaves out records whose stored auction is a scam, so a card waiting for its deletion retry is never edited (even to `Unavailable` after moderators delete the post) and its followers get no bid DMs. `follow()` answers a stored or freshly fetched scam with `{ unavailable: true, removed: true }` and saves no follower.
 
 ## State shape
 

@@ -79,6 +79,8 @@ Guild applications use `forumGuildApplicationPage` and are checked every ten min
 
 Forum shop notifications use `tbaProForumShop`, `tbaProDungeonShop` and `tbaProForumNotifications` (`1` enables delivery, `0` disables it). The monitors check every twelve minutes, establish a silent initial baseline and share processed-post checkpoints through MySQL. New replies are sent to `ownerID`.
 
+Renaming a forum topic changes its URL address, and the forum redirects the old one. The application and shop monitors follow that redirect, use the new address until the next restart and alert `ownerID` in `logChannelID` with the old address, the new address and the `config.json` key to update. Copy the new address into `config.json` so restarts skip the redirect and the alert. A shop keeps its saved progress under a new address of the same topic, while a different topic starts with a new silent baseline.
+
 The PRO Auction Trade Zone monitor uses `auctionChannelID` and checks the first active and inactive listing pages for new auctions about every 90 seconds; each scan attempts up to five announcements. The first start with empty storage records a silent baseline. After a restart, the ten newest auctions posted while the bot was offline are announced and older ones are skipped.
 Announced auctions are rechecked in the background, more often while followed or right after their countdown ends, and their announcements are updated when the auction changes.
 Auction records leave storage 30 days after the auction ends or its forum page disappears; the Discord posts stay.

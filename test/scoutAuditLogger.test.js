@@ -289,6 +289,31 @@ test('publication and diagnostic logs share the action queue and configured chan
     assert.equal(sent[1].content, '<@owner>');
 });
 
+test('a changed forum topic address pings only the owner with both addresses and the config key to update', () => {
+    const from = 'https://pokemonrevolution.net/forum/topic/242719-dungeon-service-old/';
+    const to = 'https://pokemonrevolution.net/forum/topic/242719-dungeon_service-(new)/';
+    const payload = diagnosticPayload({ level: 'warn', component: 'PRO forum', message: 'ignored',
+        topicMove: { name: 'PRO Dungeon Shop', configKey: 'tbaProDungeonShop', from, to } }, '291142291073269761');
+    const embed = payload.embeds[0].toJSON();
+    assert.equal(payload.content, '<@291142291073269761>');
+    assert.deepEqual(payload.allowedMentions, { parse: [], users: ['291142291073269761'] });
+    assert.equal(embed.title, '🔀 Forum URL Address Changed');
+    assert.equal(embed.color, 0xE67E22);
+    assert.match(embed.description, /^The \*\*\[PRO Dungeon Shop\]\(https:[^)]+\)\*\* topic now has a new URL address/u);
+    assert.match(embed.description, /\n- \*\*\[Open forum page ↗️\]\(https:[^)]+\)\*\*$/u);
+    assert.match(embed.description, /\(https:\/\/pokemonrevolution\.net\/forum\/topic\/242719-dungeon_service-%28new%29\/\)/u);
+    assert.deepEqual(embed.fields.map(field => field.name), ['Old URL address', 'New URL address', 'Instructions']);
+    assert.equal(embed.fields[0].value, `\`${from}\``);
+    assert.equal(embed.fields[1].value, `\`${to}\``);
+    assert.match(embed.fields[2].value, /replace the value of `tbaProDungeonShop` with the new URL address, then restart the bot/u);
+    assert.equal(embed.footer.text, 'Crow Control • PRO Forum Logging');
+    assert.equal(payload.files[0].name, 'cc_logo.webp');
+
+    const withoutKey = diagnosticPayload({ level: 'warn', topicMove: { name: 'PRO Forum shop', configKey: null, from, to } }, 'owner')
+        .embeds[0].toJSON();
+    assert.match(withoutKey.fields[2].value, /replace the topic address with the new URL address/u);
+});
+
 test('recovery logs reply to the original alert and use the green branded embed', async () => {
     const sent = [], channel = { guildId: 'guild', async send(payload) { sent.push(payload); return { id: `sent-${sent.length}` }; } };
     const logger = new ScoutAuditLogger({ guildId: 'guild', channelId: 'log', ownerId: 'owner',

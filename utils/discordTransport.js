@@ -4,12 +4,49 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const diagnostics = require('node:diagnostics_channel');
 const { performance } = require('node:perf_hooks');
+const { Readable } = require('node:stream');
+const zlib = require('node:zlib');
 const { DefaultRestOptions, DefaultUserAgent } = require('@discordjs/rest');
 const { Pool } = require('undici');
 const { networkErrorCode: safeErrorCode, isTransientDiscordError } = require('./networkErrors.js');
 const CALLBACK_CONNECTIONS = 4;
 const SLOW_REUSED_RESPONSE_MS = 1500;
 const CONNECTION_REFRESH_INTERVAL_MS = 30_000;
+const MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
+
+// The discord.js undici strategy neither sends Accept-Encoding nor decodes
+// compressed bodies, so ordinary REST requests ask for gzip and decode it here.
+function withGzip(init) {
+    const headers = init.headers;
+    if (headers != null && (typeof headers !== 'object' || Array.isArray(headers) || typeof headers.get === 'function')) return init;
+    if (headers && Object.keys(headers).some(key => key.toLowerCase() === 'accept-encoding')) return init;
+    return { ...init, headers: { ...headers, 'Accept-Encoding': 'gzip' } };
+}
+
+async function decodeGzip(response) {
+    if (String(response?.headers?.get?.('content-encoding') || '').trim().toLowerCase() !== 'gzip') return response;
+    const compressed = Buffer.from(await response.arrayBuffer());
+    // Bodies are small; decoding on the main thread avoids zlib work and its
+    // allocations in libuv's thread pool.
+    const body = compressed.length ? zlib.gunzipSync(compressed, { maxOutputLength: MAX_DECOMPRESSED_BYTES }) : Buffer.alloc(0);
+    const headers = new Headers(response.headers);
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+    let used = false;
+    const read = () => {
+        if (used) throw new TypeError('Body is unusable: Body has already been read');
+        used = true;
+        return body;
+    };
+    return {
+        body: Readable.from(body.length ? [body] : []),
+        async arrayBuffer() { const data = read(); return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength); },
+        async json() { return JSON.parse(read().toString('utf8')); },
+        async text() { return read().toString('utf8'); },
+        get bodyUsed() { return used; },
+        headers, status: response.status, statusText: response.statusText, ok: response.ok
+    };
+}
 
 // Initial callbacks have a three-second deadline. Give them a small, separate
 // connection pool so uploads and ordinary REST traffic cannot occupy its sockets.
@@ -139,7 +176,10 @@ function createDiscordTransport({
         const parsed = new URL(url);
         const interactionId = parsed.origin === origin && String(init.method).toUpperCase() === 'POST'
             ? /^\/api\/v\d+\/interactions\/(\d+)\/[^/?]+\/callback$/u.exec(parsed.pathname)?.[1] : null;
-        if (!interactionId) return request(url, init);
+        if (!interactionId) {
+            if (parsed.origin !== origin) return request(url, init);
+            return Promise.resolve(request(url, withGzip(init))).then(decodeGzip);
+        }
         if (stopped) return Promise.reject(Object.assign(new Error('Discord interaction transport stopped'),
             { code: 'DISCORD_TRANSPORT_STOPPED' }));
         // Reserve a slot before the async request strategy resolves its body.

@@ -59,11 +59,13 @@ function fixture({ rows = [], friends = [], seeded = true, members = [] } = {}) 
     } };
     const store = new ScoutRosterStore({ db });
     store.schemaReady = true;
-    const guild = { id: 'guild', members: { async list() {
+    const guild = { id: 'guild', members: { _add: data => members.find(value => value.id === data.user.id) } };
+    const roster = { load: async () => {
         state.fetches++;
-        return new Map(members.map(value => [value.id, value]));
-    } } };
-    return { state, store, guild };
+        return members.map(value => ({ user: { id: value.id } }));
+    } };
+    guild.client = { rest: { get: () => roster.load() } };
+    return { state, store, guild, roster };
 }
 
 test('startup catches offline role changes and profiles while retaining historical and manual entries', async () => {
@@ -143,13 +145,13 @@ test('first initialization writes the seed once and later startups reconcile', a
 
 test('failed full-member fetch propagates without changing membership and allows retry', async () => {
     const f = fixture({ rows: [saved('current', 'Same')], members: [member('current', 'Same', true)] });
-    const originalList = f.guild.members.list;
-    f.guild.members.list = async () => { throw new Error('Roster fetch failed'); };
+    const originalLoad = f.roster.load;
+    f.roster.load = async () => { throw new Error('Roster fetch failed'); };
     await assert.rejects(f.store.seedCurrentGuildMembers(f.guild, 'member-role'), /Roster fetch failed/u);
     assert.equal(f.state.rows.get('current').status, 'current');
     assert.deepEqual(f.state.writes, []);
     assert.equal(f.store.seedPromises.size, 0);
-    f.guild.members.list = originalList;
+    f.roster.load = originalLoad;
     assert.equal((await f.store.seedCurrentGuildMembers(f.guild, 'member-role')).former, 0);
 });
 

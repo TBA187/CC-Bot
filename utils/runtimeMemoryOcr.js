@@ -8,6 +8,10 @@ const { readContainerMemory, memoryPressureSample } = require('./runtimeHealth.j
 const { readProcessRss } = require('./containerMemory.js');
 
 const OCR_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+// Tesseract's memory grows with the pixels it receives and is only released when
+// the helper exits. After the width caps, screenshots up to 4K, phone portraits
+// and portrait photos stay below this; long scrolling screenshots are reduced.
+const MAX_OCR_PIXELS = 10 * 1000 * 1000;
 const configuredSharp = new WeakSet();
 
 // Image pipelines otherwise keep libvips' default 50 MiB cache and can use
@@ -213,4 +217,4 @@ function ocrWorkerPoolFor(options = {}) {
     return sharedOcrWorkerPool;
 }
 
-module.exports = { OCR_IDLE_TIMEOUT_MS, OcrWorkerPool, sharedOcrWorkerPool, ocrWorkerPoolFor, configureImageMemory };
+module.exports = { OCR_IDLE_TIMEOUT_MS, MAX_OCR_PIXELS, OcrWorkerPool, sharedOcrWorkerPool, ocrWorkerPoolFor, configureImageMemory };

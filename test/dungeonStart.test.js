@@ -103,3 +103,26 @@ test('a failed Dungeon start replaces the announcement and removes a panel that 
         }
     }
 });
+
+test('Dungeon start and registration times read full unit names, weeks, calendar months and a leading "in"', async t => {
+    const now = Date.UTC(2026, 0, 31, 12, 0, 0);
+    t.mock.method(Date, 'now', () => now);
+    const cases = [['2 days', '2026-02-02T12:00:00.000Z'], ['30 minutes', '2026-01-31T12:30:00.000Z'],
+        ['in a week', '2026-02-07T12:00:00.000Z'], ['2 wks', '2026-02-14T12:00:00.000Z'],
+        ['1mo', '2026-02-28T12:00:00.000Z'], ['7 hours 17 mins', '2026-01-31T19:17:00.000Z']];
+    for (const [input, expected] of cases) {
+        const f = fixture({ dungeon_start: input, registration_end: '1 hour' });
+        f.command.scheduleDeadline = () => {};
+        await f.command.execute(f.interaction);
+        const run = [...f.command.activeRuns.values()][0];
+        assert.equal(new Date(run.startTime).toISOString(), expected, input);
+        assert.equal(new Date(run.registrationEndTime).toISOString(), '2026-01-31T13:00:00.000Z', input);
+    }
+    for (const input of ['0h', '0.5mo', 'tomorrow', '5 hours ago', '9000y']) {
+        const f = fixture({ dungeon_start: input });
+        f.command.scheduleDeadline = () => {};
+        await f.command.execute(f.interaction);
+        assert.equal(f.command.activeRuns.size, 0, input);
+        assert.match(f.calls[0][1].content, /Invalid Dungeon Start/u, input);
+    }
+});

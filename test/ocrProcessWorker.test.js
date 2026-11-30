@@ -50,6 +50,15 @@ test('isolated OCR preserves image bytes, per-call settings, confidence and boun
     await assert.rejects(worker.recognize(bytes), /closed/u);
 });
 
+test('the helper volunteers as the OOM victim on Linux only and tolerates a refused write', () => {
+    const { preferOomKill } = require('../utils/ocrProcessEntry');
+    const writes = [];
+    assert.equal(preferOomKill({ platform: 'linux', writeFile: (file, value) => writes.push([file, value]) }), true);
+    assert.deepEqual(writes, [['/proc/self/oom_score_adj', '1000']]);
+    assert.equal(preferOomKill({ platform: 'win32', writeFile: () => assert.fail('No procfs on Windows') }), false);
+    assert.equal(preferOomKill({ platform: 'linux', writeFile: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } }), false);
+});
+
 test('helper initialization and IPC failures clean up the process', async () => {
     for (const options of [{ failInit: true }, { sendError: true }]) {
         const f = fixture(options);

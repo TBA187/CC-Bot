@@ -58,5 +58,16 @@ function serveOcrProcess(createWorker = (...args) => require('tesseract.js').cre
     });
 }
 
-if (require.main === module) serveOcrProcess();
-module.exports = { serveOcrProcess };
+// If the container reaches its memory limit, the kernel should end this helper
+// rather than the bot. Raising the score needs no privileges; failure is harmless.
+function preferOomKill({ platform = process.platform, writeFile = fs.writeFileSync } = {}) {
+    if (platform !== 'linux') return false;
+    try { writeFile('/proc/self/oom_score_adj', '1000'); return true; }
+    catch { return false; }
+}
+
+if (require.main === module) {
+    preferOomKill();
+    serveOcrProcess();
+}
+module.exports = { serveOcrProcess, preferOomKill };

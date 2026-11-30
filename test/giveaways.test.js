@@ -12,6 +12,7 @@ const {
     giveawayEndedWithinRerollWindow,
     handleGiveawayButton,
     mergeGiveawaySyncState,
+    parseGiveawayEndTime,
     startGiveawayLoop,
     wakeGiveawayLoop
 } = require('../events/giveaways.js');
@@ -768,4 +769,50 @@ test('a giveaway that is deleted or no longer due drops its failure streak witho
     await f.sweep();
     assert.equal(f.errors.length, 3, 'deleting it ended the earlier streak');
     assert.ok(f.logs.every(args => !String(args[0]).includes('processing recovered')));
+});
+
+test('giveaway durations read full unit names, weeks, calendar months and a leading "in"', () => {
+    const now = new Date('2026-01-31T12:00:00.000Z');
+    const cases = [['2 days', '2026-02-02T12:00:00.000Z'], ['30 minutes', '2026-01-31T12:30:00.000Z'],
+        ['5 hours', '2026-01-31T17:00:00.000Z'], ['1 min', '2026-01-31T12:01:00.000Z'], ['in 2 weeks', '2026-02-14T12:00:00.000Z'],
+        ['1mo', '2026-02-28T12:00:00.000Z'], ['1d 5h 30m', '2026-02-01T17:30:00.000Z'], ['2 months and 3 days', '2026-04-03T12:00:00.000Z']];
+    for (const [input, expected] of cases) assert.equal(parseGiveawayEndTime(input, { now }).toISOString(), expected, input);
+    assert.throws(() => parseGiveawayEndTime('0h', { now }), { message: 'The duration must be more than zero.' });
+    assert.throws(() => parseGiveawayEndTime('0.5mo', { now }), /whole months/u);
+    assert.throws(() => parseGiveawayEndTime('9000y', { now }), /supported date range/u);
+    assert.throws(() => parseGiveawayEndTime('', { now }), { message: 'Duration is required.' });
+});
+
+test('giveaway datetimes without an offset are UTC whatever the host timezone is, and other text is refused', () => {
+    const previous = process.env.TZ;
+    process.env.TZ = 'Asia/Tokyo';
+    try {
+        assert.equal(new Date(2026, 6, 1).getTimezoneOffset(), -540, 'the check runs in a non-UTC zone');
+        const now = new Date('2026-01-31T12:00:00.000Z');
+        for (const [input, expected] of [['2026-07-01 18:30', '2026-07-01T18:30:00.000Z'],
+            ['2026-07-01T18:30', '2026-07-01T18:30:00.000Z'], ['2026-07-01 18:30 UTC', '2026-07-01T18:30:00.000Z'],
+            ['2026-07-01 18:30utc', '2026-07-01T18:30:00.000Z'], ['2026-07-01T18:30:00Z', '2026-07-01T18:30:00.000Z'],
+            ['2026-07-01 20:30+02:00', '2026-07-01T18:30:00.000Z'], ['2026-07-01 13:30-0500', '2026-07-01T18:30:00.000Z'],
+            ['2026-07-01 18:30:15.5', '2026-07-01T18:30:15.500Z'], ['2026-07-01', '2026-07-01T00:00:00.000Z']]) {
+            assert.equal(parseGiveawayEndTime(input, { now }).toISOString(), expected, input);
+        }
+        const formatError = { message: 'Use a relative time like `5h 30m`, `2w` or `1mo`, or a datetime like `2026-07-01 18:30`.' };
+        for (const input of ['May 5', 'tomorrow', '07/01/2026 18:30', '2026-02-30 10:00', '2026-07-01 24:00',
+            '2026-07-01 18:60', '2026-07-01 18:30 PST', '2026-07-01 18:30+24:00', 'July 1, 2026 18:30', '2026-7-1 18:30']) {
+            assert.throws(() => parseGiveawayEndTime(input, { now }), formatError, input);
+        }
+        assert.throws(() => parseGiveawayEndTime('2025-12-31 23:59', { now }), { message: 'Giveaway end time must be in the future.' });
+    } finally {
+        if (previous === undefined) delete process.env.TZ;
+        else process.env.TZ = previous;
+    }
+});
+
+test('giveaway duration options list the accepted formats within the description limit', () => {
+    const command = new Giveaways({ giveawayStore: {} });
+    const options = command.data.toJSON().options;
+    const duration = name => options.find(option => option.name === name).options.find(option => option.name === 'duration');
+    assert.equal(duration('create').description, "Relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).");
+    assert.equal(duration('edit').description, "New duration: relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).");
+    for (const name of ['create', 'edit']) assert.ok(duration(name).description.length <= 100);
 });

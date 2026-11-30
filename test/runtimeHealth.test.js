@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { RuntimeHealth, readContainerMemory, discordCacheCounts } = require('../utils/runtimeHealth.js');
 const { RuntimeActivity } = require('../utils/runtimeActivity.js');
+const { createHttpRequestStats } = require('../utils/httpRequestStats.js');
+const diagnostics = require('node:diagnostics_channel');
 const MIB = 1024 * 1024;
 
 function readFixture(values) {
@@ -255,6 +257,7 @@ test('a memory summary is logged 15 minutes after start and then every 6 hours, 
         memoryUsage: () => ({ rss: 240 * MIB, heapUsed: 68 * MIB, heapTotal: 79 * MIB, external: 12 * MIB, arrayBuffers: 3 * MIB }),
         rssUsage: () => 240 * MIB, heapLimit: () => 340 * MIB, containerPeak: async () => null, processPeak: () => 0,
         containerMemory: async () => ({ used: 260 * MIB, limit: 512 * MIB, workingSet: 250 * MIB }),
+        processStatus: async () => null, networkTotals: async () => null,
         schedule: callback => { tick = callback; return { unref() {} }; }, cancel() {} });
     health.start();
     const at = async time => { now = time; tick(); await new Promise(resolve => setImmediate(resolve)); };
@@ -320,4 +323,57 @@ test('fallback protection retains smaller limits and an unreadable active helper
     assert.equal(logs.some(line => line.includes('Recovered below')), false);
     processId = undefined; await health.sample();
     assert.equal(logs.filter(line => line.includes('Recovered below')).length, 1);
+});
+
+test('HTTP request counts group by host, reset per report, tolerate odd messages and stop listening', () => {
+    const channel = diagnostics.channel(`test:http-request-stats:${process.pid}`);
+    const stats = createHttpRequestStats({ channel });
+    stats.start(); stats.start();
+    for (const origin of ['https://discord.com', 'https://discord.com', 'https://cdn.discordapp.com', 'not a url']) {
+        channel.publish({ request: { origin } });
+    }
+    channel.publish(null);
+    assert.deepEqual(stats.take(), { total: 5, hosts: [['discord.com', 2], ['other', 2], ['cdn.discordapp.com', 1]] });
+    assert.deepEqual(stats.take(), { total: 0, hosts: [] });
+    stats.stop();
+    channel.publish({ request: { origin: 'https://discord.com' } });
+    assert.deepEqual(stats.take(), { total: 0, hosts: [] });
+});
+
+test('reports add network use, request counts, native memory, the live OCR helper and a panel-equivalent peak', async () => {
+    let now = 0, network = { rx: 100 * MIB, tx: 50 * MIB }, container = { used: 480 * MIB, limit: 512 * MIB, workingSet: 230 * MIB };
+    const logs = [], channel = diagnostics.channel(`test:runtime-report:${process.pid}`);
+    const health = new RuntimeHealth({ now: () => now, platform: 'linux', env: { MALLOC_ARENA_MAX: '2' },
+        consoleObject: { log: text => logs.push(text), warn: text => logs.push(text) },
+        memoryUsage: () => ({ rss: 200 * MIB, heapUsed: 50 * MIB, heapTotal: 60 * MIB, external: 10 * MIB, arrayBuffers: 2 * MIB }),
+        rssUsage: () => 200 * MIB, heapLimit: () => 259 * MIB, containerPeak: async () => null, processPeak: () => 0,
+        containerMemory: async () => container, networkTotals: async () => network,
+        processStatus: async pid => pid === 'self' ? { rss: 200 * MIB, rssAnon: 140 * MIB, rssFile: 60 * MIB } : null,
+        processRss: async pid => pid === 4321 ? 180 * MIB : null,
+        ocrSnapshot: () => ({ workers: 1, pending: 0, creating: false, processId: 4321, peakProcessRss: 244 * MIB }),
+        requestStats: createHttpRequestStats({ channel }), schedule: () => ({ unref() {} }), cancel() {} });
+    health.start();
+    await new Promise(resolve => setImmediate(resolve));
+    channel.publish({ request: { origin: 'https://discord.com' } });
+    container = { used: 300 * MIB, limit: 512 * MIB, workingSet: 260 * MIB };
+    now = 15 * 60_000; network = { rx: 110 * MIB, tx: 55 * MIB };
+    await health.sample();
+    const first = logs.at(-1);
+    assert.match(first, /native\/non-heap \(RSS - heap - external\) 130\.0 MiB/);
+    assert.match(first, /RSS anonymous 140\.0 MiB, file-backed 60\.0 MiB/);
+    assert.match(first, /MALLOC_ARENA_MAX 2/);
+    assert.match(first, /OCR process RSS now 180\.0 MiB; OCR process OS peak since bot start 244\.0 MiB/);
+    assert.match(first, /container peak including file cache 300\.0 MiB; panel-equivalent peak 260\.0 MiB/);
+    assert.match(first, /network since start received 10\.0 MiB, sent 5\.0 MiB, about 1440\.0 MiB\/day/);
+    assert.match(first, /network in the last 0\.3 h received 10\.0 MiB, sent 5\.0 MiB/);
+    assert.match(first, /HTTP requests since the previous report 1 \(discord\.com 1\)/);
+    now += 6 * 3_600_000; network = { rx: 120 * MIB, tx: 60 * MIB };
+    await health.sample();
+    assert.match(logs.at(-1), /network since start received 20\.0 MiB, sent 10\.0 MiB/);
+    assert.match(logs.at(-1), /network in the last 6\.0 h received 10\.0 MiB, sent 5\.0 MiB/);
+    assert.match(logs.at(-1), /HTTP requests since the previous report 0;/);
+    network = { rx: 1 * MIB, tx: 1 * MIB }; now += 1000;
+    await health.sample();
+    assert.doesNotMatch(logs.at(-1), /network since start/, 'recreated interface counters start a new baseline');
+    health.stop();
 });

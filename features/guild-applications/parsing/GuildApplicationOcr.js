@@ -2,9 +2,21 @@
 
 // Uses trainer-card screenshots as a fallback when the forum text does not provide a reliable IGN.
 const sharp = require('sharp');
-const { ocrWorkerPoolFor, configureImageMemory } = require('../../../utils/runtimeMemoryOcr.js');
+const { ocrWorkerPoolFor, configureImageMemory, MAX_OCR_PIXELS } = require('../../../utils/runtimeMemoryOcr.js');
 configureImageMemory(sharp);
 const { MAX_OCR_IMAGES } = require('../constants.js');
+
+// Forum images are public input, so images that would decode to more than this are refused.
+const MAX_INPUT_PIXELS = 30 * 1000 * 1000;
+
+// Metadata describes the stored image; rotate() turns EXIF orientations 5-8 sideways.
+function orientedSize(metadata) {
+    return { width: metadata.autoOrient?.width || metadata.width || 1, height: metadata.autoOrient?.height || metadata.height || 1 };
+}
+
+function ocrWidth(width, height, targetWidth) {
+    return Math.max(1, Math.round(width * Math.min(targetWidth / width, Math.sqrt(MAX_OCR_PIXELS / (width * height)))));
+}
 
 function normalizeIdentity(value) {
     return String(value || '')
@@ -60,16 +72,14 @@ class GuildApplicationOcr {
     }
 
     async preprocessCrop(buffer) {
-        const image = this.sharp(buffer).rotate();
-        const metadata = await image.metadata();
-        const width = metadata.width || 1;
-        const height = metadata.height || 1;
+        const image = this.sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).rotate();
+        const { width, height } = orientedSize(await image.metadata());
         const cropWidth = Math.max(1, Math.floor(width * 0.62));
         const cropHeight = Math.max(1, Math.floor(height * 0.38));
 
         return image
             .extract({ left: 0, top: 0, width: cropWidth, height: cropHeight })
-            .resize({ width: Math.min(2400, cropWidth * 3), withoutEnlargement: false })
+            .resize({ width: ocrWidth(cropWidth, cropHeight, Math.min(2400, cropWidth * 3)) })
             .grayscale()
             .normalize()
             .sharpen()
@@ -78,9 +88,10 @@ class GuildApplicationOcr {
     }
 
     async preprocessFull(buffer) {
-        return this.sharp(buffer)
-            .rotate()
-            .resize({ width: 2200, withoutEnlargement: true })
+        const image = this.sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).rotate();
+        const { width, height } = orientedSize(await image.metadata());
+        const targetWidth = ocrWidth(width, height, Math.min(width, 2200));
+        return (targetWidth < width ? image.resize({ width: targetWidth }) : image)
             .grayscale()
             .normalize()
             .sharpen()

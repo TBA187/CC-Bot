@@ -2,7 +2,7 @@
 'use strict';
 
 const { Events, PermissionFlagsBits, Routes } = require('discord.js');
-const { fetchGuildMemberRoster } = require('./guildMemberRoster.js');
+const { fetchGuildMemberRoster, rosterUserPrimaryGuild } = require('./guildMemberRoster.js');
 const { runtimeActivity } = require('./runtimeActivity.js');
 const { abortableDelay } = require('./abortable.js');
 const { networkErrorCode, isTransientDiscordError } = require('./networkErrors.js');
@@ -121,17 +121,19 @@ class ServerTagRoleManager {
         return expected;
     }
 
-    request(member, { user, previousTag, source = 'role_update', announce = true, trustEvent = false, reportCorrection = true } = {}) {
+    request(member, { user, previousTag, source = 'role_update', announce = true, trustEvent = false, reportCorrection = true,
+        rosterTag, rosterAt = -Infinity } = {}) {
         if (this.stopped || member.guild.id !== this.guildId) return Promise.resolve({ status: 'stopped' });
         let state = this.states.get(member.id);
         if (!state) {
-            state = { revision: 0, enabled: undefined, eventTag: undefined, eventAt: 0 };
+            state = { revision: 0, enabled: undefined, eventTag: undefined, eventAt: -Infinity };
             this.states.set(member.id, state);
         }
         const tag = trustEvent ? serverTagStatus(user, this.guildId) : undefined;
         if (tag !== undefined) { state.eventTag = tag; state.eventAt = this.now(); state.revision++; }
         const before = this.pending.get(member.id) || Promise.resolve();
-        const pending = before.catch(() => {}).then(() => this.reconcile(member, state, { tag, previousTag, source, announce, reportCorrection }))
+        const pending = before.catch(() => {}).then(() => this.reconcile(member, state,
+            { tag, previousTag, source, announce, reportCorrection, rosterTag, rosterAt }))
             .then(result => {
                 if (result.status === 'compliant' || result.status === 'corrected') this.noteVerified(member.id);
                 return result;
@@ -150,7 +152,7 @@ class ServerTagRoleManager {
         return pending;
     }
 
-    async reconcile(member, state, { tag, previousTag, source, announce, reportCorrection }) {
+    async reconcile(member, state, { tag, previousTag, source, announce, reportCorrection, rosterTag, rosterAt }) {
         const revision = state.revision;
         if (!this.current(member, state, revision)) return { status: 'stale' };
         let enabled;
@@ -158,6 +160,8 @@ class ServerTagRoleManager {
         if (tag !== undefined || (state.eventTag !== undefined && this.now() - state.eventAt < 5000)) enabled = state.eventTag;
         else if (recentlyChecked) enabled = state.enabled;
         else if (member.user.bot) enabled = false;
+        // A tag event that arrived while the roster was loading is newer than the roster page.
+        else if (rosterTag !== undefined && state.eventAt < rosterAt) enabled = rosterTag;
         else {
             // Inspect the raw response: an omitted optional field is unknown,
             // whereas an explicit null means the user is not displaying a tag.
@@ -240,14 +244,22 @@ class ServerTagRoleManager {
             const guild = this.client.guilds.cache.get(this.guildId);
             if (!guild || !guild.available) return;
             await this.editableRole(guild);
+            const rosterAt = this.now();
             const members = await fetchGuildMemberRoster(guild, { signal: this.signal });
             if (this.stopped) return;
             for (const member of members.values()) {
                 if (this.stopped) break;
-                const result = await this.request(member, { source: startup ? 'startup' : 'periodic', announce: !startup });
+                // Roster pages carry each user's primary guild, so most members need no
+                // user lookup. An omitted field stays unknown and falls back to one.
+                const rosterTag = serverTagStatus(rosterUserPrimaryGuild(members, member.id), this.guildId);
+                const result = await this.request(member, { source: startup ? 'startup' : 'periodic', announce: !startup,
+                    rosterTag, rosterAt });
                 // One failed lookup is enough to defer a sweep during an outage.
                 if (result.status === 'unavailable') break;
-                if (this.spacingMs && !this.stopped) await this.pause(this.spacingMs, this.stopController.signal);
+                // Pace only members whose check may have sent a lookup or a role edit.
+                if (this.spacingMs && !this.stopped && (rosterTag === undefined || result.status !== 'compliant')) {
+                    await this.pause(this.spacingMs, this.stopController.signal);
+                }
             }
             for (const id of this.states.keys()) if (!members.has(id) && !this.pending.has(id)) {
                 this.states.delete(id); this.networkFailures.delete(id);

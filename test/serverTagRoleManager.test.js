@@ -30,8 +30,12 @@ function fixture({ tag = true, hasRole = false, permission = true, editable = tr
     const calls = [], notifications = [], corrections = [];
     member.roles.add = async (id, reason) => { calls.push({ added: true, id, reason }); member.roles.cache.set(id, role); return member; };
     member.roles.remove = async (id, reason) => { calls.push({ added: false, id, reason }); member.roles.cache.delete(id); return member; };
+    // Roster pages omit primary_guild unless a test sets it, so sweeps fall back to user lookups.
+    let roster = [member], rosterFields = () => ({});
+    const rosterRest = { get: async () => roster.map(value => ({ user: { id: value.id, ...rosterFields(value) } })) };
+    guild.client = { rest: rosterRest };
     guild.members = { cache: new Collection([[USER, member]]), me: { permissions: { has: () => permission } },
-        fetch: async () => member, list: async () => new Collection([[USER, member]]) };
+        fetch: async () => member, _add: data => roster.find(value => value.id === data.user.id) };
     client.guilds = { cache: new Collection([[GUILD, guild]]) };
     let metadata = rawTag(tag), time = Date.now();
     client.rest = { get: async () => metadata };
@@ -39,8 +43,9 @@ function fixture({ tag = true, hasRole = false, permission = true, editable = tr
     const manager = new ServerTagRoleManager({ client, guildId: GUILD, roleId: ROLE, signal: controller.signal,
         now: () => time, spacingMs: 0, onTagChange: async (_, enabled) => notifications.push(enabled),
         onCorrection: onCorrection || (async (_, detail) => corrections.push(detail)) });
-    return { client, guild, user, member, role, manager, controller, calls, notifications, corrections,
-        setTag: value => { metadata = value; }, advance: ms => { time += ms; } };
+    return { client, guild, user, member, role, manager, controller, calls, notifications, corrections, rosterRest,
+        setTag: value => { metadata = value; }, advance: ms => { time += ms; },
+        setRoster: (members, fields = rosterFields) => { roster = members; rosterFields = fields; } };
 }
 
 test('brief DNS failures retry read-only lookups and confirm the role before reporting recovery', async t => {
@@ -72,7 +77,7 @@ test('persistent DNS failures defer the sweep with one retry timer instead of qu
     f.manager.scheduleTimeout = callback => { const timer = { callback, unref() {} }; timers.add(timer); return timer; };
     f.manager.cancelTimeout = timer => timers.delete(timer);
     const second = { ...f.member, id: '123456789012345679' };
-    f.guild.members.list = async () => new Collection([[USER, f.member], [second.id, second]]);
+    f.setRoster([f.member, second]);
     let reads = 0, unavailable = true;
     f.client.rest.get = async () => {
         reads++;
@@ -251,6 +256,58 @@ test('startup repairs roles silently and periodic checks catch missed tag change
     assert.deepEqual(f.notifications, [false]); assert.equal(f.member.roles.cache.has(ROLE), false);
 });
 
+test('sweeps read tag status from roster pages without a user lookup per member', async () => {
+    const f = fixture({ tag: false, hasRole: false });
+    const second = { ...f.member, id: '123456789012345679', roles: { cache: new Collection() } };
+    let tags = { [USER]: true, [second.id]: null };
+    f.setRoster([f.member, second], value => rawTag(tags[value.id]));
+    let lookups = 0, pauses = 0;
+    f.client.rest.get = async () => { lookups++; return rawTag(false); };
+    f.manager.pause = async () => { pauses++; };
+    f.manager.spacingMs = 350;
+    await f.manager.sweep({ startup: true });
+    assert.equal(lookups, 0);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+    assert.equal(second.roles.cache.has(ROLE), false);
+    // Only the corrected member's check made REST requests, so only it is paced.
+    assert.equal(pauses, 1);
+    tags = { [USER]: null, [second.id]: null };
+    f.advance(600000); await f.manager.sweep();
+    assert.equal(lookups, 0);
+    assert.deepEqual(f.notifications, [false]);
+    assert.equal(f.member.roles.cache.has(ROLE), false);
+});
+
+test('a roster page that omits primary_guild falls back to a live lookup for that member only', async () => {
+    const f = fixture({ tag: true, hasRole: false });
+    const second = { ...f.member, id: '123456789012345679', roles: { cache: new Collection() } };
+    f.setRoster([f.member, second], value => value.id === USER ? {} : rawTag(null));
+    const lookups = [];
+    f.client.rest.get = async route => { lookups.push(route); return rawTag(true); };
+    await f.manager.sweep({ startup: true });
+    assert.deepEqual(lookups, [`/users/${USER}`]);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+    assert.equal(second.roles.cache.has(ROLE), false);
+});
+
+test('a tag event received while the roster loads is not overwritten by the older roster page', async () => {
+    const f = fixture({ tag: false, hasRole: false });
+    let release;
+    const loaded = new Promise(resolve => { release = resolve; });
+    f.rosterRest.get = async () => { await loaded; return [{ user: { id: USER, ...rawTag(true) } }]; };
+    let lookups = 0;
+    f.client.rest.get = async () => { lookups++; return rawTag(false); };
+    const sweep = f.manager.sweep();
+    await new Promise(resolve => setImmediate(resolve));
+    f.advance(1000);
+    await f.manager.request(f.member, { user: rawTag(false), trustEvent: true, previousTag: true, source: 'tag_update' });
+    // Past the event and recent-check windows, the sweep confirms live instead of trusting the roster.
+    f.advance(31000); release(); await sweep;
+    assert.equal(lookups, 1);
+    assert.equal(f.member.roles.cache.has(ROLE), false);
+    assert.equal(f.calls.length, 0);
+});
+
 test('periodic verification reuses only a recent check, while manual edits still fetch fresh metadata', async () => {
     const f = fixture({ tag: true, hasRole: true });
     const get = f.client.rest.get;
@@ -275,7 +332,7 @@ test('overlapping tag sweeps share one run and clear the activity marker after a
     const { RuntimeActivity } = require('../utils/runtimeActivity.js');
     f.manager.activity = new RuntimeActivity();
     let reject;
-    f.guild.members.list = () => new Promise((_, fail) => { reject = fail; });
+    f.rosterRest.get = () => new Promise((_, fail) => { reject = fail; });
     const run = f.manager.sweep();
     while (!reject) await Promise.resolve();
     await f.manager.sweep();

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const sharp = require('sharp');
-const { OcrWorkerPool, sharedOcrWorkerPool, configureImageMemory } = require('../utils/runtimeMemoryOcr.js');
+const { OcrWorkerPool, sharedOcrWorkerPool, configureImageMemory, MAX_OCR_PIXELS } = require('../utils/runtimeMemoryOcr.js');
 const { PvpScoutOcr } = require('../features/pvp-scouting/PvpScoutOcr.js');
 const { GuildApplicationOcr } = require('../features/guild-applications/parsing/GuildApplicationOcr.js');
 
@@ -97,6 +97,57 @@ test('OCR tasks across features cannot overlap and share a single worker', async
     assert.equal(creates, 1);
     assert.deepEqual(pool.snapshot(), { workers: 1, creating: false, pending: 0 });
     await pool.close();
+});
+
+test('tall screenshots stay within the Tesseract pixel budget and oversized forum images are refused', async () => {
+    const sizes = [];
+    const pool = new OcrWorkerPool({ idleTimeoutMs: 0, workerFactory: async () => ({
+        async recognize(image) {
+            const { width, height } = await sharp(image).metadata();
+            sizes.push(width * height);
+            return { data: { text: '', confidence: 0, blocks: [] } };
+        },
+        async terminate() {}
+    }) });
+    try {
+        const tall = await sharp({ create: { width: 1000, height: 12000, channels: 3, background: '#ffffff' } }).png().toBuffer();
+        const scout = new PvpScoutOcr({ workerPool: pool });
+        scout.download = async () => ({ buffer: tall });
+        assert.equal((await scout.analyzeAttachment({ id: 'tall', url: 'image' }, 'message')).error, null);
+        const guild = new GuildApplicationOcr({ workerPool: pool });
+        await guild.resolveIgn({ forumUsername: 'Rega' }, { fields: {} }, [{ buffer: tall, url: 'card' }]);
+        assert.ok(sizes.length > 2);
+        // Rounding to whole pixels can add a row or column beyond the exact budget.
+        assert.ok(Math.max(...sizes) <= MAX_OCR_PIXELS * 1.001, `largest OCR input was ${Math.max(...sizes)} pixels`);
+
+        // A 1440x3200 phone portrait stays under the budget, so guild OCR keeps its usual sizes.
+        const dimensions = [];
+        const portraitPool = new OcrWorkerPool({ idleTimeoutMs: 0, workerFactory: async () => ({
+            async recognize(image) {
+                const { width, height } = await sharp(image).metadata();
+                dimensions.push(`${width}x${height}`);
+                return { data: { text: '', confidence: 0 } };
+            },
+            async terminate() {}
+        }) });
+        try {
+            const portrait = await sharp({ create: { width: 1440, height: 3200, channels: 3, background: '#ffffff' } }).png().toBuffer();
+            // Stored 300x100 but shown 100x300: orientation 6 turns it sideways.
+            const sideways = await sharp({ create: { width: 300, height: 100, channels: 3, background: '#ffffff' } })
+                .jpeg().withMetadata({ orientation: 6 }).toBuffer();
+            const portraitOcr = new GuildApplicationOcr({ workerPool: portraitPool });
+            await portraitOcr.resolveIgn({ forumUsername: 'Rega' }, { fields: {} }, [{ buffer: portrait, url: 'portrait' }]);
+            const rotated = await portraitOcr.resolveIgn({ forumUsername: 'Rega' }, { fields: {} }, [{ buffer: sideways, url: 'photo' }]);
+            assert.deepEqual(dimensions, ['2400x3272', '1440x3200', '186x342', '100x300']);
+            assert.ok(rotated.output.every(item => !item.error));
+        } finally { await portraitPool.close(); }
+
+        const reads = sizes.length;
+        const huge = await sharp({ create: { width: 6000, height: 5100, channels: 3, background: '#ffffff' } }).png().toBuffer();
+        const refused = await guild.resolveIgn({ forumUsername: 'Rega' }, { fields: {} }, [{ buffer: huge, url: 'bomb' }]);
+        assert.equal(sizes.length, reads);
+        assert.deepEqual(refused.output.map(item => [item.mode, /pixel limit/iu.test(item.error)]), [['crop', true], ['full', true]]);
+    } finally { await pool.close(); }
 });
 
 test('idle workers terminate and the next request recreates them', async () => {

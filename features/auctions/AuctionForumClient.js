@@ -10,7 +10,8 @@ const { networkErrorCode } = require('../../utils/networkErrors.js');
 
 const ORIGIN = 'https://pokemonrevolution.net';
 const TRADE_URL = `${ORIGIN}/forum/trade/`;
-const LIST_URL = `${ORIGIN}/forum/index.php?app=proauctions&module=auction&controller=auctions&content_type=pokemon&sort=date_added&direction=desc`;
+// The address the forum serves listings at directly, so each listing read is a single request.
+const LIST_URL = `${TRADE_URL}?content_type=pokemon&sort=date_added&direction=desc`;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 
 class AuctionForumRequestError extends Error {

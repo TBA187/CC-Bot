@@ -57,7 +57,7 @@ class Giveaways {
                     .setDescription('Create a giveaway.')
                     .addStringOption(o =>
                         o.setName('duration')
-                            .setDescription("Enter a relative time ('24h' or '1d 5h 30m') or a UTC datetime (2026-07-01 18:30).")
+                            .setDescription("Enter a relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).")
                             .setRequired(true)
                     )
                     .addIntegerOption(o =>
@@ -135,7 +135,7 @@ class Giveaways {
                     )
                     .addStringOption(o =>
                         o.setName('duration')
-                            .setDescription("New duration: Enter a relative time ('24h' or '1d 5h 30m') or a UTC datetime (2026-07-01 18:30).")
+                            .setDescription("New duration: relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).")
                             .setRequired(false)
                     )
                     .addIntegerOption(o =>

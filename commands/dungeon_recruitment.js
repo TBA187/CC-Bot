@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { readJsonObject, writeJsonIfChanged } = require('../utils/jsonFile.js');
 const { findRecentBotMessage } = require('../utils/discordMessageHistory.js');
+const { parseRelativeDuration, addRelativeDuration } = require('../utils/durations.js');
 
 const DUNGEON_RUNS_DATA_DIR = path.join(__dirname, '../data');
 const DUNGEON_RUNS_FILE = path.join(DUNGEON_RUNS_DATA_DIR, 'dungeon_runs.json');
@@ -132,70 +133,16 @@ function createFooterLogoAttachment() {
     return new AttachmentBuilder(path.join(__dirname, '../images/cc_logo.webp'), { name: 'cc_logo.webp' });
 }
 
-function parseRelativeTime(input, nowMs) {
-    const multipliers = {
-        s: 1000,
-        sec: 1000,
-        secs: 1000,
-        second: 1000,
-        seconds: 1000,
-        m: 60 * 1000,
-        min: 60 * 1000,
-        mins: 60 * 1000,
-        minute: 60 * 1000,
-        minutes: 60 * 1000,
-        h: 60 * 60 * 1000,
-        hr: 60 * 60 * 1000,
-        hrs: 60 * 60 * 1000,
-        hour: 60 * 60 * 1000,
-        hours: 60 * 60 * 1000,
-        d: 24 * 60 * 60 * 1000,
-        day: 24 * 60 * 60 * 1000,
-        days: 24 * 60 * 60 * 1000,
-        w: 7 * 24 * 60 * 60 * 1000,
-        week: 7 * 24 * 60 * 60 * 1000,
-        weeks: 7 * 24 * 60 * 60 * 1000
-    };
-
-    const cleaned = input
-        .trim()
-        .toLowerCase()
-        .replace(/^in\s+/, '')
-        .replace(/,/g, ' ')
-        .replace(/\band\b/g, ' ');
-
-    const partRegex = /(\d+(?:\.\d+)?)\s*([a-z]+)/g;
-    let totalMs = 0;
-    let matched = false;
-    let cursor = 0;
-    let match;
-
-    while ((match = partRegex.exec(cleaned)) !== null) {
-        const betweenParts = cleaned.slice(cursor, match.index).trim();
-        if (betweenParts) return null;
-
-        const amount = Number(match[1]);
-        const unit = match[2].toLowerCase();
-        const multiplier = multipliers[unit];
-
-        if (!Number.isFinite(amount) || amount <= 0 || !multiplier) return null;
-
-        totalMs += amount * multiplier;
-        matched = true;
-        cursor = partRegex.lastIndex;
-    }
-
-    if (!matched || cleaned.slice(cursor).trim()) return null;
-
-    const result = new Date(nowMs + totalMs);
-    return Number.isFinite(result.getTime()) ? result : null;
-}
-
 function parseDungeonTime(input, nowMs = Date.now()) {
     if (!input || !input.trim()) return null;
 
-    const cleaned = input.trim();
-    return parseRelativeTime(cleaned, nowMs);
+    try {
+        const duration = parseRelativeDuration(input.trim().replace(/^in\s+/iu, ''));
+        return duration ? addRelativeDuration(nowMs, duration) : null;
+    } catch {
+        // Zero, fractional-month and out-of-range durations get the command's own invalid-time reply.
+        return null;
+    }
 }
 
 function normalizeDescription(input) {

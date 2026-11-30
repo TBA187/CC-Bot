@@ -48,9 +48,8 @@ function fakeGuild(kingMembers = []) {
                 }
             }
         },
-        members: {
-            list: async () => new Map()
-        }
+        members: {},
+        client: { rest: { get: async () => [] } }
     };
 }
 
@@ -164,9 +163,10 @@ test('resolveSinglePvpKing handles zero, one, and multiple kings', async () => {
 test('resolveSinglePvpKing does not refresh all members when the king is cached', async () => {
     let fetchCount = 0;
     const interaction = fakeInteraction([{ id: 'king' }]);
-    interaction.guild.members.list = async () => {
+    interaction.guild.client = { rest: { get: async () => {
         fetchCount++;
-    };
+        return [];
+    } } };
 
     const result = await resolveSinglePvpKing(interaction, {
         logChannelID: 'log',
@@ -184,13 +184,12 @@ test('refreshGuildMembers catches refresh failures', async () => {
     const oldError = console.error;
     console.error = () => { };
     const guild = {
-        members: {
-            list: async () => {
-                const err = new Error('rate limited');
-                err.code = 'RATE_LIMITED';
-                throw err;
-            }
-        }
+        client: { rest: { get: async () => {
+            const err = new Error('rate limited');
+            err.code = 'RATE_LIMITED';
+            throw err;
+        } } },
+        members: {}
     };
 
     try {
@@ -203,10 +202,10 @@ test('refreshGuildMembers catches refresh failures', async () => {
 test('failed member refresh does not start the ten-minute success cooldown', async t => {
     t.mock.method(console, 'error', () => {});
     let calls = 0;
-    const guild = { members: { async list() {
+    const guild = { members: {}, client: { rest: { async get() {
         if (++calls === 1) throw new Error('Temporary HTTP failure');
-        return new Map();
-    } } };
+        return [];
+    } } } };
     assert.equal(await refreshGuildMembers(guild, 'unit test'), false);
     assert.equal(await refreshGuildMembers(guild, 'unit test'), true);
     assert.equal(await refreshGuildMembers(guild, 'unit test'), false);

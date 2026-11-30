@@ -3,7 +3,8 @@
 
 const v8 = require('node:v8');
 const { runtimeActivity } = require('./runtimeActivity.js');
-const { readContainerMemory, readContainerPeak, readProcessRss } = require('./containerMemory.js');
+const { readContainerMemory, readContainerPeak, readProcessRss, readProcessStatus, readNetworkTotals } = require('./containerMemory.js');
+const { createHttpRequestStats } = require('./httpRequestStats.js');
 
 const MIB = 1024 * 1024;
 const MEMORY_BUDGET_BYTES = 512 * MIB;
@@ -21,11 +22,14 @@ function effectiveMemoryLimit(container) {
     return Math.min(MEMORY_BUDGET_BYTES, positiveBytes(container?.limit) ?? MEMORY_BUDGET_BYTES);
 }
 
+function hasValidWorkingSet(container) {
+    return Number.isFinite(container?.workingSet) && container.workingSet >= 0 && container.workingSet <= container.used;
+}
+
 function memoryPressureSample(container, rss = 0, ocrRss = null, fallbackLimit = MEMORY_BUDGET_BYTES) {
     // Docker subtracts inactive file cache for its displayed usage. Keep the raw
     // total for diagnostics, but do not treat reclaimable cache as active pressure.
-    const hasWorkingSet = Number.isFinite(container?.workingSet)
-        && container.workingSet >= 0 && container.workingSet <= container.used;
+    const hasWorkingSet = hasValidWorkingSet(container);
     return {
         used: container ? hasWorkingSet ? container.workingSet : container.used : rss + (ocrRss || 0),
         limit: container ? effectiveMemoryLimit(container) : effectiveMemoryLimit({ limit: fallbackLimit }),
@@ -60,13 +64,34 @@ function jobDetails(activity) {
     return [`active jobs: ${jobs.join(', ') || 'none'}`, `recent jobs: ${recent.join(', ') || 'none'}`];
 }
 
-function formatMemorySample({ memory, heapLimit, container, caches, peakRss, ocr, ocrRss = null,
-    osPeakRss, containerPeak, window, activity, sampleIntervalMs = 5000, activeSampleIntervalMs = 1000 }) {
+function networkDetails(network) {
+    if (!network) return [];
     const mib = bytes => (bytes / MIB).toFixed(1);
+    const { sinceStart, period, elapsedMs, periodMs } = network;
+    const perDay = elapsedMs >= 60_000 ? `, about ${mib((sinceStart.rx + sinceStart.tx) * 86_400_000 / elapsedMs)} MiB/day` : '';
+    return [`network since start received ${mib(sinceStart.rx)} MiB, sent ${mib(sinceStart.tx)} MiB${perDay}`,
+        `network in the last ${(periodMs / 3_600_000).toFixed(1)} h received ${mib(period.rx)} MiB, sent ${mib(period.tx)} MiB`];
+}
+
+function requestDetails(requests) {
+    if (!requests) return [];
+    const hosts = requests.hosts.slice(0, 6).map(([host, count]) => `${host} ${count}`).join(', ');
+    return [`HTTP requests since the previous report ${requests.total}${hosts ? ` (${hosts})` : ''}`];
+}
+
+function formatMemorySample({ memory, heapLimit, container, caches, peakRss, ocr, ocrRss = null,
+    osPeakRss, containerPeak, window, activity, sampleIntervalMs = 5000, activeSampleIntervalMs = 1000,
+    processStatus = null, network = null, requests = null, arenaLimit }) {
+    const mib = bytes => (bytes / MIB).toFixed(1);
+    const nativeMemory = memory.rss - memory.heapTotal - memory.external;
     const fields = [
         `RSS ${mib(memory.rss)} MiB (peak sampled ${mib(peakRss)} MiB)`,
         `main heap ${mib(memory.heapUsed)}/${mib(memory.heapTotal)} MiB (limit ${mib(heapLimit)} MiB)`,
         `external ${mib(memory.external)} MiB`, `buffers ${mib(memory.arrayBuffers || 0)} MiB`,
+        ...(Number.isFinite(nativeMemory) ? [`native/non-heap (RSS - heap - external) ${mib(Math.max(0, nativeMemory))} MiB`] : []),
+        ...(Number.isFinite(processStatus?.rssAnon) && Number.isFinite(processStatus?.rssFile)
+            ? [`RSS anonymous ${mib(processStatus.rssAnon)} MiB, file-backed ${mib(processStatus.rssFile)} MiB`] : []),
+        ...(arenaLimit !== undefined ? [`MALLOC_ARENA_MAX ${arenaLimit ?? 'unset'}`] : []),
         ...(osPeakRss ? [`bot process OS lifetime peak ${mib(osPeakRss)} MiB`] : []),
         ...(container ? [`container total including cache ${mib(container.used)}/${mib(effectiveMemoryLimit(container))} MiB (${(100 * container.used / effectiveMemoryLimit(container)).toFixed(1)}%)`,
             ...containerDetails(container)] : []),
@@ -74,12 +99,17 @@ function formatMemorySample({ memory, heapLimit, container, caches, peakRss, ocr
         ...(containerPeak ? [`container OS lifetime peak ${mib(containerPeak)} MiB (may include earlier bot runs)`] : []),
         `Discord caches: ${caches.messages} messages, ${caches.members} members, ${caches.users} users`,
         ...(ocr ? [`OCR: ${ocr.workers} worker(s), ${ocr.pending} queued/active task(s)${ocr.creating ? ', initializing' : ''}${ocr.processId ? `, isolated process ${ocr.processId}` : ''}`] : []),
+        ...(ocr?.processId && ocrRss !== null ? [`OCR process RSS now ${mib(ocrRss)} MiB`] : []),
         ...(ocr?.peakProcessRss ? [`OCR process OS peak since bot start ${mib(ocr.peakProcessRss)} MiB`] : []),
         ...(window ? [
             `sampling window: ${window.samples} samples (${sampleIntervalMs / 1000}s idle / ${activeSampleIntervalMs / 1000}s during OCR or memory pressure); bot RSS peak ${mib(window.peakRss)} MiB` +
-                (window.peakContainer !== null ? `; container peak ${mib(window.peakContainer)} MiB${window.peakContainerOcrActive ? ' (OCR queued/active)' : ''}; jobs at sampled peak: ${window.peakJobs || 'none'}` : ''),
+                (window.peakContainer !== null ? `; container peak including file cache ${mib(window.peakContainer)} MiB` : '') +
+                (window.peakWorkingSet !== null ? `; panel-equivalent peak ${mib(window.peakWorkingSet)} MiB` : '') +
+                (window.peakContainer !== null ? `${window.peakContainerOcrActive ? ' (OCR queued/active)' : ''}; jobs at sampled peak: ${window.peakJobs || 'none'}` : ''),
             `OCR interval: ${window.ocrStarted} task(s) queued, ${window.ocrCompleted} completed, ${window.ocrFailed} failed; sampled max ${window.ocrWorkers} worker(s), ${window.ocrPending} queued/active task(s)`
         ] : []),
+        ...networkDetails(network),
+        ...requestDetails(requests),
         ...jobDetails(activity)
     ];
     return `[RUNTIME MEMORY] ${fields.join('; ')}.`;
@@ -93,7 +123,10 @@ class RuntimeHealth {
         ocrSnapshot = () => null, activitySnapshot = () => runtimeActivity.snapshot(), now = Date.now,
         intervalMs = 30 * 60_000, sampleIntervalMs = 5000, activeSampleIntervalMs = 1000,
         firstReportDelayMs = 15 * 60_000, reportIntervalMs = 6 * 60 * 60_000,
-        schedule = setInterval, cancel = clearInterval } = {}) {
+        schedule = setInterval, cancel = clearInterval, processStatus = readProcessStatus,
+        networkTotals = readNetworkTotals, requestStats = createHttpRequestStats(), env = process.env } = {}) {
+        this.processStatus = processStatus; this.networkTotals = networkTotals; this.requestStats = requestStats;
+        this.env = env; this.networkBaseline = null; this.networkLast = null;
         this.client = client; this.console = consoleObject; this.memoryUsage = memoryUsage;
         this.heapLimit = heapLimit; this.containerMemory = containerMemory;
         this.ocrSnapshot = ocrSnapshot;
@@ -113,7 +146,7 @@ class RuntimeHealth {
     }
 
     resetWindow() {
-        this.window = { samples: 0, peakRss: 0, peakContainer: null, peakContainerOcrActive: false, peakJobs: '',
+        this.window = { samples: 0, peakRss: 0, peakContainer: null, peakWorkingSet: null, peakContainerOcrActive: false, peakJobs: '',
             ocrStarted: 0, ocrCompleted: 0, ocrFailed: 0, ocrWorkers: 0, ocrPending: 0 };
     }
 
@@ -122,8 +155,14 @@ class RuntimeHealth {
         const window = this.window;
         window.samples++;
         window.peakRss = Math.max(window.peakRss, memory.rss);
-        if (container && (window.peakContainer === null || container.used > window.peakContainer)) {
-            window.peakContainer = container.used;
+        const workingSet = hasValidWorkingSet(container) ? container.workingSet : null;
+        // Jobs are recorded at the panel-equivalent peak when it is known; the
+        // total includes reclaimable file cache and can peak at unrelated times.
+        const newPeak = workingSet !== null ? window.peakWorkingSet === null || workingSet > window.peakWorkingSet
+            : container && (window.peakContainer === null || container.used > window.peakContainer);
+        if (container) window.peakContainer = Math.max(window.peakContainer ?? 0, container.used);
+        if (workingSet !== null) window.peakWorkingSet = Math.max(window.peakWorkingSet ?? 0, workingSet);
+        if (newPeak) {
             window.peakContainerOcrActive = Boolean(ocr?.pending || ocr?.creating);
             window.peakJobs = (activity?.active || []).slice(0, 8).map(job => job.name).join(', ');
         }
@@ -160,7 +199,8 @@ class RuntimeHealth {
             ...(ocrRss !== null ? [`OCR helper RSS ${(ocrRss / MIB).toFixed(1)} MiB`] : []),
             `OCR ${ocr?.pending || 0} queued/active task(s)${ocr?.creating ? ', initializing' : ''}`,
             `sampled bot RSS peak ${(this.window.peakRss / MIB).toFixed(1)} MiB`,
-            ...(this.window.peakContainer !== null ? [`sampled container peak ${(this.window.peakContainer / MIB).toFixed(1)} MiB`] : []),
+            ...(this.window.peakContainer !== null ? [`sampled container peak including file cache ${(this.window.peakContainer / MIB).toFixed(1)} MiB`] : []),
+            ...(this.window.peakWorkingSet !== null ? [`sampled panel-equivalent peak ${(this.window.peakWorkingSet / MIB).toFixed(1)} MiB`] : []),
             `OCR interval: ${this.window.ocrStarted} queued, ${this.window.ocrCompleted} completed, ${this.window.ocrFailed} failed`,
             ...jobDetails(activity)];
         this.console[level ? 'warn' : 'log'](`[RUNTIME MEMORY] ${label}: ${(used / MIB).toFixed(1)}/${(limit / MIB).toFixed(1)} MiB (${(ratio * 100).toFixed(1)}%; ${source}); ${details.join('; ')}.`);
@@ -205,12 +245,19 @@ class RuntimeHealth {
             this.recordSample(memory, container, ocr, activity);
             this.reportPressure(pressure, memory, container, ocr, activity, now, ocrRss);
             if (reportDue) {
-                const containerPeak = await this.containerPeak().catch(() => null);
+                const [containerPeak, processStatus, network, reportOcrRss] = await Promise.all([
+                    this.containerPeak().catch(() => null),
+                    this.processStatus('self').catch(() => null),
+                    this.networkTotals().catch(() => null),
+                    ocrRss ?? (ocr?.processId ? this.processRss(ocr.processId).catch(() => null) : null)
+                ]);
                 if (this.stopped) return;
                 this.console.log(formatMemorySample({ memory, heapLimit: this.heapLimit(), container,
-                    caches: discordCacheCounts(this.client), peakRss: this.peakRss, ocr, ocrRss,
+                    caches: discordCacheCounts(this.client), peakRss: this.peakRss, ocr, ocrRss: reportOcrRss,
                     osPeakRss: this.processPeak(), containerPeak, window: this.window, activity,
-                    sampleIntervalMs: this.sampleIntervalMs, activeSampleIntervalMs: this.activeSampleIntervalMs }));
+                    sampleIntervalMs: this.sampleIntervalMs, activeSampleIntervalMs: this.activeSampleIntervalMs,
+                    processStatus, network: this.networkPeriod(network, now), requests: this.requestStats?.take(),
+                    arenaLimit: this.platform === 'linux' ? this.env.MALLOC_ARENA_MAX ?? null : undefined }));
                 this.lastReportAt = now;
                 if (this.nextReportAt !== null) this.nextReportAt = now + this.reportIntervalMs;
             }
@@ -223,9 +270,33 @@ class RuntimeHealth {
         finally { this.sampling = false; }
     }
 
+    // Totals since startup and since the previous report. Counters that went
+    // backwards (an interface was recreated) start a new baseline.
+    networkPeriod(current, now) {
+        if (!current) return null;
+        const reset = previous => !previous || current.rx < previous.rx || current.tx < previous.tx;
+        if (reset(this.networkBaseline)) {
+            this.networkBaseline = this.networkLast = { ...current, at: now };
+            return null;
+        }
+        const last = reset(this.networkLast) ? this.networkBaseline : this.networkLast;
+        const result = {
+            sinceStart: { rx: current.rx - this.networkBaseline.rx, tx: current.tx - this.networkBaseline.tx },
+            elapsedMs: now - this.networkBaseline.at,
+            period: { rx: current.rx - last.rx, tx: current.tx - last.tx }, periodMs: now - last.at
+        };
+        this.networkLast = { ...current, at: now };
+        return result;
+    }
+
     start() {
         if (this.started || this.stopped) return;
         this.started = true;
+        this.requestStats?.start();
+        const startedAt = this.now();
+        void Promise.resolve().then(() => this.networkTotals()).then(totals => {
+            if (totals && !this.networkBaseline) this.networkBaseline = this.networkLast = { ...totals, at: startedAt };
+        }).catch(() => {});
         this.nextReportAt = this.now() + this.firstReportDelayMs;
         void this.sample({ report: false });
         this.timer = this.schedule(() => { void this.sample({ report: false }); }, Math.min(this.sampleIntervalMs, this.activeSampleIntervalMs));
@@ -234,6 +305,7 @@ class RuntimeHealth {
 
     stop() {
         this.stopped = true;
+        this.requestStats?.stop();
         if (this.timer !== null) this.cancel(this.timer);
         this.timer = null;
     }

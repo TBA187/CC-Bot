@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
+const { Collection } = require('discord.js');
 const {
     recentlyNotifiedCooldownUsers,
-    shouldNotifyExpiredCooldown
+    shouldNotifyExpiredCooldown,
+    startServerCooldownNotifier
 } = require('../tasks/cooldownNotifier.js');
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -52,4 +54,28 @@ test('cooldown notifier recognizes a recent bot ping after a crash', async () =>
     );
 
     assert.deepEqual([...notified], ['challenger-1']);
+});
+
+test('without a king, rows past the notification window are cleared and recent rows wait for a king', async () => {
+    const sqlTime = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+    const now = Date.now();
+    const rows = [
+        { id: 1, challenger_id: 'stale', king_id: 'king', last_challenge: sqlTime(now - COOLDOWN_MS - 2 * HOUR_MS) },
+        { id: 2, challenger_id: 'recent', king_id: 'king', last_challenge: sqlTime(now - COOLDOWN_MS - 10 * 60000) }
+    ];
+    const resets = [], sent = [];
+    const channel = { send: async payload => sent.push(payload) };
+    const guild = { id: 'guild', channels: { cache: new Map([['channel', channel]]) },
+        roles: { cache: new Map([['king-role', { members: new Collection() }]]) }, members: { _add: () => null } };
+    guild.client = { rest: { get: async () => [] } };
+    const client = { guilds: { cache: new Map([['guild', guild]]) }, user: { id: 'bot' } };
+    const controller = new AbortController();
+    const task = startServerCooldownNotifier(client, { guildId: 'guild', pvpKingChannelID: 'channel', pvpKingRoleID: 'king-role',
+        pvpServerName: 'Gold', pvpServerEmoji: '', pvpServerColor: 0, shutdownSignal: controller.signal,
+        pvpKingStorage: { findExpiredNotifiableCooldowns: async () => rows, resetCooldownsByIds: async ids => resets.push(ids) } });
+    try {
+        for (let turn = 0; turn < 50 && !resets.length; turn++) await new Promise(resolve => setImmediate(resolve));
+    } finally { task.stop(); controller.abort(); }
+    assert.deepEqual(resets, [[1]]);
+    assert.deepEqual(sent, []);
 });

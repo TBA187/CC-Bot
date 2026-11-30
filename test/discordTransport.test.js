@@ -41,14 +41,59 @@ test('only Discord initial POST callbacks use the dedicated pool; ordinary traff
         await transport.makeRequest(callback, proxied);
         assert.equal(calls[1].init, proxied);
         for (const url of ['https://discord.com/api/v10/channels/123/messages',
-            'https://discord.com/api/v10/webhooks/123/fake-private-token/messages/@original',
-            'https://other.example/api/v10/interactions/123/fake-private-token/callback']) {
+            'https://discord.com/api/v10/webhooks/123/fake-private-token/messages/@original']) {
             await transport.makeRequest(url, body);
-            assert.equal(calls.at(-1).init, body);
+            const { headers, ...rest } = calls.at(-1).init;
+            assert.equal(calls.at(-1).init.dispatcher, undefined);
+            assert.deepEqual(rest, { method: body.method, body: body.body, signal: body.signal });
+            assert.deepEqual(headers, { ...body.headers, 'Accept-Encoding': 'gzip' });
         }
+        await transport.makeRequest('https://other.example/api/v10/interactions/123/fake-private-token/callback', body);
+        assert.equal(calls.at(-1).init, body);
         const get = { method: 'GET' };
         await transport.makeRequest(callback, get);
-        assert.equal(calls.at(-1).init, get);
+        assert.deepEqual(calls.at(-1).init, { method: 'GET', headers: { 'Accept-Encoding': 'gzip' } });
+    } finally { await transport.stop(); }
+});
+
+test('gzip REST responses are decoded for discord.js, and uncompressed or caller-encoded requests are left alone', async () => {
+    const zlib = require('node:zlib');
+    const json = { members: Array.from({ length: 50 }, (_, index) => ({ id: String(index), primary_guild: null })) };
+    const compressed = zlib.gzipSync(JSON.stringify(json));
+    let reply;
+    const transport = createDiscordTransport({ pool: fakePool(), request: async () => reply() });
+    const response = (body, headers) => ({ headers: new Headers(headers), status: 200, statusText: 'OK', ok: true,
+        arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) });
+    try {
+        reply = () => response(compressed, { 'content-type': 'application/json', 'content-encoding': 'gzip',
+            'content-length': String(compressed.length) });
+        const decoded = await transport.makeRequest('https://discord.com/api/v10/guilds/1/members', { method: 'GET', headers: {} });
+        assert.equal(decoded.headers.get('content-encoding'), null);
+        assert.equal(decoded.headers.get('content-length'), null);
+        assert.equal(decoded.headers.get('content-type'), 'application/json');
+        assert.equal(decoded.status, 200); assert.equal(decoded.ok, true);
+        assert.deepEqual(await decoded.json(), json);
+        assert.equal(decoded.bodyUsed, true);
+        await assert.rejects(decoded.arrayBuffer(), TypeError);
+
+        const binary = await transport.makeRequest('https://discord.com/api/v10/guilds/1/members', { method: 'GET' });
+        assert.equal(Buffer.from(await binary.arrayBuffer()).toString('utf8'), JSON.stringify(json));
+
+        reply = () => response(Buffer.alloc(0), { 'content-encoding': 'gzip' });
+        const empty = await transport.makeRequest('https://discord.com/api/v10/channels/1/messages/2', { method: 'DELETE' });
+        assert.equal((await empty.text()), '');
+
+        const plain = response(Buffer.from('{}'), { 'content-type': 'application/json' });
+        reply = () => plain;
+        assert.equal(await transport.makeRequest('https://discord.com/api/v10/users/1', { method: 'GET' }), plain);
+
+        let sent;
+        reply = () => plain;
+        const own = { method: 'GET', headers: { 'accept-encoding': 'identity' } };
+        const capture = createDiscordTransport({ pool: fakePool(), request: async (url, init) => { sent = init; return plain; } });
+        try { await capture.makeRequest('https://discord.com/api/v10/users/1', own); }
+        finally { await capture.stop(); }
+        assert.equal(sent, own);
     } finally { await transport.stop(); }
 });
 

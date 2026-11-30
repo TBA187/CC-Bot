@@ -89,7 +89,14 @@ function startServerCooldownNotifier(client, config) {
 
             const currentKing = kingRole?.members.first();
             if (stopped) return;
-            if (!pvpChannel || !currentKing) return;
+            if (!pvpChannel || !currentKing) {
+                // A row past the notification window can no longer ping anyone, even if a
+                // king is crowned later. Clear it so it does not repeat this check and its
+                // member refresh while the server has no king or channel.
+                const stale = guild && kingRole ? expired.filter(row => !shouldNotifyExpiredCooldown(row)).map(row => row.id) : [];
+                if (stale.length) await db.resetCooldownsByIds(stale);
+                return;
+            }
 
             const usersToPing = [];
             const idsToReset = [];
@@ -191,4 +198,5 @@ module.exports = {
 };
 
 module.exports.shouldNotifyExpiredCooldown = shouldNotifyExpiredCooldown;
+module.exports.startServerCooldownNotifier = startServerCooldownNotifier;
 module.exports.recentlyNotifiedCooldownUsers = recentlyNotifiedCooldownUsers;

@@ -173,7 +173,7 @@ Memory pressure starts at 85% of the same memory limit the memory alerts use. Th
 
 Container memory in the memory logs also counts the helper and file cache, so it can be higher than the bot's own memory use. Memory pressure logs include the OCR queue and helper state.
 
-The helper uses `MALLOC_ARENA_MAX=2` unless the host sets another value. On Linux with glibc, setting the same value before Node.js starts can also reduce memory fragmentation in the main bot process. See [Sharp's memory guidance](https://sharp.pixelplumbing.com/performance/).
+The helper uses `MALLOC_ARENA_MAX=2` unless the host sets another value. On Linux, the bot also restarts itself once at startup with the same setting (same process ID; Node.js 22.15 or later) to reduce memory fragmentation in the main bot process. No configuration is needed, and a value in `.env` has no effect. If the container still runs out of memory, Linux ends the OCR helper before the bot. See [Sharp's memory guidance](https://sharp.pixelplumbing.com/performance/).
 
 The measurement script runs five 1080p OCR cycles and reports parent and helper memory without contacting Discord or MySQL. It does not download language data, so `data/tesseract-cache/eng.traineddata` must already exist:
 

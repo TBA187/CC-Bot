@@ -44,10 +44,12 @@ Map each changed file to its tests. With Node 22+, `node --test` expands quoted 
 | `features/pro-notifications/`, `tasks/proNotifications.js`, `commands/notifications.js`, `commands/admin.js` | `test/proNotifications.test.js test/notificationStore.test.js test/notificationCommands.test.js` |
 | `features/guild-settings/`, `commands/cc-settings.js` | `test/guildSettingsStore.test.js test/ccSettings.test.js` |
 | `commands/dungeon_recruitment.js`, `events/dungeonRecruitmentReminder.js` | `"test/dungeon*.test.js"` |
+| `utils/durations.js` | `test/durations.test.js test/giveaways.test.js test/dungeonStart.test.js` |
+| `utils/guildMemberRoster.js` | `test/guildMemberRoster.test.js test/serverTagRoleManager.test.js test/scoutRoster.test.js test/memberTimeoutEvents.test.js test/pvpHelper.test.js test/pvpKingServers.test.js` |
 | Audit log events, `utils/memberAudit*.js`, `utils/logHelpers.js` | `"test/memberAudit*.test.js" test/memberTimeoutEvents.test.js test/threadLogs.test.js test/loggingReliability.test.js test/boostVoiceEvents.test.js test/messageCreateWrite.test.js` |
 | `commands/auto_roles.js`, `events/auto_roles.js`, `utils/serverTagRoleManager.js` | `test/autoRolesInteractions.test.js test/serverTagRoleManager.test.js` |
-| `utils/runtimeMemoryOcr.js`, `utils/ocrProcess*.js`, `utils/runtimeHealth.js`, `utils/containerMemory.js` | `test/runtimeMemoryOcr.test.js test/ocrProcessWorker.test.js test/runtimeHealth.test.js test/containerMemory.test.js`, plus `test/guildApplicationOcr.test.js` and the scouting OCR tests when the OCR contract changes |
-| `app/`, `index.js`, `utils/abortable.js`, `utils/commandRegistration.js` | `test/applicationModules.test.js test/botBootstrapShutdown.test.js test/startupShutdown.test.js test/messageBuilderRouting.test.js` |
+| `utils/runtimeMemoryOcr.js`, `utils/ocrProcess*.js`, `utils/runtimeHealth.js`, `utils/containerMemory.js`, `utils/httpRequestStats.js` | `test/runtimeMemoryOcr.test.js test/ocrProcessWorker.test.js test/runtimeHealth.test.js test/containerMemory.test.js`, plus `test/guildApplicationOcr.test.js` and the scouting OCR tests when the OCR contract changes |
+| `app/`, `index.js`, `utils/abortable.js`, `utils/commandRegistration.js`, `utils/mallocArenaLimit.js` | `test/applicationModules.test.js test/botBootstrapShutdown.test.js test/startupShutdown.test.js test/messageBuilderRouting.test.js test/mallocArenaLimit.test.js` |
 | `utils/discordDiagnostics.js`, `utils/diagnosticIncidents.js`, or any changed log message | `test/discordDiagnostics.test.js` |
 | `db/` | `test/databaseHealthTracker.test.js test/databaseShutdown.test.js`, plus the tests of affected stores |
 | `utils/discordTransport.js`, `utils/interactionCallbackRecovery.js`, `utils/interactionDiagnostics.js`, `utils/interactionLoading.js` | `test/discordTransport.test.js test/interactionCallbackRecovery.test.js test/interactionDiagnostics.test.js test/interactionLoading.test.js` |

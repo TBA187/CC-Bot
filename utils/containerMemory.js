@@ -92,13 +92,41 @@ const defaultReader = createContainerMemoryReader();
 const readContainerMemory = readFile => (readFile ? createContainerMemoryReader({ readFile }) : defaultReader).readMemory();
 const readContainerPeak = readFile => (readFile ? createContainerMemoryReader({ readFile }) : defaultReader).readPeak();
 
-async function readProcessRss(pid, readFile = fs.readFile) {
-    if (!/^[1-9]\d*$/u.test(String(pid))) return null;
+// RssAnon is mostly heap and malloc memory; RssFile is mapped code and data files.
+async function readProcessStatus(pid = 'self', readFile = fs.readFile) {
+    if (pid !== 'self' && !/^[1-9]\d*$/u.test(String(pid))) return null;
     try {
         const status = await readFile(`/proc/${pid}/status`, 'utf8');
-        const rss = bytes(/^VmRSS:\s+(\d+)\s+kB$/mu.exec(status)?.[1], { zero: true });
-        return rss === null ? null : rss * 1024;
+        const kib = key => {
+            const value = bytes(new RegExp(`^${key}:\\s+(\\d+)\\s+kB$`, 'mu').exec(status)?.[1], { zero: true });
+            return value === null ? null : value * 1024;
+        };
+        const rss = kib('VmRSS');
+        return rss === null ? null : { rss, rssAnon: kib('RssAnon'), rssFile: kib('RssFile'), rssShmem: kib('RssShmem') };
     } catch { return null; }
 }
 
-module.exports = { createContainerMemoryReader, readContainerMemory, readContainerPeak, readProcessRss };
+async function readProcessRss(pid, readFile = fs.readFile) {
+    if (!/^[1-9]\d*$/u.test(String(pid))) return null;
+    return (await readProcessStatus(pid, readFile))?.rss ?? null;
+}
+
+// Docker gives the container its own network namespace, so these totals cover
+// the bot, its OCR helper and nothing else. Loopback traffic is excluded.
+async function readNetworkTotals(readFile = fs.readFile) {
+    try {
+        let rx = 0, tx = 0, interfaces = 0;
+        for (const line of String(await readFile('/proc/self/net/dev', 'utf8')).split('\n')) {
+            const match = /^\s*([^:\s|]+):\s*(.*)$/u.exec(line);
+            if (!match || match[1] === 'lo') continue;
+            const fields = match[2].trim().split(/\s+/u);
+            const received = bytes(fields[0], { zero: true }), sent = bytes(fields[8], { zero: true });
+            if (received === null || sent === null) continue;
+            rx += received; tx += sent; interfaces++;
+        }
+        return interfaces ? { rx, tx } : null;
+    } catch { return null; }
+}
+
+module.exports = { createContainerMemoryReader, readContainerMemory, readContainerPeak, readProcessRss, readProcessStatus,
+    readNetworkTotals };

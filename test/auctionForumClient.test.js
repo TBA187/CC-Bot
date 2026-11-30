@@ -28,6 +28,10 @@ test('listing uses date-added descending and parses all entries and pagination',
     assert.equal(url.searchParams.get('page'), '2');
     assert.equal(new URL(client.listingUrl(2, 'inactive')).searchParams.get('status'), 'inactive');
     assert.throws(() => client.listingUrl(1, 'unknown'), /Invalid listing status/);
+    // The addresses the forum serves directly, so each listing read is a single request.
+    assert.equal(client.listingUrl(1), 'https://pokemonrevolution.net/forum/trade/?content_type=pokemon&sort=date_added&direction=desc&page=1');
+    assert.equal(client.listingUrl(1, 'inactive'),
+        'https://pokemonrevolution.net/forum/trade/?content_type=pokemon&sort=date_added&direction=desc&status=inactive&page=1');
     const parsed = client.parseListing(listing, 2);
     assert.deepEqual({ ...parsed, auctions: parsed.auctions.map(({ id, url }) => ({ id, url })) }, { page: 2, lastPage: 3, auctions: [
         { id: '14722', url: 'https://pokemonrevolution.net/forum/trade/14722/' },

@@ -34,8 +34,10 @@ function fixture() {
         } };
     const member = { id: '296447098298171393', guild, nickname: 'Kaasfondue',
         user: { username: 'kaasfondue', globalName: 'Kaasfondue' }, communicationDisabledUntilTimestamp: null };
-    guild.members = { list: async () => new Collection([[member.id, member]]), fetch: async () => { fetches++; return member; } };
+    guild.members = { _add: () => member, fetch: async () => { fetches++; return member; } };
     const client = new EventEmitter(); client.guilds = { cache: new Collection([[guild.id, guild]]) };
+    client.rest = { get: async () => [{ user: { id: member.id } }] };
+    guild.client = client;
     loaded.exports.initializeTimeoutTracking(client, { logChannelID: 'log', shutdownSignal: controller.signal });
     return { handlers: loaded.exports, member, sent, client, controller, timers, now: () => now, fetches: () => fetches,
         setUnavailable: () => { unavailable = true; },

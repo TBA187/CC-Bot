@@ -2,7 +2,7 @@
 'use strict';
 
 const sharp = require('sharp');
-const { ocrWorkerPoolFor, configureImageMemory } = require('../../utils/runtimeMemoryOcr.js');
+const { ocrWorkerPoolFor, configureImageMemory, MAX_OCR_PIXELS } = require('../../utils/runtimeMemoryOcr.js');
 configureImageMemory(sharp);
 const { candidateFromOcr, closeIgnSpelling, nameFromResultLine, normalizeIgn, ocrMisreadOf,
     opponentFromBattleBanner } = require('./PvpScoutParser.js');
@@ -462,9 +462,10 @@ class PvpScoutOcr {
                 if (regionWidth < 8 || regionHeight < 8) {
                     return { text: '', lines: [], width: regionWidth, height: regionHeight, confidence: 0 };
                 }
-                const scale = nameStrip
+                const scale = Math.min(nameStrip
                     ? Math.min(16, Math.max(1, zoomTarget / regionWidth))
-                    : Math.min(MAX_OCR_WIDTH / regionWidth, Math.max(1, Math.min(6, 1200 / regionWidth)));
+                    : Math.min(MAX_OCR_WIDTH / regionWidth, Math.max(1, Math.min(6, 1200 / regionWidth))),
+                Math.sqrt(MAX_OCR_PIXELS / (regionWidth * regionHeight)));
                 let pipeline = rect ? this.sharp(oriented).extract(rect) : this.sharp(oriented);
                 if (scale !== 1) pipeline = pipeline.resize({ width: Math.round(regionWidth * scale),
                     kernel: pixelated ? 'nearest' : 'lanczos3' });

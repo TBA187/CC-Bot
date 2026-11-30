@@ -46,6 +46,8 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
     const db = { initPromise: databaseReady.promise,
         end: async () => calls.push('feature pool closed') };
     const imports = {
+        // A stub: on Linux the real helper would replace the test process.
+        './utils/mallocArenaLimit.js': { restartWithMallocArenaLimit() { calls.push('arena limit checked'); return false; } },
         'dotenv': { config() {} },
         './config.json': { guildId: 'test-guild', botTimezone: 'Europe/Copenhagen' },
         './utils/runtimeLogging.js': { installRuntimeLogging() {
@@ -120,7 +122,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
     }
     loadLocal(path.join(root, 'index.js'));
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, ['logging started', 'database imported']);
+    assert.deepEqual(calls, ['arena limit checked', 'logging started', 'database imported']);
     await processHandlers.get('SIGINT')();
     await exit.promise;
     databaseReady.resolve(true);
@@ -128,7 +130,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
     await new Promise(resolve => setImmediate(resolve));
     await processHandlers.get('SIGINT')();
     assert.deepEqual(calls, [
-        'logging started', 'database imported', 'disconnect', 'feature pool closed',
+        'arena limit checked', 'logging started', 'database imported', 'disconnect', 'feature pool closed',
         'logging stopped', 'exit 0'
     ]);
     assert.equal(xpStopped, true);

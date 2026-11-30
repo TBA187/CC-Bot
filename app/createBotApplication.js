@@ -2,7 +2,7 @@
 'use strict';
 
 const path = require('node:path');
-const { Client, GatewayIntentBits, Partials } = require('discord.js');
+const { Client, GatewayIntentBits, Options, Partials } = require('discord.js');
 const { StartupLifecycle } = require('../utils/abortable.js');
 const { GuildSettingsStore } = require('../features/guild-settings/GuildSettingsStore.js');
 const { CommandCooldowns } = require('./CommandCooldowns.js');
@@ -61,6 +61,8 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
             GatewayIntentBits.GuildVoiceStates
         ],
         partials: [Partials.GuildMember, Partials.User, Partials.Message, Partials.Reaction],
+        // Features fetch messages they need; partials cover edits, deletions and reactions on swept ones.
+        sweepers: { ...Options.DefaultSweeperSettings, messages: { interval: 3600, lifetime: 6 * 3600 } },
         rest: { makeRequest: createCallbackRecovery(discordTransport.makeRequest) }
     });
     const runtimeHealth = new RuntimeHealth({ client, ocrSnapshot: () => sharedOcrWorkerPool.healthSnapshot() });

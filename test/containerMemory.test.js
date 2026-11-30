@@ -2,7 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createContainerMemoryReader, readContainerMemory, readProcessRss } = require('../utils/containerMemory.js');
+const { createContainerMemoryReader, readContainerMemory, readProcessRss, readProcessStatus,
+    readNetworkTotals } = require('../utils/containerMemory.js');
+
+const MiB = 1024 * 1024;
 
 const fixture = values => async file => {
     if (!(file in values)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
@@ -73,4 +76,21 @@ test('helper RSS reads only a validated process path and handles exited helpers'
     assert.equal(await readProcessRss(123, read), 200 * 1024 * 1024);
     assert.equal(await readProcessRss(124, read), null);
     assert.equal(await readProcessRss('../self', () => assert.fail('must not read an invalid PID')), null);
+});
+
+test('network totals sum every container interface except loopback, and process status splits anonymous and file memory', async () => {
+    const dev = 'Inter-|   Receive                                                |  Transmit\n'
+        + ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n'
+        + '    lo: 9000000 10 0 0 0 0 0 0 9000000 10 0 0 0 0 0 0\n'
+        + '  eth0: 1048576 900 0 0 0 0 0 0 524288 700 0 0 0 0 0 0\n'
+        + '  eth1:2097152 9 0 0 0 0 0 0 1048576 9 0 0 0 0 0 0\n';
+    assert.deepEqual(await readNetworkTotals(fixture({ '/proc/self/net/dev': dev })), { rx: 3 * MiB, tx: 1.5 * MiB });
+    assert.equal(await readNetworkTotals(fixture({ '/proc/self/net/dev': dev.split('\n').slice(0, 3).join('\n') })), null);
+    assert.equal(await readNetworkTotals(fixture({})), null);
+    const status = 'Name:\tnode\nVmRSS:\t  204800 kB\nRssAnon:\t  153600 kB\nRssFile:\t   51200 kB\nRssShmem:\t       0 kB\n';
+    assert.deepEqual(await readProcessStatus('self', fixture({ '/proc/self/status': status })),
+        { rss: 200 * MiB, rssAnon: 150 * MiB, rssFile: 50 * MiB, rssShmem: 0 });
+    assert.equal(await readProcessRss('123', fixture({ '/proc/123/status': status })), 200 * MiB);
+    assert.equal(await readProcessStatus('../1', fixture({})), null);
+    assert.equal(await readProcessRss('self', fixture({ '/proc/self/status': status })), null);
 });

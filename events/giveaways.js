@@ -18,6 +18,7 @@ const { DiscordEditPacer } = require('../utils/discordEditPacer.js');
 const { FailureStreak } = require('../utils/failureStreak.js');
 const { readJsonObject, writeJsonIfChanged } = require('../utils/jsonFile.js');
 const { isTransientDiscordError, networkErrorCode } = require('../utils/networkErrors.js');
+const { parseRelativeDuration, addRelativeDuration } = require('../utils/durations.js');
 
 const DEFAULT_GIVEAWAY_COLOR = '#39FF14';
 const GIVEAWAY_ACTIVE = 'active';
@@ -78,7 +79,8 @@ class GiveawayFinalizationDeferred extends Error {
     }
 }
 
-const RELATIVE_TIME_RE = /(\d+)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)/gi;
+// A date or datetime, with an optional Z, UTC or numeric offset.
+const GIVEAWAY_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?\s*(Z|UTC|[+-]\d{2}:?\d{2})?$/iu;
 const COLOR_NAMES = {
     red: '#FF0000',
     'dark red': '#8B0000',
@@ -194,15 +196,12 @@ function parseGiveawayEndTime(value, { now = new Date() } = {}) {
         throw new Error('Duration is required.');
     }
 
-    const relativeMs = parseRelativeDurationMs(text);
-    if (relativeMs !== null) {
-        return new Date(now.getTime() + relativeMs);
-    }
+    const duration = parseRelativeDuration(text.replace(/^in\s+/iu, ''));
+    if (duration) return addRelativeDuration(now, duration);
 
-    const normalized = text.replace(/Z$/, '+00:00');
-    const parsed = new Date(normalized);
-    if (Number.isNaN(parsed.getTime())) {
-        throw new Error('Use a relative time like `5h 30m` or a datetime like `2026-07-01 18:30`.');
+    const parsed = parseGiveawayDateTime(text);
+    if (!parsed) {
+        throw new Error('Use a relative time like `5h 30m`, `2w` or `1mo`, or a datetime like `2026-07-01 18:30`.');
     }
     if (parsed <= now) {
         throw new Error('Giveaway end time must be in the future.');
@@ -210,29 +209,27 @@ function parseGiveawayEndTime(value, { now = new Date() } = {}) {
     return parsed;
 }
 
-function parseRelativeDurationMs(value) {
-    let position = 0;
-    let totalMs = 0;
-    let matched = false;
-    RELATIVE_TIME_RE.lastIndex = 0;
-
-    for (const match of value.matchAll(RELATIVE_TIME_RE)) {
-        const gap = value.slice(position, match.index);
-        if (gap.trim()) return null;
-
-        matched = true;
-        const amount = Number(match[1]);
-        const unit = match[2].toLowerCase();
-        if (unit.startsWith('d')) totalMs += amount * 86400000;
-        else if (unit.startsWith('h')) totalMs += amount * 3600000;
-        else if (unit.startsWith('m')) totalMs += amount * 60000;
-        else totalMs += amount * 1000;
-        position = match.index + match[0].length;
+// A date and time without an offset is UTC, never the host's timezone. Text that
+// is not an ISO-style date, or date and time, is refused.
+function parseGiveawayDateTime(text) {
+    const match = GIVEAWAY_DATETIME_RE.exec(text);
+    if (!match) return null;
+    const [year, month, day, hour = 0, minute = 0, second = 0] = match.slice(1, 7).map(part => Number(part ?? 0));
+    const millisecond = Number((match[7] || '').padEnd(3, '0') || 0);
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1, day);
+    date.setUTCHours(hour, minute, second, millisecond);
+    // Date rolls invalid fields over (February 30 becomes March 2); refuse them instead.
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day
+        || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) return null;
+    const zone = (match[8] || '').toUpperCase();
+    let offsetMinutes = 0;
+    if (zone && zone !== 'Z' && zone !== 'UTC') {
+        const [, sign, hours, minutes] = /^([+-])(\d{2}):?(\d{2})$/u.exec(zone);
+        if (Number(hours) > 23 || Number(minutes) > 59) return null;
+        offsetMinutes = (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes));
     }
-
-    if (!matched || value.slice(position).trim()) return null;
-    if (totalMs <= 0) throw new Error('Duration must be greater than zero.');
-    return totalMs;
+    return new Date(date.getTime() - offsetMinutes * 60_000);
 }
 
 function parseDate(value) {

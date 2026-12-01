@@ -628,6 +628,33 @@ test('saving the first embed keeps additional embeds and unrelated attachments',
     assert.equal(edits[0].files.length, 0);
 });
 
+test('saving an edit uploads the files shown only inside the embed again under their own names', async t => {
+    const { draftFromMessage } = require('../features/message-builder/draft.js');
+    // Discord omits files shown only inside an embed from message.attachments and returns signed links to them.
+    const icon = 'https://cdn.discordapp.com/attachments/123/901/embed-author-icon-1.png?ex=' +
+        Math.floor(Date.now() / 1000 + 3600).toString(16) + '&is=1&hm=abc&';
+    const downloads = [];
+    t.mock.method(globalThis, 'fetch', async url => { downloads.push(url); return new Response('icon'); });
+    const edits = [];
+    const channel = { id: '123', send: async () => ({}), messages: { fetch: async () => message } };
+    const message = { id: 'original', channelId: '123', author: { id: 'bot' }, content: 'Old content',
+        embeds: [{ description: 'Old', author: { name: 'Crow Control', icon_url: icon } }], attachments: new Collection(), channel,
+        async edit(payload) { edits.push(payload); return { ...message, url: 'https://discord.test/original' }; } };
+    const { session } = fixture({}, { target: { message, channel } });
+    session.draft = draftFromMessage(message);
+    const interaction = fakeInteraction();
+    await session.open(interaction);
+    const preview = interaction.calls.find(([kind]) => kind === 'editReply')[1];
+    assert.deepEqual(preview.files.map(file => file.name), ['embed-author-icon-1.png']);
+    session.draft.description = 'New';
+    await session.commit(fakeInteraction());
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].embeds[0].toJSON().author.icon_url, 'attachment://embed-author-icon-1.png');
+    assert.deepEqual(edits[0].files.map(file => file.name), ['embed-author-icon-1.png']);
+    assert.deepEqual(edits[0].attachments, []);
+    assert.deepEqual(downloads, [icon]);
+});
+
 test('JSON import validates before replacing and rolls back the draft when preview rendering fails', async () => {
     const { ImportedAttachment } = require('../features/message-builder/draft.js');
     const { controller, session } = fixture({ title: 'Original', messageContent: 'Keep content' });

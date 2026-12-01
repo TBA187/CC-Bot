@@ -35,7 +35,8 @@ function fixture({ role = 'officer-role', input = INPUT, config = {} } = {}) {
         }],
         edit: async payload => { calls.push(['edit-message', payload]); }
     };
-    const channel = { id: 'draw-channel', messages: { fetch: async () => message } };
+    const fetches = [];
+    const channel = { id: 'draw-channel', messages: { fetch: async options => { fetches.push(options); return message; } } };
     const members = new Collection([['818184019006062593', { displayName: 'NoirOnline' }]]);
     const fetchableMembers = new Map([['382960761837715472', { displayName: 'Wesucks' }]]);
     const interaction = {
@@ -81,7 +82,7 @@ function fixture({ role = 'officer-role', input = INPUT, config = {} } = {}) {
         pvpDrawListChannelID: 'draw-channel', pvpDrawListMessageID: 'draw-message',
         onCooldown: () => false, now: () => NOW, ...config
     });
-    return { command, interaction, calls, message, channel };
+    return { command, interaction, calls, message, channel, fetches };
 }
 
 async function openPreview(state) {
@@ -230,6 +231,32 @@ test('Confirm keeps the embed files of the draw list inside the embed instead of
     assert.equal(embed.footer.icon_url, otherChannelFile);
     assert.equal(embed.thumbnail.url, 'https://example.com/thumbnail.png');
     assert.equal(embed.description, `-# Last updated <t:${NOW_SECONDS}:f> — <t:${NOW_SECONDS}:R>`);
+    assert.doesNotMatch(state.calls.find(([type]) => type === 'edit-reply')[1].content, /no longer load/);
+});
+
+test('files the draw list no longer holds keep their links, and the preview explains how to restore them', async () => {
+    const state = fixture();
+    state.message.channelId = '1373940670309597314';
+    // Discord signs links again on every fetch while the message holds the file, so an expired link means it is gone.
+    const expired = 'https://cdn.discordapp.com/attachments/1373940670309597314/1572397542891585636/' +
+        'embed-author-icon-1572397232118956133.png?ex=' + (NOW_SECONDS - 60).toString(16) + '&is=1&hm=abc';
+    const unsigned = 'https://cdn.discordapp.com/attachments/1373940670309597314/1572397542891585637/banner.png';
+    state.message.embeds = [{
+        description: OLD_STAMP, color: 0x452366,
+        author: { name: 'Crow Control  •  PvP Draw List', icon_url: expired },
+        image: { url: unsigned }
+    }];
+    const [confirmId] = await openPreview(state);
+    assert.equal(state.calls.at(-1)[1].content, '### <@officer-user>, please review and confirm your changes below.\n\n' +
+        '-# - The **Last updated** timestamp is automatically updated.\n' +
+        '-# - ⚠️ The embed author icon and image no longer load because their uploaded files are gone. ' +
+        'Upload them again with **Edit Bot Embed (Officer)**.');
+    await state.command.handleButton(click(state, confirmId));
+    const embed = edits(state)[0].embeds[0].toJSON();
+    assert.equal(embed.author.icon_url, expired);
+    assert.equal(embed.image.url, unsigned);
+    // A cached copy could hold links signed before the file was removed.
+    assert.deepEqual(state.fetches, [{ message: 'draw-message', force: true }, { message: 'draw-message', force: true }]);
 });
 
 test('Cancel leaves the draw list and its timestamp untouched', async () => {

@@ -23,6 +23,8 @@ const MESSAGE_JSON_FORMAT = 'crow-control-custom-message';
 const MESSAGE_JSON_VERSION = 1;
 const MAX_MESSAGE_JSON_BYTES = 50 * 1024 * 1024;
 const INVISIBLE_COLOR_ONLY_FIELD = '\u200b';
+const DISCORD_FILE_URL = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/(\d+)\/(\d+)\/([^/?#]+)/;
+const EMBEDDED_FILE_TIMEOUT = 30_000;
 const FOOTER_TEXT = 'Crow Control Guild';
 const LOGO_FILENAME = 'cc_logo.webp';
 const LOGO_PATH = path.join(__dirname, '..', '..', 'images', LOGO_FILENAME);
@@ -254,6 +256,33 @@ function attachmentFileKey(attachment, filename = attachmentName(attachment)) {
     }
     return attachmentId(attachment);
 }
+// Discord leaves a file that a message shows only inside its embed out of message.attachments and returns it as a
+// signed link under the message's channel. Every fetch signs that link again while the message still holds the file,
+// so a link whose signature has already expired points to a file the message no longer has.
+function messageFileLink(url, channelId, now = Date.now()) {
+    const match = DISCORD_FILE_URL.exec(String(url || ''));
+    if (!match || !channelId || match[1] !== String(channelId)) return null;
+    const expiresAt = Number.parseInt(new URL(match.input).searchParams.get('ex') || '', 16) * 1000;
+    return { id: match[2], filename: match[3], url: match.input, available: expiresAt > now };
+}
+// An edit that lists the attachments to keep removes every other file of the message, including files shown only
+// inside its embed, so a kept embed file is uploaded again under its own name. The signed link can expire while the
+// builder is open, which is why the file is read once and kept.
+class EmbeddedMessageFile {
+    constructor({ id, filename, url }) {
+        Object.assign(this, { id: String(id), filename, name: filename, url, contentType: null, description: null });
+        this.download = null;
+    }
+    read() {
+        this.download ??= fetch(this.url, { redirect: 'error', signal: AbortSignal.timeout(EMBEDDED_FILE_TIMEOUT) })
+            .then(async response => {
+                if (!response.ok) throw new Error('Attachment download failed (' + response.status + ').');
+                return Buffer.from(await response.arrayBuffer());
+            })
+            .catch(error => { this.download = null; throw error; });
+        return this.download;
+    }
+}
 function isImageAttachment(attachment) {
     return String(attachmentType(attachment) || '').toLowerCase().startsWith('image/') ||
         IMAGE_EXTENSIONS.has(path.extname(attachmentName(attachment)).toLowerCase());
@@ -362,15 +391,26 @@ function applyCrowControlBrandingDefaults(draft) {
     if (!draft.color) draft.color = CROW_CONTROL_BRANDING_COLOR;
     if (!draft.timestamp) draft.useCurrentTimestamp = true;
 }
-function mediaFromEmbed(payload, attachments) {
+function mediaFromEmbed(payload, attachments, { channelId, now, embeddedFiles }) {
     const media = new EmbedMediaDraft({ url: clean(payload?.url) });
     if (!media.url) return media;
     for (const attachment of attachments) {
         if ([attachment.url || '', attachmentProxy(attachment), 'attachment://' + attachmentName(attachment)].includes(media.url)) {
-            media.setUpload('media', attachment, { new: false }); break;
+            media.setUpload('media', attachment, { new: false }); return media;
         }
     }
-    return media;
+    const link = messageFileLink(media.url, channelId, now);
+    if (!link?.available || !IMAGE_EXTENSIONS.has(path.extname(link.filename).toLowerCase())) return media;
+    if (!embeddedFiles.has(link.id)) embeddedFiles.set(link.id, new EmbeddedMessageFile(link));
+    return new EmbedMediaDraft({ attachment: embeddedFiles.get(link.id), filename: link.filename, isNewUpload: true });
+}
+// A file that cannot be read stays a link, so one missing file never blocks the builder.
+async function loadEmbeddedMessageFiles(draft) {
+    for (const media of [draft.authorIcon, draft.thumbnail, draft.image, draft.footerIcon]) {
+        if (!(media.attachment instanceof EmbeddedMessageFile)) continue;
+        try { await media.attachment.read(); }
+        catch { media.setUrl(media.attachment.url); }
+    }
 }
 function attachmentIdsReferencedByEmbeds(embeds, attachments) {
     const urls = new Set();
@@ -384,19 +424,21 @@ function attachmentIdsReferencedByEmbeds(embeds, attachments) {
         [attachment.url || '', attachmentProxy(attachment), 'attachment://' + attachmentName(attachment)].some(url => urls.has(url))
     ).map(attachmentId));
 }
-function draftFromMessage(message) {
+function draftFromMessage(message, { now = Date.now() } = {}) {
     const attachments = asArray(message.attachments), embeds = asArray(message.embeds);
     const draft = new EmbedDraft({ messageContent: message.content || '' });
     if (!embeds.length) {
         draft.messageAttachments = attachments.map(attachment => new MessageAttachmentDraft(attachment, false)); return draft;
     }
     const payload = embedPayload(embeds[0]), author = payload.author || {}, footer = payload.footer || {};
+    const source = { channelId: message.channelId || message.channel?.id, now, embeddedFiles: new Map() };
+    const media = value => mediaFromEmbed(value, attachments, source);
     Object.assign(draft, {
         title: String(payload.title || ''), titleUrl: String(payload.url || ''), description: String(payload.description || ''),
         authorName: String(author.name || ''), authorUrl: String(author.url || ''),
-        authorIcon: mediaFromEmbed({ url: author.icon_url }, attachments), thumbnail: mediaFromEmbed(payload.thumbnail, attachments),
-        image: mediaFromEmbed(payload.image, attachments), fields: fieldsFromJson(payload.fields),
-        footerText: String(footer.text || ''), footerIcon: mediaFromEmbed({ url: footer.icon_url }, attachments),
+        authorIcon: media({ url: author.icon_url }), thumbnail: media(payload.thumbnail),
+        image: media(payload.image), fields: fieldsFromJson(payload.fields),
+        footerText: String(footer.text || ''), footerIcon: media({ url: footer.icon_url }),
         timestamp: payload.timestamp ? parseEmbedTimestamp(String(payload.timestamp)) : null,
         color: payload.color == null ? '' : '#' + Number(payload.color).toString(16).padStart(6, '0').toUpperCase()
     });
@@ -809,8 +851,8 @@ module.exports = {
     MAX_FIELDS, MAX_EMBED_TEXT, MAX_MESSAGE_ATTACHMENTS, IMAGE_EXTENSIONS, CROW_CONTROL_BRANDING_COLOR,
     MESSAGE_JSON_FORMAT, MESSAGE_JSON_VERSION, MAX_MESSAGE_JSON_BYTES, INVISIBLE_COLOR_ONLY_FIELD,
     FOOTER_TEXT, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, LOGO_URL, COLOR_NAMES, PROPERTY_LABELS,
-    DraftValidationError, ImportedAttachment, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, EmbedDraft,
-    expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor,
+    DraftValidationError, ImportedAttachment, EmbeddedMessageFile, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, EmbedDraft,
+    messageFileLink, loadEmbeddedMessageFiles, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor,
     logoAttachment, logoFile, isImageAttachment, applyCrowControlBrandingDefaults, draftFromMessage, validateEmbedDraft,
     mediaAttachmentIds, referencedAttachmentIds, relatedAttachmentIdsFromMessage, attachmentIdsReferencedByEmbeds,
     attachmentToFile, readAttachmentBytes, buildNewAttachmentFiles, buildMediaFiles, buildMessageAttachmentFiles,

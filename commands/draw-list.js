@@ -9,7 +9,7 @@ const { randomBytes } = require('node:crypto');
 const { CONFIRM_TIMEOUT, buildDiffLines, previewExpiryLine } = require('./edit_bot_msg.js');
 const {
     CROW_CONTROL_BRANDING_COLOR, LOGO_ATTACHMENT_URL, MAX_MESSAGE_CONTENT, expandLiteralLineBreaks, logoFile,
-    visibleEmbedEditOptions
+    messageFileLink, visibleEmbedEditOptions
 } = require('../features/message-builder/draft.js');
 const { hasAllowedRole, currentMember } = require('../features/message-builder/permissions.js');
 
@@ -20,7 +20,8 @@ const BUTTON_ID = /^draw-list:(confirm|cancel):([0-9a-f]{16})$/;
 const MENTION = /<(@!?|@&|#)(\d{17,20})>/g;
 const TIMESTAMP = /<t:-?\d+(:[A-Za-z])?>/g;
 const LAST_UPDATED_LINE = /Last updated.*<t:-?\d+(?::[A-Za-z])?>/i;
-const DISCORD_ATTACHMENT_URL = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/(\d+)\/\d+\/([^/?#]+)/;
+const EMBED_MEDIA = [['author', 'icon_url', 'author icon'], ['footer', 'icon_url', 'footer icon'],
+    ['image', 'url', 'image'], ['thumbnail', 'url', 'thumbnail']];
 
 const NO_PERMISSION = '### ❌  No permission!';
 const NOT_CONFIGURED = '### ❌  The draw list is not configured.\n' +
@@ -100,36 +101,59 @@ function lastUpdatedIndex(embeds) {
 }
 
 // Discord stores an embed image sent as attachment://name as a CDN link and hides that file from the message.
-// Sending the link back detaches the file, which then shows as a separate image, so files uploaded in this
-// channel are referenced by name again.
-function embedFileReference(url, channelId) {
-    const match = DISCORD_ATTACHMENT_URL.exec(url || '');
-    return match && match[1] === String(channelId) ? 'attachment://' + match[2] : url;
+// Sending the link back detaches the file, which then shows as a separate image, so a file the message still
+// holds is referenced by name again. A file the message no longer holds keeps its link, because attachment://name
+// would remove the image from the embed.
+function embedFileReference(url, channelId, now) {
+    const link = messageFileLink(url, channelId, now);
+    return link?.available ? 'attachment://' + link.filename : url;
 }
 
-function resendableEmbed(embed, channelId) {
+function resendableEmbed(embed, channelId, now) {
     const data = EmbedBuilder.from(embed).toJSON();
-    for (const [part, key] of [['author', 'icon_url'], ['footer', 'icon_url'], ['image', 'url'], ['thumbnail', 'url']]) {
-        if (data[part]?.[key]) data[part] = { ...data[part], [key]: embedFileReference(data[part][key], channelId) };
+    for (const [part, key] of EMBED_MEDIA) {
+        if (data[part]?.[key]) data[part] = { ...data[part], [key]: embedFileReference(data[part][key], channelId, now) };
     }
     return new EmbedBuilder(data);
 }
 
 // Only the timestamps on the "Last updated" line change; every other embed property is sent back as fetched.
-function refreshLastUpdated(embeds, seconds, channelId) {
+function refreshLastUpdated(embeds, now, channelId) {
     const index = lastUpdatedIndex(embeds);
+    const seconds = Math.floor(now / 1000);
     return [...embeds].map((embed, position) => {
-        const builder = resendableEmbed(embed, channelId);
+        const builder = resendableEmbed(embed, channelId, now);
         if (position !== index) return builder;
         return builder.setDescription(embed.description.split('\n').map(line => LAST_UPDATED_LINE.test(line)
             ? line.replace(TIMESTAMP, (_, style = '') => '<t:' + seconds + style + '>') : line).join('\n'));
     });
 }
 
-function previewPayload(ownerId, token, diff, expiresAt) {
+function missingEmbedFiles(embeds, channelId, now) {
+    const labels = new Set();
+    for (const embed of embeds || []) {
+        const data = EmbedBuilder.from(embed).toJSON();
+        for (const [part, key, label] of EMBED_MEDIA) {
+            if (messageFileLink(data[part]?.[key], channelId, now)?.available === false) labels.add(label);
+        }
+    }
+    return [...labels];
+}
+
+function missingFilesNotice(labels) {
+    if (!labels.length) return '';
+    const names = labels.length === 1 ? labels[0] : labels.slice(0, -1).join(', ') + ' and ' + labels.at(-1);
+    return labels.length === 1
+        ? '\n-# - ⚠️ The embed ' + names + ' no longer loads because its uploaded file is gone. ' +
+            'Upload it again with **Edit Bot Embed (Officer)**.'
+        : '\n-# - ⚠️ The embed ' + names + ' no longer load because their uploaded files are gone. ' +
+            'Upload them again with **Edit Bot Embed (Officer)**.';
+}
+
+function previewPayload(ownerId, token, diff, expiresAt, missingFiles = []) {
     return {
         content: '### <@' + ownerId + '>, please review and confirm your changes below.\n\n' +
-            '-# - The **Last updated** timestamp is automatically updated.',
+            '-# - The **Last updated** timestamp is automatically updated.' + missingFilesNotice(missingFiles),
         embeds: [new EmbedBuilder().setColor(CROW_CONTROL_BRANDING_COLOR)
             .setDescription(diff + '\n' + previewExpiryLine(expiresAt))],
         components: [new ActionRowBuilder().addComponents(
@@ -170,7 +194,8 @@ class DrawList {
     async fetchDrawList(client) {
         const channel = await client.channels.fetch(this.channelId);
         if (!channel?.messages?.fetch) throw new Error('The draw list channel cannot hold messages');
-        return { channel, message: await channel.messages.fetch(this.messageId) };
+        // A cached copy can hold embed file links whose signatures expired after the copy was stored.
+        return { channel, message: await channel.messages.fetch({ message: this.messageId, force: true }) };
     }
 
     drawListProblem(client, message) {
@@ -210,7 +235,8 @@ class DrawList {
         const token = randomBytes(8).toString('hex');
         const expiresAt = this.now() + CONFIRM_TIMEOUT;
         const diff = formatChangedLines(groups, labels);
-        const preview = previewPayload(interaction.user.id, token, diff, expiresAt);
+        const preview = previewPayload(interaction.user.id, token, diff, expiresAt,
+            missingEmbedFiles(message.embeds, message.channelId, this.now()));
         this.pruneExpired();
         this.previews.set(token, {
             ownerId: interaction.user.id, content, baseContent, diff, preview, expiresAt, processing: false
@@ -284,7 +310,7 @@ class DrawList {
             try {
                 await message.edit({
                     content: preview.content,
-                    embeds: refreshLastUpdated(message.embeds, Math.floor(this.now() / 1000), message.channelId),
+                    embeds: refreshLastUpdated(message.embeds, this.now(), message.channelId),
                     ...visibleEmbedEditOptions(message)
                 });
             } catch {

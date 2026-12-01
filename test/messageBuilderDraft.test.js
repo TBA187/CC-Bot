@@ -13,7 +13,7 @@ const {
     draftFromMessage, validateEmbedDraft, reconcileEditAttachments, relatedAttachmentIdsFromMessage,
     exportMessageJson, importMessageJson, parseEmbedTimestamp, formatEmbedTimestamp,
     normalizeEmbedColor, expandLiteralLineBreaks, expandFieldSpacingEscapes,
-    readAttachmentBytes, populatedEmbedProperties, formatEmbedChanges, brandedEditAttachments
+    readAttachmentBytes, populatedEmbedProperties, formatEmbedChanges, brandedEditAttachments, loadEmbeddedMessageFiles
 } = require('../features/message-builder/draft.js');
 
 function attachment(id, name, data = Buffer.from('attachment'), contentType = 'image/png') {
@@ -160,6 +160,63 @@ test('edit reconciliation removes deleted media but keeps unrelated and secondar
     const logo = attachment('12', LOGO_FILENAME);
     const branded = message('', [new EmbedBuilder({ title: 'Existing', footer: { text: FOOTER_TEXT, icon_url: LOGO_URL } })], [logo]);
     assert.deepEqual(relatedAttachmentIdsFromMessage(branded, draftFromMessage(branded)), new Set(['12']));
+});
+
+const FILE_CHECK_TIME = Date.UTC(2026, 11, 1, 12, 0, 0);
+// Discord omits files shown only inside an embed from message.attachments and returns signed links to them.
+function embedFileLink(channelId, fileId, name, expiresAt) {
+    return 'https://cdn.discordapp.com/attachments/' + channelId + '/' + fileId + '/' + name +
+        '?ex=' + Math.floor(expiresAt / 1000).toString(16) + '&is=1&hm=abc&';
+}
+
+test('files shown only inside an embed stay uploads that are read once and uploaded again', async t => {
+    const author = embedFileLink('555', '901', 'embed-author-icon-1.png', FILE_CHECK_TIME + 60_000);
+    const logo = embedFileLink('555', '902', LOGO_FILENAME, FILE_CHECK_TIME + 3_600_000);
+    const gone = embedFileLink('555', '903', 'banner.png', FILE_CHECK_TIME - 1);
+    const embed = new EmbedBuilder({ title: 'Existing', author: { name: 'Author', icon_url: author },
+        thumbnail: { url: logo }, image: { url: gone }, footer: { text: FOOTER_TEXT, icon_url: logo } });
+    const original = { channelId: '555', content: '', embeds: [embed], attachments: new Collection() };
+    const draft = draftFromMessage(original, { now: FILE_CHECK_TIME });
+    assert.equal(draft.authorIcon.inputUrl, 'attachment://embed-author-icon-1.png');
+    assert.equal(draft.authorIcon.sourceLabel, 'Upload: embed-author-icon-1.png');
+    assert.equal(draft.thumbnail.attachment, draft.footerIcon.attachment);
+    assert.equal(draft.crowControlBranding, true);
+    assert.equal(draft.image.attachment, null);
+    assert.equal(draft.image.url, gone);
+    assert.deepEqual(validateEmbedDraft(draft), []);
+    assert.deepEqual(draft.toEmbedDict().footer, { text: FOOTER_TEXT, icon_url: 'attachment://' + LOGO_FILENAME });
+
+    for (const url of [embedFileLink('777', '904', 'other.png', FILE_CHECK_TIME + 3_600_000),
+        embedFileLink('555', '905', 'notes.txt', FILE_CHECK_TIME + 3_600_000), 'https://example.com/banner.png']) {
+        const linked = draftFromMessage({ ...original, embeds: [new EmbedBuilder({ image: { url } })] }, { now: FILE_CHECK_TIME });
+        assert.equal(linked.image.attachment, null);
+        assert.equal(linked.image.url, url);
+    }
+
+    const downloads = [];
+    t.mock.method(globalThis, 'fetch', async url => {
+        downloads.push(url);
+        return new Response('bytes of ' + new URL(url).pathname.split('/').at(-1));
+    });
+    await loadEmbeddedMessageFiles(draft);
+    const files = await buildMediaFiles(draft);
+    assert.deepEqual(files.map(file => [file.name, file.attachment.toString()]), [
+        ['embed-author-icon-1.png', 'bytes of embed-author-icon-1.png'], [LOGO_FILENAME, 'bytes of ' + LOGO_FILENAME]
+    ]);
+    await buildMediaFiles(draft);
+    assert.deepEqual(downloads, [author, logo]);
+});
+
+test('an embed file that cannot be read stays a link so the builder still opens', async t => {
+    const link = embedFileLink('555', '901', 'embed-image-1.png', FILE_CHECK_TIME + 60_000);
+    const draft = draftFromMessage({ channelId: '555', content: '', embeds: [new EmbedBuilder({ image: { url: link } })],
+        attachments: new Collection() }, { now: FILE_CHECK_TIME });
+    assert.equal(draft.image.inputUrl, 'attachment://embed-image-1.png');
+    t.mock.method(globalThis, 'fetch', async () => new Response('gone', { status: 404 }));
+    await loadEmbeddedMessageFiles(draft);
+    assert.equal(draft.image.attachment, null);
+    assert.equal(draft.image.url, link);
+    assert.deepEqual(await buildMediaFiles(draft), []);
 });
 
 test('JSON exports round-trip binary files, all draft properties and extra embeds', async () => {

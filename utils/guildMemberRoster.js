@@ -56,7 +56,7 @@ async function fetchGuildMemberRoster(guild, { signal } = {}) {
         pendingRosters.set(guild, request);
     }
     request.consumers++;
-    // One cancelled caller must not interrupt another feature's member load.
+    // One canceled caller must not interrupt another feature's member load.
     return abortable(request.promise, { signal }).finally(() => {
         if (--request.consumers === 0) {
             request.controller.abort();

@@ -123,6 +123,13 @@ test('the editor denies other roles and blocked channels before fetching', async
     }
 });
 
+test('the slash editor cooldown answers privately without fetching', async () => {
+    const state = fixture('officer-role', { onCooldown: () => true });
+    state.interaction.client.channels.fetch = () => assert.fail('Must not fetch');
+    await state.command.handleSlash(state.interaction);
+    assert.deepEqual(state.calls, [['reply', { content: '⏳ Slow down!', flags: MessageFlags.Ephemeral }]]);
+});
+
 test('confirmation preserves old content when empty and appends below trimmed old content', async () => {
     for (const [append, content, expected] of [
         ['N', '', 'Old text  \n'], ['Y', '', 'Old text\n'],
@@ -166,7 +173,7 @@ test('parallel confirmation previews remain independent and only their owner can
     assert.equal(state.calls.at(-1)[1].content, '### ❌  No permission!');
     assert.equal(state.interaction.client.editCache.size, 2);
     await state.command.handleButton({ ...state.interaction, customId: secondCancel });
-    assert.equal(state.calls.at(-1)[1].content, '### ❌  Edit cancelled.');
+    assert.equal(state.calls.at(-1)[1].content, '### ❌  Edit canceled.');
     assert.equal(state.interaction.client.editCache.size, 1);
     await state.command.handleButton({ ...state.interaction, customId: firstId });
     assert.equal(state.calls.find(([type]) => type === 'edit-message')[1].content, 'First');

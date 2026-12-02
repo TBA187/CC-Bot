@@ -74,7 +74,7 @@ test('timeout application, extensions, shortening and removal use matching audit
         assert.doesNotMatch(embed.description, /Discord Member Count|User Details/);
     }
     await f.advance(200000);
-    assert.equal(f.sent.length, 4, 'cancelled countdowns must not announce expiry');
+    assert.equal(f.sent.length, 4, 'canceled countdowns must not announce expiry');
 });
 
 test('countdown expiry and a matching gateway timestamp clear produce one automatic expiry', async t => {

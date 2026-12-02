@@ -540,6 +540,6 @@ test('deleting a giveaway with a pending announcement clears its delivery alert'
     await command.delete(interaction);
     assert.match(replies[0], /^Deleted \*\*/);
     assert.deepEqual(logs.filter(message => message.includes('winner announcement')),
-        ['[CC LOG] Giveaway deleted-while-pending winner announcement cancelled because the giveaway was deleted.']);
+        ['[CC LOG] Giveaway deleted-while-pending winner announcement canceled because the giveaway was deleted.']);
     assert.deepEqual(await f.store.listDueGiveaways(), []);
 });

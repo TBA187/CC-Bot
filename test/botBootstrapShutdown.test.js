@@ -1,4 +1,4 @@
-// Check that cancelling startup prevents the bot from logging in or starting tasks.
+// Check that canceling startup prevents the bot from logging in or starting tasks.
 'use strict';
 
 const test = require('node:test');
@@ -87,6 +87,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
         './features/pvp-scouting/ScoutRosterStore.js': { ScoutRosterStore: FakeStore },
         './features/pvp-scouting/ScoutAuditLogger.js': { ScoutAuditLogger: class { async flush() {} } },
         './utils/jsonFile.js': { writeJsonIfChanged() {} },
+        './utils/interactionFeedback.js': { privateFeedback: async () => {} },
         './utils/xpStore.js': { XpStore: FakeXpStore },
         './utils/xpEngine.js': { configureXpRecovery() {} },
         './utils/xpDbHelper.js': { fetchSpecialTracks: async () => { calls.push('XP track load'); return []; } },

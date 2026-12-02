@@ -234,9 +234,9 @@ class PvpChallengeKing {
             }
 
             if (action === 'no') {
-                console.log(`Challenger cancelled PvP King challenge: ${interaction.user.displayName} against ${kingId}`);
+                console.log(`Challenger canceled PvP King challenge: ${interaction.user.displayName} against ${kingId}`);
                 return interaction.editReply({
-                    content: "### ❌  Challenge cancelled.",
+                    content: "### ❌  Challenge canceled.",
                     components: []
                 });
             }

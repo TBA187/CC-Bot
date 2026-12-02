@@ -2,7 +2,7 @@
 'use strict';
 
 function shutdownError() {
-    return Object.assign(new Error('Bot startup or background work was cancelled for shutdown.'), {
+    return Object.assign(new Error('Bot startup or background work was canceled for shutdown.'), {
         code: 'BOT_SHUTTING_DOWN'
     });
 }

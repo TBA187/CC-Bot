@@ -58,7 +58,7 @@ const STATUS_EVENTS = [
     // Announcements retry every minute; alert only when one is still waiting after 10 minutes.
     { key: 'discord:giveaway-delivery', component: 'Giveaways', delayMs: 10 * 60_000,
         warning: /^\[CC LOG\] Giveaway \S+ winner announcement is pending\b/u,
-        recovery: /^\[CC LOG\] Giveaway \S+ winner announcement (?:delivered|cancelled)\b/u }
+        recovery: /^\[CC LOG\] Giveaway \S+ winner announcement (?:delivered|canceled)\b/u }
 // PRO forum, MySQL and Discord connection outages usually clear up on their own, so they alert only when
 // they last longer than these delays. Memory pressure waits one minute because OCR helper spikes are
 // released within seconds.

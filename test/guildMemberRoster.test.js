@@ -153,13 +153,13 @@ test('different guilds load independently', async () => {
     waiting.resolve(page(1, 1)); await first;
 });
 
-test('an already cancelled caller does not start any member requests', async () => {
+test('an already canceled caller does not start any member requests', async () => {
     const controller = new AbortController(); controller.abort();
-    const guild = restGuild(() => assert.fail('Cancelled request'));
+    const guild = restGuild(() => assert.fail('Canceled request'));
     await assert.rejects(fetchGuildMemberRoster(guild, { signal: controller.signal }), { code: 'BOT_SHUTTING_DOWN' });
 });
 
-test('cancelling one feature does not cancel the roster needed by another', async () => {
+test('canceling one feature does not cancel the roster needed by another', async () => {
     const pending = deferred(), controller = new AbortController(); let calls = 0;
     const guild = restGuild(() => { calls++; return pending.promise; });
     const cancelled = fetchGuildMemberRoster(guild, { signal: controller.signal });
@@ -170,7 +170,7 @@ test('cancelling one feature does not cancel the roster needed by another', asyn
     assert.equal((await active).size, 1); assert.equal(calls, 1);
 });
 
-test('cancelling all consumers stops pagination and a later caller starts a fresh load', async () => {
+test('canceling all consumers stops pagination and a later caller starts a fresh load', async () => {
     const pending = deferred(), controller = new AbortController(); let calls = 0;
     let load = () => { calls++; return pending.promise; };
     const guild = restGuild(options => load(options));

@@ -417,7 +417,7 @@ test('failed alert delivery retries with the same nonce, then recovery replies t
     }
 });
 
-test('pending recovery replies are cancelled at shutdown', async () => {
+test('pending recovery replies are canceled at shutdown', async () => {
     let finish;
     const sent = [], pending = new Promise(resolve => { finish = resolve; });
     const f = fixture({ send: event => { sent.push(event); return pending; } });
@@ -499,7 +499,7 @@ test('each pending giveaway announcement keeps its own 10-minute alert and recov
     assert.equal(f.logger.incidents.active.has('discord:giveaway-delivery:giveaway_b'), true);
     await f.clock.advance(5 * 60_000);
     assert.equal(f.sent[2].statusKey, 'discord:giveaway-delivery:giveaway_b');
-    f.consoleObject.log('[CC LOG] Giveaway giveaway_b winner announcement cancelled because the giveaway was deleted.'); await settle();
+    f.consoleObject.log('[CC LOG] Giveaway giveaway_b winner announcement canceled because the giveaway was deleted.'); await settle();
     assert.equal(f.sent[3].replyTo, 'message-3');
     f.consoleObject.warn(pending('giveaway_c'));
     await f.clock.advance(10 * 60_000 - 1);

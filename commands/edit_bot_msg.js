@@ -171,7 +171,7 @@ class EditBotMsg {
     }
 
     async handleSlash(interaction) {
-        if (this.onCooldown(interaction.user.id, 'edit_msg', 2)) return interaction.reply('⏳ Slow down!');
+        if (this.onCooldown(interaction.user.id, 'edit_msg', 2)) return interaction.reply({ content: '⏳ Slow down!', flags: MessageFlags.Ephemeral });
         if (await this.denyIfUnauthorized(interaction)) return;
         const channelId = interaction.options.getString('channel_id');
         const messageId = interaction.options.getString('message_id');
@@ -294,7 +294,7 @@ class EditBotMsg {
         cache.processing = true;
         try {
             if (isCancel) {
-                await interaction.update({ content: '### ❌  Edit cancelled.', components: [] });
+                await interaction.update({ content: '### ❌  Edit canceled.', components: [] });
                 cacheMap.delete(confirmId);
                 return true;
             }

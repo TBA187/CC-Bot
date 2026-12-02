@@ -411,7 +411,7 @@ module.exports = {
         if (oldExpiry === newExpiry) return;
 
         // Update state before any I/O; a delayed application log must never recreate
-        // a countdown that a newer removal or duration change already cancelled.
+        // a countdown that a newer removal or duration change already canceled.
         if (newExpiry > eventTime) scheduleTimeoutExpiry(newMember, logChannelID, newExpiry);
         else clearTimeoutTimer(newMember);
 

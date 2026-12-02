@@ -263,7 +263,7 @@ class LevelAdmin {
 
         if (action === 'cancel') {
             await interaction.update({
-                content: 'Cancelled. No level changes were made.',
+                content: 'Canceled. No level changes were made.',
                 embeds: [],
                 components: []
             });

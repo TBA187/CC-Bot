@@ -388,11 +388,11 @@ test('a scam post takes no followers, whether it is stored as one or its page no
     const service = new AuctionFollowService({ store: f.store, notifier: f.notifier,
         fetchAuction: async id => { fetched++; return structuredClone(f.auctions.get(id)); } });
     f.auctions.get('101').description = 'Courtyard.io support: 1-855-917-1234';
-    assert.deepEqual(await service.follow('101', '111', 'message-101'), { unavailable: true, removed: true });
+    assert.deepEqual(await service.follow('101', '111', 'message-101'), { unavailable: true, removed: true, scam: true });
     assert.equal((await f.record('101')).follow, undefined);
     assert.equal(fetched, 1);
     await f.store.update(data => { data.tracked['202'].auction.title = 'Cash App help 855>>917<<1234'; });
-    assert.deepEqual(await service.follow('202', '111', 'message-202'), { unavailable: true, removed: true });
+    assert.deepEqual(await service.follow('202', '111', 'message-202'), { unavailable: true, removed: true, scam: true });
     assert.equal(fetched, 1, 'a stored scam is answered without a forum request');
     assert.equal((await f.record('202')).follow, undefined);
 });

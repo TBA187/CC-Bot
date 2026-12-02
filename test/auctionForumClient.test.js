@@ -154,6 +154,23 @@ test('requests follow only bounded same-origin redirects and require HTML', asyn
     await assert.rejects(oversized.fetchAuction('14702'), /size limit/);
 });
 
+test('an image check asks the forum for headers only and counts only 404 and 410 as deleted', async () => {
+    const image = 'https://pokemonrevolution.net/forum/uploads/monthly_2026_11/first.png';
+    const requests = [];
+    const checked = status => new AuctionForumClient({ fetch: async (url, options) => {
+        requests.push({ url, method: options.method, accept: options.headers.accept });
+        return new Response(null, { status, headers: { 'content-type': status === 200 ? 'image/png' : 'text/html' } });
+    } });
+    assert.equal(await checked(200).imageDeleted(image), false);
+    assert.deepEqual(requests[0], { url: image, method: 'HEAD', accept: 'image/*' });
+    assert.equal(await checked(404).imageDeleted(image), true);
+    assert.equal(await checked(410).imageDeleted(image), true);
+    await assert.rejects(checked(403).imageDeleted(image), error => error instanceof AuctionForumRequestError && error.status === 403);
+    await assert.rejects(checked(503).imageDeleted(image), error => error.status === 503);
+    await assert.rejects(checked(404).imageDeleted('https://example.com/forum/uploads/first.png'), TypeError);
+    assert.equal(requests.length, 5);
+});
+
 test('forum requests cancel on shutdown and distinguish request timeouts', async t => {
     const started = Promise.withResolvers();
     const client = new AuctionForumClient({ fetch: async (_url, { signal }) => {

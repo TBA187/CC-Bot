@@ -569,6 +569,91 @@ test('a temporary forum failure does not mark a tracked auction unavailable', as
     assert.equal((await f.store.getAuctionRecord('11')).auction.status, 'Active');
 });
 
+const FORUM_UPLOADS = 'https://pokemonrevolution.net/forum/uploads/monthly_2026_11/';
+
+async function unavailableImageFixture(t, imageUrls) {
+    const f = fixture(t);
+    f.now = Date.now();
+    f.monitor.clock = () => f.now;
+    f.pages.set(1, ['10']);
+    await f.monitor.runOnce();
+    f.pages.set(1, ['11', '10']);
+    f.auctions.set('11', { id: '11', status: 'Active', bids: [], imageUrls });
+    await f.monitor.runOnce();
+    f.fetchAuction = f.monitor.forumClient.fetchAuction;
+    f.monitor.forumClient.fetchAuction = async () => { throw new AuctionForumRequestError('page missing', { status: 404 }); };
+    f.checked = [];
+    f.deleted = new Set();
+    f.monitor.forumClient.imageDeleted = async image => { f.checked.push(image); return f.deleted.has(image); };
+    f.check = async () => {
+        await f.monitor.runOnce();
+        f.now = Math.max(f.monitor.nextAttemptAt, f.monitor.itemFailures.get('refresh 11')?.nextAttemptAt || 0);
+    };
+    return f;
+}
+
+test('images the forum deleted with a post leave its card, and later deletions are found while the page stays unavailable', async t => {
+    const images = [`${FORUM_UPLOADS}a.png`, 'https://wiki.pokemonrevolution.net/b.png', `${FORUM_UPLOADS}c.png`];
+    const f = await unavailableImageFixture(t, images);
+    f.deleted.add(images[0]);
+    await f.check();
+    assert.deepEqual(f.checked, [images[0], images[2]]);
+    assert.equal(f.edited.length, 1);
+    assert.equal(f.edited[0][1].status, 'Unavailable');
+    assert.deepEqual(f.edited[0][1].deletedImageUrls, [images[0]]);
+    assert.deepEqual((await f.store.getAuctionRecord('11')).auction.deletedImageUrls, [images[0]]);
+
+    await f.check();
+    assert.deepEqual(f.checked.slice(2), [images[2]]);
+    assert.equal(f.edited.length, 1);
+
+    f.deleted.add(images[2]);
+    await f.check();
+    assert.equal(f.edited.length, 2);
+    assert.deepEqual(f.edited[1][1].deletedImageUrls, [images[0], images[2]]);
+    assert.equal(f.edited[1][1].unavailableSince, f.edited[0][1].unavailableSince);
+
+    await f.check();
+    assert.equal(f.checked.length, 4);
+    assert.equal(f.edited.length, 2);
+
+    f.monitor.forumClient.fetchAuction = f.fetchAuction;
+    await f.check();
+    const restored = (await f.store.getAuctionRecord('11')).auction;
+    assert.equal(restored.status, 'Active');
+    assert.equal(restored.deletedImageUrls, undefined);
+    assert.equal(f.edited[2][1].deletedImageUrls, undefined);
+});
+
+test('an image check waits out a forum outage, and an image the forum refuses for another reason stays on the card', async t => {
+    const warnings = [];
+    t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
+    const images = [`${FORUM_UPLOADS}a.png`, `${FORUM_UPLOADS}b.png`];
+    const f = await unavailableImageFixture(t, images);
+    f.monitor.forumClient.imageDeleted = async () => { throw new AuctionForumRequestError('forum busy', { status: 503 }); };
+    assert.equal(await f.monitor.runOnce(), false);
+    assert.match(warnings[0], /PRO auction monitor is unavailable/);
+    assert.equal(f.edited.length, 0);
+    assert.equal((await f.store.getAuctionRecord('11')).auction.sourceUnavailable, undefined);
+
+    f.now = f.monitor.nextAttemptAt;
+    f.monitor.forumClient.imageDeleted = async image => {
+        if (image === images[0]) throw new AuctionForumRequestError('forbidden', { status: 403 });
+        return true;
+    };
+    assert.equal(await f.monitor.runOnce(), true);
+    assert.equal(f.edited.length, 1);
+    assert.deepEqual((await f.store.getAuctionRecord('11')).auction.deletedImageUrls, [images[1]]);
+});
+
+test('the images of an unavailable auction whose card is missing are not checked', async t => {
+    const f = await unavailableImageFixture(t, [`${FORUM_UPLOADS}a.png`]);
+    await f.store.update(data => { data.tracked['11'].messageMissing = true; });
+    assert.equal(await f.monitor.refreshAuction('11', 'refresh 11'), false);
+    assert.deepEqual(f.checked, []);
+    assert.equal((await f.store.getAuctionRecord('11')).auction.sourceUnavailable, true);
+});
+
 test('persists pending deliveries, retries failures, and edits changed auctions', async t => {
     const f = fixture(t);
     f.pages.set(1, ['10']);
@@ -1208,7 +1293,7 @@ test('a deleted post without followers ignores card changes but is checked when 
     assert.deepEqual(f.edited, []);
 });
 
-test('ended and unavailable records leave storage 30 days later, active ones stay, and Discord is untouched', async t => {
+test('ended records leave storage 30 days later and unavailable ones 7 days later, active ones stay, and Discord is untouched', async t => {
     const now = Date.UTC(2026, 10, 12);
     const f = scheduleFixture(t, now);
     const daysAgo = days => new Date(now - days * DAY).toISOString();
@@ -1217,25 +1302,31 @@ test('ended and unavailable records leave storage 30 days later, active ones sta
         12: { messageId: '2', auction: { id: '12', status: 'Ended', endedAt: daysAgo(29) } },
         13: { messageId: '3', auction: { id: '13', status: 'Ended', endsAt: daysAgo(31) } },
         14: { messageId: '4', auction: { id: '14', status: 'Ended' } },
-        15: { messageId: '5', auction: { id: '15', status: 'Unavailable', sourceUnavailable: true, unavailableSince: daysAgo(30) } },
+        15: { messageId: '5', auction: { id: '15', status: 'Unavailable', sourceUnavailable: true, unavailableSince: daysAgo(7) } },
         16: { messageId: '6', auction: { id: '16', status: 'Unavailable', sourceUnavailable: true } },
         17: { messageId: '7', auction: { id: '17', status: 'Active', bids: [] } },
-        18: { messageId: '8', auction: { id: '18', status: 'Ended', endedAt: daysAgo(-100), endedObservedAt: 'invalid' } }
+        18: { messageId: '8', auction: { id: '18', status: 'Ended', endedAt: daysAgo(-100), endedObservedAt: 'invalid' } },
+        19: { messageId: '9', auction: { id: '19', status: 'Ended', endedAt: daysAgo(8) } },
+        20: { messageId: '10', auction: { id: '20', status: 'Unavailable', sourceUnavailable: true, unavailableSince: daysAgo(6) } }
     });
     const logs = [];
     t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
     await f.monitor.pruneStale();
     let state = await f.store.getState();
-    assert.deepEqual(Object.keys(state.tracked), ['12', '14', '16', '17', '18']);
+    assert.deepEqual(Object.keys(state.tracked), ['12', '14', '16', '17', '18', '19', '20'], 'an auction ended 8 days ago is kept');
     assert.equal(state.tracked['14'].auction.endedObservedAt, new Date(now).toISOString());
     assert.equal(state.tracked['16'].auction.unavailableSince, new Date(now).toISOString());
     assert.equal(state.tracked['18'].auction.endedObservedAt, new Date(now).toISOString(), 'invalid or future times are replaced');
-    assert.ok(logs.includes('[CC LOG] Removed 3 stale PRO auction records (ended or unavailable for more than 30 days).'));
+    assert.ok(logs.includes('[CC LOG] Removed 3 stale PRO auction records (ended for more than 30 days or unavailable for more than 7 days).'));
     f.setNow(now + DAY);
     await f.monitor.pruneStale();
     state = await f.store.getState();
-    assert.deepEqual(Object.keys(state.tracked), ['14', '16', '17', '18'], 'a record ended 29 days ago leaves one day later');
+    assert.deepEqual(Object.keys(state.tracked), ['14', '16', '17', '18', '19'],
+        'records ended 29 days ago or unavailable for 6 days leave one day later');
     assert.equal(state.tracked['14'].auction.endedObservedAt, new Date(now).toISOString(), 'a stamp is set only once');
+    f.setNow(now + 7 * DAY);
+    await f.monitor.pruneStale();
+    assert.deepEqual(Object.keys((await f.store.getState()).tracked), ['14', '17', '18', '19'], 'a stamped unavailable record leaves 7 days later');
     f.setNow(now + 30 * DAY);
     await f.monitor.pruneStale();
     assert.deepEqual(Object.keys((await f.store.getState()).tracked), ['17'], 'active auctions are never removed');
@@ -1261,7 +1352,7 @@ test('a missing forum page records when it became unavailable and a returning pa
     assert.equal(auction.unavailableSince, undefined);
 });
 
-test('a queued announcement whose forum page stays missing is dropped after 30 days without posting', async t => {
+test('a queued announcement whose forum page stays missing is dropped after 7 days without posting', async t => {
     const now = Date.UTC(2026, 10, 12);
     const f = scheduleFixture(t, now);
     await f.store.update(data => {
@@ -1287,15 +1378,15 @@ test('a queued announcement whose forum page stays missing is dropped after 30 d
     await deliver();
     const logs = [];
     t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
-    f.setNow(now + 30 * DAY);
+    f.setNow(now + 7 * DAY);
     await f.monitor.pruneStale();
-    assert.ok((await f.store.getState()).pending['11'], 'kept until 30 days after the latest mark');
-    f.setNow(now + 31 * DAY);
+    assert.ok((await f.store.getState()).pending['11'], 'kept until 7 days after the latest mark');
+    f.setNow(now + 8 * DAY);
     await f.monitor.pruneStale();
     const state = await f.store.getState();
     assert.deepEqual(state.pending, {});
     assert.deepEqual(state.pendingOrder, []);
-    assert.ok(logs.includes('[CC LOG] Dropped 1 queued PRO auction announcement whose forum page stayed unavailable for 30 days.'));
+    assert.ok(logs.includes('[CC LOG] Dropped 1 queued PRO auction announcement whose forum page stayed unavailable for 7 days.'));
     assert.deepEqual(f.sent, []);
 });
 

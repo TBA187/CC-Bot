@@ -83,7 +83,7 @@ Renaming a forum topic changes its URL address, and the forum redirects the old 
 
 The PRO Auction Trade Zone monitor uses `auctionChannelID` and checks the first active and inactive listing pages for new auctions about every 90 seconds; each scan attempts up to five announcements. The first start with empty storage records a silent baseline. After a restart, the ten newest auctions posted while the bot was offline are announced and older ones are skipped.
 Announced auctions are rechecked in the background, more often while followed or right after their countdown ends, and their announcements are updated when the auction changes.
-Auction records leave storage 30 days after the auction ends or its forum page disappears; the Discord posts stay.
+Auction records leave storage 30 days after the auction ends, or 7 days after its forum page disappears. Only the MySQL rows and the recovery file are cleared; the Discord posts stay.
 Posts whose title or description lists a US toll-free phone number, as fake support posts do, are never announced, and an announcement whose post shows one is deleted along with its record and follows.
 
 Members can follow multiple auctions to receive DMs for new valid bids detected after subscribing. Rapid bids for the same auction within a 90-second burst are grouped into one DM showing the newest five, with a Bid History button when the group contains more than five bids; different auctions stay separate. DM notifications stop when the auction ends or the member unfollows. Members whose DMs are unavailable are unfollowed automatically.

@@ -100,6 +100,34 @@ test('announcement mentions only the configured role and links the channel', () 
     assert.match(payload.content, /Follow.*receive notifications for new bids/);
     assert.doesNotMatch(payload.content, /Coming soon/);
     assert.deepEqual(payload.allowedMentions, { parse: [], roles: ['1537991574162640906'] });
+    assert.equal(payload.content.split('\n').slice(1).join('\n'),
+        '-# **•**  Get notified about new auctions by selecting the `@PRO Auctions 🔔` role in <#1184121209609269409>\n'
+        + '-# **•**  Click the 🔔 **Follow** button on an auction to receive notifications for new bids.');
+    const instant = buildAuctionPayload(sample({ status: 'Instant Price' }), { proAuctionsRoleID: '1537991574162640906' });
+    assert.match(instant.content, /^<@&1537991574162640906> There's a new auction/);
+    assert.ok(instant.components[0].toJSON().components.some(item => item.label === 'Follow'));
+});
+
+test('a card that is no longer live states its outcome instead of the announcement and has no Follow button', () => {
+    const config = { proAuctionsRoleID: '1537991574162640906', selfRoleChannelID: '1184121209609269409' };
+    const endedAt = '2026-11-13T01:25:00.000Z', seconds = Date.parse(endedAt) / 1000;
+    const cases = [
+        [{ status: 'Ended', endedAt }, `**Auction ended: <t:${seconds}:R> (<t:${seconds}:F>)**`],
+        [{ status: 'Ended', endedAt: null }, '**Auction ended**'],
+        [{ status: 'Sold', endedAt }, `**Auction ended: <t:${seconds}:R> (<t:${seconds}:F>)**`],
+        [{ status: 'Closed' }, '**Auction closed**'],
+        [{ status: 'Expired', endedAt }, `**Auction expired: <t:${seconds}:R> (<t:${seconds}:F>)**`],
+        [{ status: 'Canceled' }, '**Auction canceled**'],
+        [{ status: 'Unavailable', sourceUnavailable: true }, '**Auction unavailable: the forum page has been removed**'],
+        [{ status: 'Paused' }, '**Auction status: Paused**'],
+        [{ status: '' }, '**Auction status unavailable**']
+    ];
+    for (const [overrides, content] of cases) {
+        const payload = buildAuctionPayload(sample(overrides), config);
+        assert.equal(payload.content, content);
+        assert.deepEqual(payload.allowedMentions, { parse: [] });
+        assert.deepEqual(payload.components[0].toJSON().components.map(item => item.label), ['View Auction', 'More Images']);
+    }
 });
 
 test('all auction controls fit Discord rows in the requested order', () => {
@@ -125,7 +153,40 @@ test('completed sales and bid labels stay visible', () => {
 test('unavailable listings explain that displayed details may be stale', () => {
     const embed = buildAuctionPayload(sample({ status: 'Unavailable', sourceUnavailable: true })).embeds[0].toJSON();
     assert.equal(embed.fields.find(field => field.name === 'Status').value, 'Unavailable');
-    assert.match(embed.description, /last known values/);
+    assert.ok(embed.description.endsWith('\n\n⚠️ **The forum page is unavailable. Details below are the last known values.**'));
+});
+
+test('images deleted from the forum leave the card, the image page and bid DMs, and the card says how many are gone', () => {
+    const images = ['https://example.com/1.png', 'https://example.com/2.png', 'https://example.com/3.png'];
+    const card = overrides => {
+        const payload = buildAuctionPayload(sample({ status: 'Unavailable', sourceUnavailable: true, ...overrides }));
+        const embed = payload.embeds[0].toJSON();
+        return { image: embed.image?.url, last: embed.fields.at(-1), buttons: payload.components[0].toJSON().components.map(item => item.label) };
+    };
+
+    const one = card({ imageUrls: [images[0]], deletedImageUrls: [images[0]] });
+    assert.equal(one.image, undefined);
+    assert.deepEqual(one.last, { name: ' ', value: '*The auction image has been deleted from the PRO forum.*', inline: false });
+    assert.deepEqual(one.buttons, ['View Auction']);
+
+    const all = card({ imageUrls: images.slice(0, 2), deletedImageUrls: images.slice(0, 2) });
+    assert.equal(all.image, undefined);
+    assert.equal(all.last.value, '*The auction images have been deleted from the PRO forum.*');
+    assert.deepEqual(all.buttons, ['View Auction']);
+
+    const some = card({ imageUrls: images, deletedImageUrls: [images[0]] });
+    assert.equal(some.image, images[1]);
+    assert.equal(some.last.value, '-# **2** attached images. Click 🖼️ **More Images** to view all.\n'
+        + '*1 of the 3 auction images has been deleted from the PRO forum.*');
+    assert.deepEqual(some.buttons, ['View Auction', 'More Images']);
+    assert.equal(card({ imageUrls: images, deletedImageUrls: images.slice(1) }).last.value,
+        '*2 of the 3 auction images have been deleted from the PRO forum.*');
+
+    const gallery = privatePage('images', sample({ imageUrls: images, deletedImageUrls: [images[0]] }), 0).components[0].toJSON();
+    assert.deepEqual(gallery.components.find(item => item.type === ComponentType.MediaGallery).items.map(item => item.media.url), images.slice(1));
+    const dm = buildBidNotificationPayload({ auction: sample({ imageUrls: images, deletedImageUrls: [images[0]] }),
+        bid: { bidder: { name: 'Bidder' }, amount: '200.000', time: '2026-11-04 00:30:00' } }, '111');
+    assert.equal(dm.embeds[0].toJSON().thumbnail.url, images[1]);
 });
 
 test('active offers and completed auction winners use consistent linked buyer fields', () => {
@@ -1003,13 +1064,16 @@ test('new announcements notify only the configured role and subsequent edits do 
     assert.match(edited.content, /^<@&1537991574162640906>/);
 });
 
+const FORUM_LINE = 'Open its forum page for details: [**Open PRO forum page**](<https://pokemonrevolution.net/forum/trade/14702/>)';
+
 test('following an auction whose record was removed after it ended points to the forum page', async () => {
     const replies = [];
     const removed = { async follow() { return { unavailable: true, removed: true }; } };
     const channel = { customId: 'auction:follow:14702:0', channelId: '555', guildId: '444', user: { id: '111' },
         message: { id: '333', flags: { has: () => false } }, async deferReply() {}, async editReply(payload) { replies.push(payload); } };
     await handleAuctionButton(channel, { channelId: '555', guildId: '444', getAuctionRecord: async () => null, followService: removed });
-    assert.equal(replies[0].content, 'This auction is no longer available. Open its forum page for details.');
+    assert.equal(replies[0].content, `This auction is no longer available.\n${FORUM_LINE}\n`
+        + '- [**Jump to message** ↗️](<https://discord.com/channels/444/555/333>)');
     assert.deepEqual(replies[0].components, []);
     const followUps = [];
     const dm = { customId: 'auction:dm-follow:14702:111', user: { id: '111' }, channel: { type: ChannelType.DM },
@@ -1019,7 +1083,80 @@ test('following an auction whose record was removed after it ended points to the
         }; } } }, message: { author: { id: '222' }, components: [] },
         async deferUpdate() {}, async editReply() { assert.fail('the DM controls stay unchanged'); }, async followUp(payload) { followUps.push(payload); } };
     await handleAuctionButton(dm, { channelId: '555', guildId: '444', getAuctionRecord: async () => null, followService: removed });
-    assert.equal(followUps[0].content, 'This auction is no longer available. Open its forum page for details.');
+    assert.equal(followUps[0].content, `This auction is no longer available.\n${FORUM_LINE}`);
+});
+
+const NOTICE_TIME = Date.parse('2026-12-01T12:00:00Z');
+const removedCard = overrides => ({ id: '789', author: { id: '222' }, channelId: '555',
+    embeds: buildAuctionPayload(sample(overrides)).embeds, flags: { has: () => false } });
+const CARD_JUMP = '- [**Jump to message** ↗️](<https://discord.com/channels/444/555/789>)';
+
+test('a removed auction explains from its card how it left, with the day count when the card shows the end time', async () => {
+    const cases = [
+        [{ status: 'Ended', endedAt: new Date(NOTICE_TIME - 40 * 86_400_000 - 3_600_000).toISOString() },
+            `This auction ended **40 days** ago and is no longer available.\n${FORUM_LINE}`],
+        [{ status: 'Ended', endedAt: new Date(NOTICE_TIME - 86_400_000).toISOString() },
+            `This auction ended **1 day** ago and is no longer available.\n${FORUM_LINE}`],
+        [{ status: 'Ended', endedAt: null }, `This auction ended over 30 days ago and is no longer available.\n${FORUM_LINE}`],
+        [{ status: 'Canceled', endedAt: null }, `This auction was canceled over 30 days ago and is no longer available.\n${FORUM_LINE}`],
+        [{ status: 'Unavailable', sourceUnavailable: true }, 'This auction was removed from the PRO forum over 7 days ago and is no longer available.'],
+        [{}, `This auction is no longer available.\n${FORUM_LINE}`]
+    ];
+    for (const [overrides, expected] of cases) {
+        let response;
+        const interaction = { customId: 'auction:description:14702:0', guildId: '444', channelId: '555', createdTimestamp: NOTICE_TIME,
+            message: removedCard(overrides), async deferReply() {}, async editReply(payload) { response = payload; } };
+        await handleAuctionButton(interaction, { channelId: '555', guildId: '444', getAuctionRecord: async () => null });
+        assert.equal(response.content, `${expected}\n${CARD_JUMP}`);
+        assert.deepEqual(response.allowedMentions, { parse: [] });
+    }
+});
+
+test('private pages and bid DMs read the linked card once, and a page without a link or a deleted card gets the general notice', async () => {
+    const card = removedCard({ status: 'Ended', endedAt: new Date(NOTICE_TIME - 31 * 86_400_000).toISOString() });
+    const fetches = [];
+    let cardFetch = async id => { fetches.push(id); return card; };
+    const client = { user: { id: '222' }, channels: { async fetch(id) { assert.equal(id, '555'); return { messages: { fetch: id => cardFetch(id) } }; } } };
+    const ephemeral = { has: flag => flag === MessageFlags.Ephemeral };
+    const page = kind => privatePage(kind, sample({ bids: [{ bidder: { name: 'Bidder' }, amount: '100', time: 'now' }] }), 0,
+        'https://discord.com/channels/444/555/789');
+    const responses = [];
+    const pageClick = (kind, message) => ({ customId: `auction:${kind}:14702:0`, guildId: '444', channelId: '555', createdTimestamp: NOTICE_TIME,
+        client, message: { flags: ephemeral, ...message }, async deferUpdate() {}, async editReply(payload) { responses.push(payload); } });
+    const options = { channelId: '555', guildId: '444', getAuctionRecord: async () => null };
+
+    await handleAuctionButton(pageClick('bids', page('bids')), options);
+    assert.deepEqual(fetches, ['789']);
+    assert.equal(responses[0].content, `This auction ended **31 days** ago and is no longer available.\n${FORUM_LINE}\n${CARD_JUMP}`);
+    const gallery = page('images');
+    await handleAuctionButton(pageClick('images', { components: gallery.components,
+        flags: new MessageFlagsBitField([MessageFlags.Ephemeral, MessageFlags.IsComponentsV2]) }), options);
+    assert.deepEqual(fetches, ['789', '789'], 'a Components V2 page links to its card too');
+    assert.match(responses[1].components[0].toJSON().content, /^This auction ended \*\*31 days\*\* ago/u);
+    await handleAuctionButton(pageClick('description', page('description')), options);
+    assert.deepEqual(fetches, ['789', '789'], 'a page without a card link makes no request');
+    assert.equal(responses[2].content, `This auction is no longer available.\n${FORUM_LINE}`);
+
+    cardFetch = async () => { throw Object.assign(new Error('Unknown Message'), { code: 10008, status: 404 }); };
+    const dm = buildBidNotificationPayload({ auction: sample(), bid: { bidder: { name: 'Bidder' }, amount: '100' } }, '111', null,
+        'https://discord.com/channels/444/555/789');
+    const followUps = [];
+    await handleAuctionButton({ customId: 'auction:dm-bids:14702:111:0', user: { id: '111' }, channel: { type: ChannelType.DM },
+        createdTimestamp: NOTICE_TIME, client: { ...client, guilds: { async fetch() { return {
+            members: { async fetch() { return { id: '111' }; } },
+            channels: { async fetch() { return { permissionsFor: () => ({ has: () => true }) }; } } }; } } },
+        message: { author: { id: '222' }, embeds: dm.embeds, components: dm.components, flags: { has: () => false } },
+        async deferUpdate() {}, async followUp(payload) { followUps.push(payload); } }, options);
+    assert.equal(followUps[0].content, `This auction is no longer available.\n${FORUM_LINE}`);
+});
+
+test('a scam post that cannot be followed is never linked to its forum page', async () => {
+    let response;
+    const interaction = { customId: 'auction:follow:14702:0', channelId: '555', guildId: '444', user: { id: '111' },
+        message: removedCard({}), async deferReply() {}, async editReply(payload) { response = payload; } };
+    await handleAuctionButton(interaction, { channelId: '555', guildId: '444', getAuctionRecord: async () => null,
+        followService: { async follow() { return { unavailable: true, removed: true, scam: true }; } } });
+    assert.equal(response.content, 'This auction is no longer available.');
 });
 
 test('auction button failures suggest another attempt only when the cause is temporary', () => {

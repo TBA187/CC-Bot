@@ -4,7 +4,7 @@
 const { runtimeActivity } = require('../../utils/runtimeActivity.js');
 const { shutdownError, abortableDelay } = require('../../utils/abortable.js');
 const { forumRetryDelay } = require('../../utils/forumRetry.js');
-const { AuctionForumRequestError } = require('./AuctionForumClient.js');
+const { AuctionForumRequestError, forumImage } = require('./AuctionForumClient.js');
 const { ended, active } = require('./AuctionStatus.js');
 const { scamAuction } = require('./AuctionScam.js');
 
@@ -18,6 +18,8 @@ const DELIVERY_BATCH_SIZE = 5;
 const MAX_PAGES = 1000;
 const CATCH_UP_LIMIT = 10;
 const RETENTION_MS = 30 * DAY_MS;
+// The forum keeps canceled and ended auctions in its inactive listing, so a page that returns 404 or 410 was deleted.
+const UNAVAILABLE_RETENTION_MS = 7 * DAY_MS;
 const RECEIPT_PRUNE_INTERVAL_MS = HOUR_MS;
 const SWEEP_INTERVAL_MS = 10 * MINUTE_MS;
 const FULL_SWEEP_INTERVAL_MS = DAY_MS;
@@ -73,8 +75,8 @@ function highestId(ids) {
 
 const byIdAscending = (a, b) => BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
 
-// Retention removes a record 30 days after it ended or its forum page disappeared. A missing
-// or invalid time is stamped first, so the 30 days start when the monitor sees that state.
+// Retention removes a record 30 days after the auction ended, or 7 days after its forum page
+// disappeared. A missing or invalid time is stamped first, so the period starts when the monitor sees that state.
 function retentionAction(auction, now) {
     if (ended(auction)) {
         const since = endedAtMs(auction, now);
@@ -82,7 +84,7 @@ function retentionAction(auction, now) {
     }
     if (auction.sourceUnavailable) {
         const since = pastMs(auction.unavailableSince, now);
-        return since === null ? 'unavailableSince' : now - since >= RETENTION_MS ? 'remove' : null;
+        return since === null ? 'unavailableSince' : now - since >= UNAVAILABLE_RETENTION_MS ? 'remove' : null;
     }
     return null;
 }
@@ -356,7 +358,7 @@ class AuctionMonitor {
         this.itemFailures.set(key, { count, nextAttemptAt: this.clock() + delay, sourceUnavailable });
         if (!previous || Boolean(previous.sourceUnavailable) !== sourceUnavailable) {
             if (!sourceUnavailable) console.warn(`[CC LOG] PRO auction ${key} failed; retrying separately:`, error.message);
-            else if (!known) console.log(`[CC LOG] PRO auction ${key} is unavailable (HTTP ${error.status || error.statusCode}); retrying separately.`);
+            else if (!known) console.log(`[CC LOG] PRO auction ${key} is unavailable (HTTP ${error.status || error.statusCode}); checking again for up to 7 days.`);
         }
     }
 
@@ -411,7 +413,7 @@ class AuctionMonitor {
         const dropped = Object.entries((await this.store.getMeta()).pending)
             .filter(([, entry]) => {
                 const since = pastMs(entry.unavailableSince, now);
-                return since !== null && now - since >= RETENTION_MS;
+                return since !== null && now - since >= UNAVAILABLE_RETENTION_MS;
             })
             .map(([id]) => id);
         if (actions.length || dropped.length) {
@@ -433,8 +435,8 @@ class AuctionMonitor {
             });
             for (const id of removed) this.forgetAuction(id);
             for (const id of dropped) this.itemFailures.delete(`delivery ${id}`);
-            if (removed.length) console.log(`[CC LOG] Removed ${plural(removed.length, 'stale PRO auction record')} (ended or unavailable for more than 30 days).`);
-            if (dropped.length) console.log(`[CC LOG] Dropped ${plural(dropped.length, 'queued PRO auction announcement')} whose forum page stayed unavailable for 30 days.`);
+            if (removed.length) console.log(`[CC LOG] Removed ${plural(removed.length, 'stale PRO auction record')} (ended for more than 30 days or unavailable for more than 7 days).`);
+            if (dropped.length) console.log(`[CC LOG] Dropped ${plural(dropped.length, 'queued PRO auction announcement')} whose forum page stayed unavailable for 7 days.`);
         }
         if (now >= this.nextReceiptPruneAt && this.store.pruneReceipts) {
             this.nextReceiptPruneAt = now + RECEIPT_PRUNE_INTERVAL_MS;
@@ -786,6 +788,24 @@ class AuctionMonitor {
         await this.followService?.drain(eligible);
     }
 
+    // A deleted post's uploads may disappear with it or later, so every check of an unavailable auction asks the
+    // forum about the images not yet known as deleted. Images hosted elsewhere are not checked.
+    async deletedImageUrls(auction) {
+        const known = new Set(auction.deletedImageUrls || []);
+        const deleted = [];
+        for (const image of auction.imageUrls || []) {
+            if (known.has(image)) deleted.push(image);
+            else if (forumImage(image)) {
+                try {
+                    if (await this.request(signal => this.forumClient.imageDeleted(image, { signal }))) deleted.push(image);
+                } catch (error) {
+                    if (!(error instanceof AuctionForumRequestError) || this.batchFailure(error)) throw error;
+                }
+            }
+        }
+        return deleted;
+    }
+
     // Returns whether the refreshed auction is active, so queued bid DMs can be delivered.
     async refreshAuction(id, key) {
         const record = await this.store.getAuctionRecord(id);
@@ -803,9 +823,13 @@ class AuctionMonitor {
             if (this.batchFailure(error)) throw error;
             if ([404, 410].includes(Number(error.status || error.statusCode))) {
                 await this.followService?.pause(id);
-                if (!record.auction.sourceUnavailable) {
-                    const unavailable = { ...record.auction, status: 'Unavailable', sourceUnavailable: true, endsAt: null, timeLeft: null,
-                        unavailableSince: new Date(this.clock()).toISOString() };
+                const known = record.auction.deletedImageUrls || [];
+                const deletedImageUrls = record.messageMissing ? known : await this.deletedImageUrls(record.auction);
+                if (!record.auction.sourceUnavailable || deletedImageUrls.length > known.length) {
+                    const unavailable = record.auction.sourceUnavailable ? { ...record.auction }
+                        : { ...record.auction, status: 'Unavailable', sourceUnavailable: true, endsAt: null, timeLeft: null,
+                            unavailableSince: new Date(this.clock()).toISOString() };
+                    if (deletedImageUrls.length) unavailable.deletedImageUrls = deletedImageUrls;
                     if (!record.messageMissing) {
                         try { await this.notifier.edit(record.messageId, unavailable, this.cardEditOptions()); }
                         catch (editError) {

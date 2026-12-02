@@ -97,9 +97,9 @@ class AuctionForumClient {
             let currentUrl = new URL(url);
             for (let redirects = 0; redirects <= 3; redirects++) {
                 if (currentUrl.origin !== ORIGIN || currentUrl.username || currentUrl.password) throw new Error('PRO auction redirect left the forum origin.');
-                const response = await this.fetch(currentUrl.href, { signal: controller.signal, redirect: 'manual', headers: {
+                const response = await this.fetch(currentUrl.href, { method: options.method || 'GET', signal: controller.signal, redirect: 'manual', headers: {
                     'user-agent': 'CrowControlDiscordBot/1.0 (+auction monitor)',
-                    accept: 'text/html,application/xhtml+xml'
+                    accept: options.accept || 'text/html,application/xhtml+xml'
                 } });
                 if ([301, 302, 303, 307, 308].includes(response.status)) {
                     const location = response.headers.get('location');
@@ -114,6 +114,10 @@ class AuctionForumClient {
                     error.status = response.status;
                     error.retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
                     throw error;
+                }
+                if (options.method === 'HEAD') {
+                    await cancelResponseBody(response);
+                    return null;
                 }
                 const contentType = String(response.headers.get('content-type') || '').toLowerCase();
                 if (!/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|\s*$)/.test(contentType)) {
@@ -243,6 +247,23 @@ class AuctionForumClient {
         if (!/^\d+$/.test(String(id))) throw new TypeError('Invalid auction ID.');
         return this.parseAuction(await this.request(`${TRADE_URL}${id}/`, { ...options, operation: `auction ${id}` }), String(id));
     }
+
+    // Resolves true when the forum answers 404 or 410 for an image it hosts, as it does once the
+    // uploads of a deleted post are gone. Other failures throw, so an unknown state never counts as deleted.
+    async imageDeleted(imageUrl, options = {}) {
+        if (!forumImage(imageUrl)) throw new TypeError('Only images hosted on the PRO forum can be checked.');
+        try {
+            await this.request(imageUrl, { ...options, method: 'HEAD', accept: 'image/*', operation: 'auction image' });
+            return false;
+        } catch (error) {
+            if ([404, 410].includes(Number(error.status))) return true;
+            throw error;
+        }
+    }
 }
 
-module.exports = { AuctionForumClient, AuctionForumRequestError };
+function forumImage(value) {
+    try { return new URL(String(value || '')).origin === ORIGIN; } catch { return false; }
+}
+
+module.exports = { AuctionForumClient, AuctionForumRequestError, forumImage };

@@ -12,7 +12,13 @@ const { bidTimestamp, notificationBids } = require('./AuctionBids.js');
 
 const BUTTON_PREFIX = 'auction:';
 const NONE = '*None*';
-const AUCTION_REMOVED = 'This auction is no longer available. Open its forum page for details.';
+const AUCTION_GONE = 'This auction is no longer available.';
+const ENDED_TIMING = '**Auction ended:**';
+const CANCELED_TIMING = '### This auction has been canceled!';
+const SOURCE_UNAVAILABLE_TEXT = 'The forum page is unavailable. Details below are the last known values.';
+const SOURCE_UNAVAILABLE_NOTE = `⚠️ **${SOURCE_UNAVAILABLE_TEXT}**`;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DISCORD_MESSAGE_LINK = /https:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)/g;
 const TEMPORARY_FAILURE_CODES = /^(?:AUCTION_STORAGE_UNAVAILABLE|DATABASE_UNAVAILABLE|PROTOCOL_CONNECTION_LOST|ER_CON_COUNT_ERROR|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_[A-Z_]+)$/;
 
 // Suggest another attempt only when the same control can succeed shortly; a retry cannot
@@ -145,8 +151,21 @@ function componentPayload(components) {
         components, allowedMentions: { parse: [] } };
 }
 
+// deletedImageUrls lists the images of a deleted post that the forum no longer serves.
+function auctionImages(auction) {
+    const all = auction.imageUrls || [];
+    const deleted = new Set(auction.deletedImageUrls || []);
+    const kept = all.filter(image => !deleted.has(image));
+    return { shown: kept.map(url).filter(Boolean), deleted: all.length - kept.length, total: all.length };
+}
+
+function deletedImagesNote(deleted, total) {
+    if (deleted < total) return `*${deleted} of the ${total} auction images ${deleted === 1 ? 'has' : 'have'} been deleted from the PRO forum.*`;
+    return total === 1 ? '*The auction image has been deleted from the PRO forum.*' : '*The auction images have been deleted from the PRO forum.*';
+}
+
 function imagePage(auction, requestedPage, auctionMessageUrl) {
-    const images = (auction.imageUrls || []).map(url).filter(Boolean);
+    const images = auctionImages(auction).shown;
     const pageCount = Math.max(1, Math.ceil(images.length / IMAGE_PAGE_SIZE));
     const page = Math.max(0, Math.min(Math.trunc(Number(requestedPage)) || 0, pageCount - 1));
     const start = page * IMAGE_PAGE_SIZE;
@@ -168,6 +187,18 @@ function imagePage(auction, requestedPage, auctionMessageUrl) {
     return componentPayload([container, ...pageControls('images', String(auction.id), page, pageCount)]);
 }
 
+// The line above a card that is no longer live. Only the forum's end notice gives a time: canceled and closed
+// auctions show none, and unavailableSince is when the bot noticed the deletion, not when it happened.
+function auctionOutcome(auction, status) {
+    if (auction.sourceUnavailable) return 'Auction unavailable: the forum page has been removed';
+    if (/^(?:canceled|cancelled)$/.test(status)) return 'Auction canceled';
+    if (!status) return 'Auction status unavailable';
+    if (!/^(?:ended|closed|sold|completed|expired|inactive)$/.test(status)) return `Auction status: ${text(auction.status, 100)}`;
+    const outcome = `Auction ${status === 'closed' || status === 'expired' ? status : 'ended'}`;
+    const time = discordTime(auction.endedAt);
+    return time ? `${outcome}: ${time}` : outcome;
+}
+
 function buildAuctionPayload(auction, config = {}, botUser = null) {
     const id = String(auction.id);
     const auctionUrl = url(auction.url);
@@ -179,8 +210,8 @@ function buildAuctionPayload(auction, config = {}, botUser = null) {
     const endsAt = discordTime(auction.endsAt);
     const hasBid = (auction.bids || []).some(bid => !bid.invalid && !(bid.labels || []).some(label => /^price offer$/i.test(label))) || Boolean(auction.currentOffer);
     let timing;
-    if (/^(?:canceled|cancelled)$/.test(status)) timing = '### This auction has been canceled!';
-    else if (isEnded) timing = `**Auction ended:** ${endTime || '*Time unavailable*'}`;
+    if (/^(?:canceled|cancelled)$/.test(status)) timing = CANCELED_TIMING;
+    else if (isEnded) timing = `${ENDED_TIMING} ${endTime || '*Time unavailable*'}`;
     else if (endsAt || hasBid) timing = `**Auction ends:** ${endsAt || '*Time unavailable*'}`;
     else {
         const duration = text(auction.auctionDuration || 'Not available', 300);
@@ -190,7 +221,7 @@ function buildAuctionPayload(auction, config = {}, botUser = null) {
     const tags = [...new Set((auction.tags || []).filter(value => value && !/^(?:gold|silver|cross[\s-]*server)$/i.test(String(value).trim())))];
     const embed = new EmbedBuilder().setColor(color)
         .setTitle(text(auction.title || 'Auction', 256))
-        .setDescription(`${timing}\n**Tags:** ${tags.length ? tags.map(tag => text(tag, 100)).join(' · ').slice(0, 400) : NONE}${auction.sourceUnavailable ? '\n\nThe forum page is unavailable. Details below are the last known values.' : ''}`)
+        .setDescription(`${timing}\n**Tags:** ${tags.length ? tags.map(tag => text(tag, 100)).join(' · ').slice(0, 400) : NONE}${auction.sourceUnavailable ? `\n\n${SOURCE_UNAVAILABLE_NOTE}` : ''}`)
         .addFields(
             { name: 'Server', value: server(auction.server), inline: true },
             { name: 'Seller', value: person(auction.seller), inline: true },
@@ -217,27 +248,87 @@ function buildAuctionPayload(auction, config = {}, botUser = null) {
     const shown = history ? history.split('\n').length : 0;
     if (shown < bids.length) history += '\n-# - Click 📋 **Bid History** to view all auction bids.';
     embed.addFields({ name: `Bid history (${bids.length})`, value: history || `- ${isActive ? '*No bids yet..*' : NONE}` });
-    const images = (auction.imageUrls || []).map(url).filter(Boolean);
+    const { shown: images, deleted: deletedImages, total: totalImages } = auctionImages(auction);
     if (images.length) embed.setImage(images[0]);
-    if (images.length > 1) embed.addFields({ name: '\u2002',
-        value: `-# **${images.length}** attached images. Click 🖼️ **More Images** to view all.`, inline: false });
+    const imageLines = [];
+    if (images.length > 1) imageLines.push(`-# **${images.length}** attached images. Click 🖼️ **More Images** to view all.`);
+    if (deletedImages) imageLines.push(deletedImagesNote(deletedImages, totalImages));
+    if (imageLines.length) embed.addFields({ name: '\u2002', value: imageLines.join('\n'), inline: false });
+    const live = isActive && !auction.sourceUnavailable;
     const controls = [];
     if (auctionUrl) controls.push(new ButtonBuilder().setLabel('View Auction').setEmoji('🔨').setStyle(ButtonStyle.Link).setURL(auctionUrl));
-    controls.push(button('follow', id, 0, 'Follow', '🔔', false, ButtonStyle.Success));
+    if (live) controls.push(button('follow', id, 0, 'Follow', '🔔', false, ButtonStyle.Success));
     if (images.length > 1) controls.push(button('images', id, 0, 'More Images', '🖼️', false, ButtonStyle.Primary));
     if (shown < bids.length) controls.push(button('bids', id, 0, 'Bid History', '📋', false, ButtonStyle.Primary));
     if (needsOverflow(auction.description, 700)) controls.push(button('description', id, 0, 'Full Description', '📄'));
     if (needsOverflow(auction.paymentMethods, 700)) controls.push(button('payment', id, 0, 'Payment Details', '💰'));
     const rows = [];
     for (let i = 0; i < controls.length; i += 5) rows.push(new ActionRowBuilder().addComponents(controls.slice(i, i + 5)));
+    if (!live) return { content: `**${auctionOutcome(auction, status)}**`, embeds: [embed], components: rows, allowedMentions: { parse: [] } };
     const roleId = String(config.proAuctionsRoleID || '');
     const roleChannelId = String(config.selfRoleChannelID || '');
     const validRole = /^\d+$/.test(roleId);
     const instructions = validRole && /^\d+$/.test(roleChannelId)
-        ? `\n-# - Get notified about new auctions by selecting the \`@PRO Auctions 🔔\` role in <#${roleChannelId}>` : '';
+        ? `\n-# **•**  Get notified about new auctions by selecting the \`@PRO Auctions 🔔\` role in <#${roleChannelId}>` : '';
     const prefix = validRole ? `<@&${roleId}> There's` : "There's";
-    return { content: `${prefix} a new auction in the [**PRO Trade Zone**](<https://pokemonrevolution.net/forum/trade/>)${instructions}\n-# - Click the 🔔 **Follow** button on an auction to receive notifications for new bids.`,
+    return { content: `${prefix} a new auction in the [**PRO Trade Zone**](<https://pokemonrevolution.net/forum/trade/>)${instructions}\n-# **•**  Click the 🔔 **Follow** button on an auction to receive notifications for new bids.`,
         embeds: [embed], components: rows, allowedMentions: { parse: [], roles: validRole ? [roleId] : [] } };
+}
+
+// A removed auction has no record, so its announcement card is the only place that still shows how it left: the
+// unavailable note once its forum page disappeared (kept 7 days), or its end time or cancellation (kept 30 days).
+function removedAuctionNotice(auctionId, card, now, cardUrl) {
+    const embed = card?.embeds?.[0];
+    const description = String((embed?.data || embed)?.description || '');
+    const deleted = description.includes(SOURCE_UNAVAILABLE_TEXT);
+    const endedAt = description.startsWith(ENDED_TIMING) ? /^ <t:(\d+):R>/.exec(description.slice(ENDED_TIMING.length)) : null;
+    let lead = AUCTION_GONE;
+    if (deleted) lead = 'This auction was removed from the PRO forum over 7 days ago and is no longer available.';
+    else if (endedAt) {
+        const days = Math.max(0, Math.floor((now - Number(endedAt[1]) * 1000) / DAY_MS));
+        lead = `This auction ended **${days} day${days === 1 ? '' : 's'}** ago and is no longer available.`;
+    } else if (description.startsWith(ENDED_TIMING)) lead = 'This auction ended over 30 days ago and is no longer available.';
+    else if (description.startsWith(CANCELED_TIMING)) lead = 'This auction was canceled over 30 days ago and is no longer available.';
+    const lines = [lead];
+    // A deleted post's forum page shows only an error.
+    if (!deleted) lines.push(`Open its forum page for details: [**Open PRO forum page**](<https://pokemonrevolution.net/forum/trade/${auctionId}/>)`);
+    if (card && cardUrl) lines.push(`- ${jumpToMessage(cardUrl)}`);
+    return lines.join('\n');
+}
+
+function auctionCardLink(message, { guildId, channelId }) {
+    if (!/^\d+$/.test(String(channelId || ''))) return null;
+    const json = value => typeof value?.toJSON === 'function' ? value.toJSON() : value?.data || value;
+    const searchable = `${message?.content || ''}\n${JSON.stringify((message?.embeds || []).map(json))}\n${JSON.stringify((message?.components || []).map(json))}`;
+    for (const match of searchable.matchAll(DISCORD_MESSAGE_LINK)) {
+        if (match[2] === String(channelId) && (!guildId || match[1] === String(guildId))) return { url: match[0], messageId: match[3] };
+    }
+    return null;
+}
+
+// The public card is the clicked message itself. Bid DMs and private pages link to it, and that link is read with
+// one request, made only for an auction that is no longer stored. A deleted card or a failed request shows no card.
+async function removedAuctionCard(interaction, { guildId, channelId }) {
+    const message = interaction.message;
+    if (!message) return null;
+    if (interaction.guildId && !message.flags?.has?.(MessageFlags.Ephemeral)) {
+        const ids = [interaction.guildId, interaction.channelId, message.id];
+        return { card: message, url: ids.every(id => /^\d+$/.test(String(id || ''))) ? `https://discord.com/channels/${ids.join('/')}` : null };
+    }
+    const link = auctionCardLink(message, { guildId, channelId });
+    if (!link || typeof interaction.client?.channels?.fetch !== 'function') return null;
+    try {
+        const channel = await interaction.client.channels.fetch(String(channelId));
+        const card = await channel.messages.fetch(link.messageId);
+        return String(card?.author?.id || '') === String(interaction.client.user?.id || '') ? { card, url: link.url } : null;
+    } catch {
+        return null;
+    }
+}
+
+async function removedAuctionReply(interaction, auctionId, options) {
+    const found = await removedAuctionCard(interaction, options);
+    return removedAuctionNotice(auctionId, found?.card, interaction.createdTimestamp ?? Date.now(), found?.url);
 }
 
 const FOLLOW_PENDING_NOTICE = 'Your subscription is saved. The forum page is temporarily unavailable. The bot will check it again automatically, then notify you about new bids.';
@@ -293,7 +384,7 @@ function buildBidNotificationPayload(job, userId, botUser = null, auctionMessage
     if (auction.currentOffer && !sameOffer) embed.spliceFields(2, 0, { name: 'Current offer',
         value: `**${text(auction.currentOffer, 100)} by ${person(auction.highestBidder)}**`, inline: false });
     if (link) embed.setURL(link);
-    const mainImage = (auction.imageUrls || []).map(url).find(Boolean);
+    const mainImage = auctionImages(auction).shown[0];
     if (mainImage) embed.setThumbnail(mainImage);
     const components = [];
     const row = new ActionRowBuilder();
@@ -374,7 +465,7 @@ async function handleAuctionButton(interaction, options = {}) {
         }
         const record = await options.getAuctionRecord(history[1]);
         if (!record?.auction) {
-            await historyFeedback(AUCTION_REMOVED);
+            await historyFeedback(await removedAuctionReply(interaction, history[1], options));
             return true;
         }
         const ids = [options.guildId, options.channelId, record.messageMissing ? null : record.messageId];
@@ -427,7 +518,9 @@ async function handleAuctionButton(interaction, options = {}) {
             const record = await options.getAuctionRecord(dm[2]);
             const result = await options.followService.follow(dm[2], dm[3], record?.messageId);
             if (result.ended || result.unavailable) {
-                await interaction.followUp({ content: result.removed ? AUCTION_REMOVED : result.ended ? 'This auction has ended and can no longer be followed.' : 'This auction is unavailable right now. Please try again later.', flags: MessageFlags.Ephemeral });
+                const content = result.scam ? AUCTION_GONE : result.removed ? await removedAuctionReply(interaction, dm[2], options)
+                    : result.ended ? 'This auction has ended and can no longer be followed.' : 'This auction is unavailable right now. Please try again later.';
+                await interaction.followUp({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
                 return true;
             }
             waitingForSource = Boolean(result.waitingForSource);
@@ -472,7 +565,9 @@ async function handleAuctionButton(interaction, options = {}) {
         }
         const sourceId = match[1] === 'refollow' ? (await options.getAuctionRecord(match[2]))?.messageId : interaction.message?.id;
         const result = await options.followService.follow(match[2], String(interaction.user.id), sourceId);
-        const content = result.removed ? AUCTION_REMOVED : result.unavailable ? 'This auction is unavailable and cannot be followed right now. Please try again later.'
+        // A scam post's forum page is never linked.
+        const content = result.scam ? AUCTION_GONE : result.removed ? await removedAuctionReply(interaction, match[2], options)
+            : result.unavailable ? 'This auction is unavailable and cannot be followed right now. Please try again later.'
             : result.ended ? 'This auction has ended, so it can no longer be followed.' : followConfirmation(result.auction, result.alreadyFollowing, result.waitingForSource);
         const components = result.unavailable || result.ended ? [] : [new ActionRowBuilder().addComponents(
             button('unfollow', match[2], String(interaction.user.id), 'Unfollow', '🔕', false, ButtonStyle.Danger))];
@@ -485,7 +580,7 @@ async function handleAuctionButton(interaction, options = {}) {
     const record = await options.getAuctionRecord(match[2]);
     const auction = record?.auction;
     if (!auction) {
-        const content = AUCTION_REMOVED;
+        const content = await removedAuctionReply(interaction, match[2], options);
         await interaction.editReply(interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
             ? componentPayload([new TextDisplayBuilder().setContent(content)])
             : { content, allowedMentions: { parse: [] } });
@@ -604,4 +699,4 @@ class AuctionDiscordNotifier {
 }
 
 module.exports = { AuctionDiscordNotifier, buildAuctionPayload, handleAuctionButton, privatePage,
-    followConfirmation, buildBidNotificationPayload, temporaryAuctionFailure };
+    followConfirmation, buildBidNotificationPayload, temporaryAuctionFailure, deletedImagesNote, SOURCE_UNAVAILABLE_NOTE };

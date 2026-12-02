@@ -3,6 +3,29 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('node:crypto');
 
+// On Windows, antivirus scanners and search indexers briefly open new files, and replacing a file
+// while it is open fails with EPERM, EACCES or EBUSY. A few short retries (about 0.75 s) let the
+// save complete; on other platforms these errors are not transient and fail at once.
+const WINDOWS_RENAME_RETRY_MS = [50, 100, 200, 400];
+const WINDOWS_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+    Atomics.wait(sleepCell, 0, 0, ms);
+}
+
+function replaceFile(tempFilePath, filePath, { platform = process.platform, wait = sleepSync } = {}) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            fs.renameSync(tempFilePath, filePath);
+            return;
+        } catch (error) {
+            if (platform !== 'win32' || !WINDOWS_LOCK_CODES.has(error.code) || attempt >= WINDOWS_RENAME_RETRY_MS.length) throw error;
+            wait(WINDOWS_RENAME_RETRY_MS[attempt]);
+        }
+    }
+}
+
 function readJsonObject(filePath, validate = () => true) {
     let bytes;
     try { bytes = fs.readFileSync(filePath); }
@@ -23,7 +46,8 @@ function readJsonObject(filePath, validate = () => true) {
     }
 }
 
-function writeTextIfChanged(filePath, tempFilePath, text) {
+// options.platform and options.wait exist for tests.
+function writeTextIfChanged(filePath, tempFilePath, text, options = {}) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
 
     try {
@@ -36,7 +60,7 @@ function writeTextIfChanged(filePath, tempFilePath, text) {
 
     try {
         fs.writeFileSync(tempFilePath, text);
-        fs.renameSync(tempFilePath, filePath);
+        replaceFile(tempFilePath, filePath, options);
     } catch (error) {
         // A full disk can leave a partial .tmp file. Keep the last complete
         // snapshot intact and remove the partial file before the next retry.
@@ -50,8 +74,8 @@ function writeTextIfChanged(filePath, tempFilePath, text) {
     return true;
 }
 
-function writeJsonIfChanged(filePath, tempFilePath, data) {
-    return writeTextIfChanged(filePath, tempFilePath, JSON.stringify(data, null, 2));
+function writeJsonIfChanged(filePath, tempFilePath, data, options) {
+    return writeTextIfChanged(filePath, tempFilePath, JSON.stringify(data, null, 2), options);
 }
 
 module.exports = {

@@ -34,6 +34,61 @@ test('a failed JSON snapshot write preserves the previous file and removes the p
     assert.equal(fs.readFileSync(file, 'utf8'), 'updated');
 });
 
+function lockedRename(t, failures, code = 'EPERM') {
+    const rename = fs.renameSync;
+    let attempts = 0;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+        attempts++;
+        if (attempts <= failures) throw Object.assign(new Error('operation not permitted'), { code });
+        return rename(from, to);
+    });
+    return () => attempts;
+}
+
+function snapshotFile(t) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-json-rename-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'state.json');
+    fs.writeFileSync(file, 'previous');
+    return { file, temp: `${file}.tmp` };
+}
+
+test('on Windows a replace blocked by another process is retried briefly and then saved', t => {
+    const { file, temp } = snapshotFile(t);
+    const attempts = lockedRename(t, 2);
+    const waits = [];
+    assert.equal(writeTextIfChanged(file, temp, 'updated', { platform: 'win32', wait: ms => waits.push(ms) }), true);
+    assert.deepEqual(waits, [50, 100]);
+    assert.equal(attempts(), 3);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'updated');
+    assert.equal(fs.existsSync(temp), false);
+});
+
+test('on Windows a replace that stays blocked fails after five attempts and keeps the previous file', t => {
+    const { file, temp } = snapshotFile(t);
+    const attempts = lockedRename(t, Infinity, 'EBUSY');
+    const waits = [];
+    assert.throws(() => writeTextIfChanged(file, temp, 'updated', { platform: 'win32', wait: ms => waits.push(ms) }), { code: 'EBUSY' });
+    assert.deepEqual(waits, [50, 100, 200, 400]);
+    assert.equal(attempts(), 5);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'previous');
+    assert.equal(fs.existsSync(temp), false);
+});
+
+test('a failed replace on another platform, or with another error on Windows, fails at once', t => {
+    for (const [platform, code] of [['linux', 'EPERM'], ['win32', 'EXDEV']]) {
+        const { file, temp } = snapshotFile(t);
+        const attempts = lockedRename(t, Infinity, code);
+        const waits = [];
+        assert.throws(() => writeTextIfChanged(file, temp, 'updated', { platform, wait: ms => waits.push(ms) }), { code });
+        assert.deepEqual(waits, [], `${platform} ${code}`);
+        assert.equal(attempts(), 1);
+        assert.equal(fs.readFileSync(file, 'utf8'), 'previous');
+        assert.equal(fs.existsSync(temp), false);
+        fs.renameSync.mock.restore();
+    }
+});
+
 test('corrupt JSON is preserved byte for byte and reading stops', t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-json-corrupt-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

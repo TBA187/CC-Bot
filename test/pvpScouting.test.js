@@ -466,3 +466,40 @@ test('PvP ratings are read in the many ways scouts write them, and numbers that 
         assert.equal(extractRating(text, 'Name'), null, text);
     }
 });
+
+test('a shutdown is not logged as a failed scout ingestion, while other failures still are', async t => {
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    const { shutdownError } = require('../utils/abortable.js');
+    const errors = t.mock.method(console, 'error', () => {});
+    const ingestor = new PvpScoutIngestor({ store: {}, ocr: {}, channelId: '9' });
+    await assert.rejects(ingestor.enqueue(async () => { throw shutdownError(); }), { code: 'BOT_SHUTTING_DOWN' });
+    await ingestor.queue;
+    assert.equal(errors.mock.callCount(), 0);
+    await assert.rejects(ingestor.enqueue(async () => { throw new Error('parse failed'); }), /parse failed/);
+    await ingestor.queue;
+    assert.equal(errors.mock.callCount(), 1);
+    assert.match(errors.mock.calls[0].arguments[0], /Gold: Ingestion failed:$/);
+});
+
+test('the archive refresh retries a storage failure with a warning, a shutdown silently, and stops once stopped', async t => {
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    const { shutdownError } = require('../utils/abortable.js');
+    const warnings = t.mock.method(console, 'warn', () => {});
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const failures = [new Error('connection lost'), shutdownError()];
+    let attempts = 0;
+    const ingestor = new PvpScoutIngestor({ ocr: {}, channelId: '9', store: { ensureSchema: async () => {
+        attempts++;
+        if (!failures.length) ingestor.stopped = true;
+        throw failures.shift() || shutdownError();
+    } } });
+    const started = ingestor.start();
+    for (let step = 0; step < 5; step++) {
+        await new Promise(setImmediate);
+        t.mock.timers.tick(5000);
+    }
+    await started;
+    assert.equal(attempts, 3);
+    assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]),
+        ['[CC LOG] [PvP Scout] Gold: Storage unavailable (connection lost); retrying in 1s.']);
+});

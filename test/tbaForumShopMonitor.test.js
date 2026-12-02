@@ -356,3 +356,24 @@ test('a recurring shop failure alerts once per streak and logs its recovery', as
     assert.equal(await monitor.runShopOnce(shop), true);
     assert.deepEqual(logs, [['[CC LOG] PRO Forum Shop monitor recovered after 3 failed attempt(s).']]);
 });
+
+test('a shutdown during a checkpoint read is not logged as a MySQL error, while an unexpected error still is', async t => {
+    const { shutdownError } = require('../utils/abortable.js');
+    const errors = t.mock.method(console, 'error', () => {});
+    t.mock.method(console, 'warn', () => {});
+    let failure = shutdownError();
+    const db = { hasRequiredConfig: true, isClosed: false, isDatabaseUnavailableError: () => false,
+        query: async () => { throw failure; } };
+    const store = new TbaForumShopStore({ db, dataFile: tempFile(), storageMode: 'mysql' });
+    await store.initialize([{ key: 'forumShop', topicUrl: 'https://example.com/forum-shop/' }]);
+    assert.equal((await store.getShop('forumShop')).initialized, false, 'the local checkpoint is used');
+    db.isClosed = true;
+    failure = new Error('Pool is closed.');
+    await store.getShop('forumShop');
+    assert.equal(errors.mock.callCount(), 0);
+    db.isClosed = false;
+    failure = new Error("Unknown column 'last_page'");
+    await store.getShop('forumShop');
+    assert.equal(errors.mock.callCount(), 1);
+    assert.equal(errors.mock.calls[0].arguments[0], '[CC LOG] Unexpected TBA forum shop checkpoint MySQL error:');
+});

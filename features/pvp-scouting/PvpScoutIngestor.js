@@ -373,7 +373,7 @@ class PvpScoutIngestor {
         const pending = this.queue.then(task, task);
         // Callers receive the result, but an idle queue must not retain the last archive payload.
         this.queue = pending.then(() => undefined, error => {
-            console.error(`${this.logPrefix} Ingestion failed:`, error);
+            if (error?.code !== 'BOT_SHUTTING_DOWN') console.error(`${this.logPrefix} Ingestion failed:`, error);
         });
         return pending;
     }
@@ -427,9 +427,10 @@ class PvpScoutIngestor {
                 return;
             } catch (error) {
                 finishActivity();
+                if (this.stopped) return;
                 this.failureCount++;
                 const delayMs = Math.min(5000, 1000 * (2 ** Math.min(this.failureCount - 1, 3)));
-                console.warn(`${this.logPrefix} Storage unavailable (${error.message}); retrying in ${Math.ceil(delayMs / 1000)}s.`);
+                if (error?.code !== 'BOT_SHUTTING_DOWN') console.warn(`${this.logPrefix} Storage unavailable (${error.message}); retrying in ${Math.ceil(delayMs / 1000)}s.`);
                 await new Promise(resolve => setTimeout(resolve, delayMs));
             } finally { finishActivity(); }
         }

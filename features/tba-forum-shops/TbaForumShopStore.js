@@ -115,6 +115,7 @@ class TbaForumShopStore {
     }
 
     noteMysqlFailure(error) {
+        if (this.db?.isClosed || error?.code === 'BOT_SHUTTING_DOWN') return;
         if (this.db?.isDatabaseUnavailableError && !this.db.isDatabaseUnavailableError(error)) {
             console.error('[CC LOG] Unexpected TBA forum shop checkpoint MySQL error:', error);
             return;

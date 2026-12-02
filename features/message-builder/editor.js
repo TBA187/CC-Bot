@@ -3,7 +3,7 @@
 const { randomBytes } = require('node:crypto');
 const { hasAllowedRole, currentMember } = require('./permissions.js');
 const { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, CheckboxBuilder, EmbedBuilder, FileUploadBuilder, LabelBuilder, MessageFlags, ModalBuilder, RadioGroupBuilder, StringSelectMenuBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
-const { DraftValidationError, EmbedDraft, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, MAX_MESSAGE_CONTENT, MAX_TITLE, MAX_AUTHOR_NAME, MAX_FOOTER_TEXT, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_JSON_BYTES, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, draftFromMessage, loadEmbeddedMessageFiles, validateEmbedDraft, buildMediaFiles, buildMessageAttachmentFiles, relatedAttachmentIdsFromMessage, reconcileEditAttachments, visibleEmbedEditOptions, readAttachmentBytes, exportMessageJson, importMessageJson, formatEmbedChanges, populatedEmbedProperties, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, isImageAttachment } = require('./draft.js');
+const { DraftValidationError, EmbedDraft, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, MAX_MESSAGE_CONTENT, MAX_TITLE, MAX_AUTHOR_NAME, MAX_FOOTER_TEXT, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_JSON_BYTES, DEFAULT_UPLOAD_LIMIT_BYTES, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, draftFromMessage, loadEmbeddedMessageFiles, validateEmbedDraft, buildMediaFiles, buildMessageAttachmentFiles, relatedAttachmentIdsFromMessage, reconcileEditAttachments, visibleEmbedEditOptions, readAttachmentBytes, exportMessageJson, importMessageJson, formatEmbedChanges, populatedEmbedProperties, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, isImageAttachment } = require('./draft.js');
 const PREFIX = 'send_message:';
 const MODAL_PREFIX = `${PREFIX}modal:`;
 const EMPTY_VALUE = 'Not set';
@@ -446,7 +446,15 @@ function builderModal(session, kind, context = {}) {
 }
 function optionalUrl(label, value) { const text = String(value || '').trim(); if (text && !isHttpsUrl(text))
     throw new DraftValidationError(`${label} must be a valid HTTPS URL.`); return text; }
-function mediaFromModal(current, { kind, label, enteredUrl, uploads = [], remove = false }) {
+function uploadLimit(interaction) { return Number(interaction.attachmentSizeLimit) || DEFAULT_UPLOAD_LIMIT_BYTES; }
+function megabytes(bytes) { return (bytes / (1024 * 1024)).toFixed(1); }
+// A file above the server's upload limit can never be sent, so it is refused before anything is downloaded.
+function checkUploadSize(label, file, maxBytes) {
+    const size = Number(file.size || 0);
+    if (size > maxBytes)
+        throw new DraftValidationError(`${label} is ${megabytes(size)} MB, but this server allows files up to ${megabytes(maxBytes)} MB.`);
+}
+function mediaFromModal(current, { kind, label, enteredUrl, uploads = [], remove = false, maxBytes = DEFAULT_UPLOAD_LIMIT_BYTES }) {
     const media = new EmbedMediaDraft({ url: current.url, attachment: current.attachment, filename: current.filename, isNewUpload: current.isNewUpload });
     if (remove) {
         media.clear();
@@ -456,6 +464,7 @@ function mediaFromModal(current, { kind, label, enteredUrl, uploads = [], remove
     if (uploads.length) {
         if (!isImageAttachment(uploads[0]))
             throw new DraftValidationError(`${label} upload must be an image file.`);
+        checkUploadSize(`${label} upload`, uploads[0], maxBytes);
         media.setUpload(kind, uploads[0]);
     }
     else if (text.startsWith('attachment://')) {
@@ -675,11 +684,13 @@ class BuilderController {
     }
     async submitModal(interaction, session, context) {
         const draft = session.draft;
-        const media = (current, kind, label, removeId) => mediaFromModal(current, { kind, label, enteredUrl: input(interaction, `${kind}_url`), uploads: uploads(interaction, `${kind}_upload`), remove: checked(interaction, removeId) });
+        const media = (current, kind, label, removeId) => mediaFromModal(current, { kind, label, enteredUrl: input(interaction, `${kind}_url`), uploads: uploads(interaction, `${kind}_upload`), remove: checked(interaction, removeId), maxBytes: uploadLimit(interaction) });
         switch (context.kind) {
             case 'content': {
-                draft.messageContent = expandLiteralLineBreaks(input(interaction, 'message_content'));
                 const files = uploads(interaction, 'message_attachments');
+                for (const file of files)
+                    checkUploadSize(`\`${truncate(file.name || file.filename || 'Attachment', 100)}\``, file, uploadLimit(interaction));
+                draft.messageContent = expandLiteralLineBreaks(input(interaction, 'message_content'));
                 const remove = checked(interaction, 'remove_message_attachments');
                 if (files.length)
                     draft.messageAttachments = files.map(file => new MessageAttachmentDraft(file));
@@ -786,9 +797,9 @@ class BuilderController {
             return privateError(interaction, "You can't export an empty message embed! Import or create an embed first.");
         try {
             const data = await exportMessageJson(draft, { additionalEmbeds: session.additionalEmbeds });
-            const uploadLimit = Number(interaction.guild?.maximumUploadLimit || interaction.guild?.filesizeLimit || 10 * 1024 * 1024);
-            if (data.length > uploadLimit)
-                throw new DraftValidationError(`The export is ${(data.length / (1024 * 1024)).toFixed(1)} MB, but this server allows files up to ${(uploadLimit / (1024 * 1024)).toFixed(1)} MB. Remove large attachments or use image URLs before exporting.`);
+            const maxBytes = uploadLimit(interaction);
+            if (data.length > maxBytes)
+                throw new DraftValidationError(`The export is ${megabytes(data.length)} MB, but this server allows files up to ${megabytes(maxBytes)} MB. Remove large attachments or use image URLs before exporting.`);
             await interaction.followUp({ content: '### JSON export file ready to download!\n- The JSON file below contains the message and embed draft.', files: [new AttachmentBuilder(data, { name: 'crow-control-message.json' })], flags: MessageFlags.Ephemeral });
         }
         catch (error) {

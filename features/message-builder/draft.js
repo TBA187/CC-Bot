@@ -6,6 +6,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { AttachmentBuilder, EmbedBuilder, MessageFlags, MessageFlagsBitField } = require('discord.js');
+const { cancelResponseBody, readResponseBuffer } = require('../../utils/readResponseBuffer.js');
 
 const MAX_MESSAGE_CONTENT = 2000;
 const MAX_TITLE = 256;
@@ -25,6 +26,8 @@ const MAX_MESSAGE_JSON_BYTES = 50 * 1024 * 1024;
 const INVISIBLE_COLOR_ONLY_FIELD = '\u200b';
 const DISCORD_FILE_URL = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/(\d+)\/(\d+)\/([^/?#]+)/;
 const EMBEDDED_FILE_TIMEOUT = 30_000;
+const MAX_EMBEDDED_FILE_BYTES = 25 * 1024 * 1024;
+const DEFAULT_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024;
 const FOOTER_TEXT = 'Crow Control Guild';
 const LOGO_FILENAME = 'cc_logo.webp';
 const LOGO_PATH = path.join(__dirname, '..', '..', 'images', LOGO_FILENAME);
@@ -263,7 +266,22 @@ function messageFileLink(url, channelId, now = Date.now()) {
     const match = DISCORD_FILE_URL.exec(String(url || ''));
     if (!match || !channelId || match[1] !== String(channelId)) return null;
     const expiresAt = Number.parseInt(new URL(match.input).searchParams.get('ex') || '', 16) * 1000;
-    return { id: match[2], filename: match[3], url: match.input, available: expiresAt > now };
+    return { id: match[2], filename: linkFileName(match[3]), url: match.input, available: expiresAt > now };
+}
+// The link carries the file name percent-encoded; attachment:// and uploads use the name itself.
+function linkFileName(encoded) {
+    try {
+        const name = decodeURIComponent(encoded);
+        return /[\\/]/.test(name) ? encoded : name;
+    } catch { return encoded; }
+}
+async function downloadDiscordFile(url, maxBytes) {
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(EMBEDDED_FILE_TIMEOUT) });
+    if (!response.ok) {
+        await cancelResponseBody(response);
+        throw new Error('Attachment download failed (' + response.status + ').');
+    }
+    return readResponseBuffer(response, maxBytes, () => new Error('Attachment is larger than ' + maxBytes + ' bytes.'));
 }
 // An edit that lists the attachments to keep removes every other file of the message, including files shown only
 // inside its embed, so a kept embed file is uploaded again under its own name. The signed link can expire while the
@@ -274,11 +292,7 @@ class EmbeddedMessageFile {
         this.download = null;
     }
     read() {
-        this.download ??= fetch(this.url, { redirect: 'error', signal: AbortSignal.timeout(EMBEDDED_FILE_TIMEOUT) })
-            .then(async response => {
-                if (!response.ok) throw new Error('Attachment download failed (' + response.status + ').');
-                return Buffer.from(await response.arrayBuffer());
-            })
+        this.download ??= downloadDiscordFile(this.url, MAX_EMBEDDED_FILE_BYTES)
             .catch(error => { this.download = null; throw error; });
         return this.download;
     }
@@ -518,14 +532,13 @@ async function readAttachmentBytes(attachment) {
         throw originalError;
     }
     if (attachment.data != null) return Buffer.from(attachment.data);
+    // A download never exceeds the size Discord reported for the file, which the builder checked against the server's upload limit.
+    const maxBytes = Number(attachment.size) > 0 ? Number(attachment.size) : MAX_EMBEDDED_FILE_BYTES;
     let originalError;
     for (const url of [attachment.url, attachmentProxy(attachment)]) {
         if (!url) continue;
-        try {
-            const response = await fetch(url);
-            if (!response.ok) throw new Error('Attachment download failed (' + response.status + ').');
-            return Buffer.from(await response.arrayBuffer());
-        } catch (error) { originalError ||= error; }
+        try { return await downloadDiscordFile(url, maxBytes); }
+        catch (error) { originalError ||= error; }
     }
     throw originalError || new Error('Attachment has no download URL.');
 }
@@ -849,10 +862,10 @@ module.exports = {
     visibleEmbedEditOptions,
     MAX_MESSAGE_CONTENT, MAX_TITLE, MAX_DESCRIPTION, MAX_AUTHOR_NAME, MAX_FOOTER_TEXT, MAX_FIELD_NAME, MAX_FIELD_VALUE,
     MAX_FIELDS, MAX_EMBED_TEXT, MAX_MESSAGE_ATTACHMENTS, IMAGE_EXTENSIONS, CROW_CONTROL_BRANDING_COLOR,
-    MESSAGE_JSON_FORMAT, MESSAGE_JSON_VERSION, MAX_MESSAGE_JSON_BYTES, INVISIBLE_COLOR_ONLY_FIELD,
+    MESSAGE_JSON_FORMAT, MESSAGE_JSON_VERSION, MAX_MESSAGE_JSON_BYTES, MAX_EMBEDDED_FILE_BYTES, DEFAULT_UPLOAD_LIMIT_BYTES, INVISIBLE_COLOR_ONLY_FIELD,
     FOOTER_TEXT, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, LOGO_URL, COLOR_NAMES, PROPERTY_LABELS,
     DraftValidationError, ImportedAttachment, EmbeddedMessageFile, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, EmbedDraft,
-    messageFileLink, loadEmbeddedMessageFiles, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor,
+    messageFileLink, downloadDiscordFile, loadEmbeddedMessageFiles, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor,
     logoAttachment, logoFile, isImageAttachment, applyCrowControlBrandingDefaults, draftFromMessage, validateEmbedDraft,
     mediaAttachmentIds, referencedAttachmentIds, relatedAttachmentIdsFromMessage, attachmentIdsReferencedByEmbeds,
     attachmentToFile, readAttachmentBytes, buildNewAttachmentFiles, buildMediaFiles, buildMessageAttachmentFiles,

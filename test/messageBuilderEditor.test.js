@@ -24,7 +24,8 @@ function fakeInteraction(overrides = {}) {
         calls,
         user: { id: 'owner', username: 'officer', tag: 'officer' },
         member: { roles: ['officer-role'] },
-        guild: { maximumUploadLimit: 10 * 1024 * 1024 },
+        guild: {},
+        attachmentSizeLimit: 10 * 1024 * 1024,
         channel: { id: 'origin', send: async () => ({ id: 'sent' }) },
         client: {
             user: { id: 'bot' },
@@ -558,6 +559,42 @@ test('media removal takes priority and invalid uploads preserve existing media',
     await controller.handleModal(removal);
     assert.equal(session.draft.thumbnail.hasSource, false);
     assert.deepEqual(removal.calls.map(([kind]) => kind), ['deferUpdate', 'editReply']);
+});
+
+test('uploads above the server upload limit are refused before any download and change nothing', async t => {
+    t.mock.method(globalThis, 'fetch', async () => assert.fail('An oversized upload must not be downloaded'));
+    const { controller, session } = fixture({ messageContent: 'Keep content', thumbnail: { url: 'https://example.com/old.png' } });
+    const large = { id: 'large', name: 'banner.png', contentType: 'image/png', size: 12 * 1024 * 1024, url: 'https://cdn.discord.test/banner.png' };
+    const thumbnail = modalInteraction(session, 'thumbnail', { thumbnail_upload: [large] });
+    await controller.handleModal(thumbnail);
+    assert.equal(privateResponse(thumbnail).content,
+        '### Invalid value\n- Thumbnail upload is 12.0 MB, but this server allows files up to 10.0 MB.');
+    assert.equal(session.draft.thumbnail.url, 'https://example.com/old.png');
+    const content = modalInteraction(session, 'content', { message_content: 'Changed', message_attachments: [{ ...large, name: 'guide.pdf' }] });
+    await controller.handleModal(content);
+    assert.equal(privateResponse(content).content,
+        '### Invalid value\n- `guide.pdf` is 12.0 MB, but this server allows files up to 10.0 MB.');
+    assert.equal(session.draft.messageContent, 'Keep content');
+    assert.deepEqual(session.draft.messageAttachments, []);
+
+    // A boosted server reports a higher limit for the interaction.
+    t.mock.method(globalThis, 'fetch', async () => new Response('banner'));
+    const boosted = modalInteraction(session, 'thumbnail', { thumbnail_upload: [large] }, { attachmentSizeLimit: 50 * 1024 * 1024 });
+    await controller.handleModal(boosted);
+    assert.equal(session.draft.thumbnail.attachment, large);
+});
+
+test('JSON export uses the upload limit Discord reports for the interaction', async () => {
+    const { ImportedAttachment, MessageAttachmentDraft } = require('../features/message-builder/draft.js');
+    const file = new ImportedAttachment({ id: 'file', filename: 'guide.txt', data: Buffer.alloc(1.5 * 1024 * 1024) });
+    const { controller, session } = fixture({ title: 'Export', messageAttachments: [new MessageAttachmentDraft(file)] });
+    const limited = buttonInteraction(session, 'Export JSON', 'json', null, { attachmentSizeLimit: 1024 * 1024 });
+    await controller.handleButton(limited);
+    assert.equal(privateResponse(limited).content, '### JSON export failed\n- The export is 2.0 MB, but this server allows files up to 1.0 MB. ' +
+        'Remove large attachments or use image URLs before exporting.');
+    const allowed = buttonInteraction(session, 'Export JSON', 'json');
+    await controller.handleButton(allowed);
+    assert.equal(privateResponse(allowed).files[0].name, 'crow-control-message.json');
 });
 
 test('content uploads replace attachments and can be removed without changing the embed', async () => {

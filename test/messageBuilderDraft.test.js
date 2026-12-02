@@ -13,7 +13,8 @@ const {
     draftFromMessage, validateEmbedDraft, reconcileEditAttachments, relatedAttachmentIdsFromMessage,
     exportMessageJson, importMessageJson, parseEmbedTimestamp, formatEmbedTimestamp,
     normalizeEmbedColor, expandLiteralLineBreaks, expandFieldSpacingEscapes,
-    readAttachmentBytes, populatedEmbedProperties, formatEmbedChanges, brandedEditAttachments, loadEmbeddedMessageFiles
+    readAttachmentBytes, populatedEmbedProperties, formatEmbedChanges, brandedEditAttachments, loadEmbeddedMessageFiles,
+    MAX_EMBEDDED_FILE_BYTES, messageFileLink
 } = require('../features/message-builder/draft.js');
 
 function attachment(id, name, data = Buffer.from('attachment'), contentType = 'image/png') {
@@ -219,6 +220,43 @@ test('an embed file that cannot be read stays a link so the builder still opens'
     assert.deepEqual(await buildMediaFiles(draft), []);
 });
 
+test('an embed file above the download limit stays a link so the builder still opens', async t => {
+    const link = embedFileLink('555', '901', 'embed-image-1.png', FILE_CHECK_TIME + 60_000);
+    const chunk = new Uint8Array(1024 * 1024);
+    let streamed = 0;
+    const responses = [
+        () => new Response('declared', { headers: { 'content-length': String(MAX_EMBEDDED_FILE_BYTES + 1) } }),
+        () => new Response(new ReadableStream({ pull(controller) { streamed++; controller.enqueue(chunk); } }))
+    ];
+    t.mock.method(globalThis, 'fetch', async () => responses.shift()());
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const draft = draftFromMessage({ channelId: '555', content: '', embeds: [new EmbedBuilder({ image: { url: link } })],
+            attachments: new Collection() }, { now: FILE_CHECK_TIME });
+        await loadEmbeddedMessageFiles(draft);
+        assert.equal(draft.image.attachment, null);
+        assert.equal(draft.image.url, link);
+        assert.deepEqual(await buildMediaFiles(draft), []);
+    }
+    // The stream never ends, so finishing shows the download stopped; the stream may queue one chunk ahead.
+    assert.ok(streamed <= MAX_EMBEDDED_FILE_BYTES / chunk.length + 2, 'the download stops at the limit');
+});
+
+test('a percent-encoded file name is uploaded and referenced decoded while the download keeps its link', async t => {
+    const link = embedFileLink('555', '901', 'logo%201.png', FILE_CHECK_TIME + 60_000);
+    const draft = draftFromMessage({ channelId: '555', content: '', attachments: new Collection(),
+        embeds: [new EmbedBuilder({ title: 'Existing', thumbnail: { url: link } })] }, { now: FILE_CHECK_TIME });
+    assert.equal(draft.thumbnail.inputUrl, 'attachment://logo 1.png');
+    const downloads = [];
+    t.mock.method(globalThis, 'fetch', async url => { downloads.push(url); return new Response('logo'); });
+    await loadEmbeddedMessageFiles(draft);
+    assert.deepEqual((await buildMediaFiles(draft)).map(file => file.name), ['logo 1.png']);
+    assert.equal(draft.toEmbedDict().thumbnail.url, 'attachment://logo 1.png');
+    assert.deepEqual(downloads, [link]);
+    for (const name of ['bad%E0.png', 'folder%2Flogo.png']) {
+        assert.equal(messageFileLink(embedFileLink('555', '902', name, FILE_CHECK_TIME + 60_000), '555', FILE_CHECK_TIME).filename, name);
+    }
+});
+
 test('JSON exports round-trip binary files, all draft properties and extra embeds', async () => {
     const file = attachment('301', 'guide.txt', Buffer.from([0, 1, 255]), 'text/plain');
     const image = attachment('302', 'banner.png');
@@ -302,11 +340,14 @@ test('attachment downloads prefer original source and fall back to proxy', async
     t.after(() => { globalThis.fetch = originalFetch; });
     globalThis.fetch = async url => {
         attempts.push(url);
-        if (url.includes('original')) return { ok: false, status: 404 };
-        return { ok: true, arrayBuffer: async () => Buffer.from('proxy') };
+        if (url.includes('original')) return new Response('gone', { status: 404 });
+        if (url.includes('larger')) return new Response('more bytes than reported');
+        return new Response('proxy');
     };
     assert.deepEqual(await readAttachmentBytes({ id: '1', name: 'a.png', url: 'https://original', proxyURL: 'https://proxy' }), Buffer.from('proxy'));
     assert.deepEqual(attempts, ['https://original', 'https://proxy']);
+    // A download stops at the size Discord reported for the file.
+    await assert.rejects(readAttachmentBytes({ id: '2', name: 'b.png', size: 5, url: 'https://larger' }), /larger than/u);
     const cached = [];
     assert.deepEqual(await readAttachmentBytes({ async read({ useCached }) {
         cached.push(useCached); if (!useCached) throw new Error('Unavailable'); return Buffer.from('cached');

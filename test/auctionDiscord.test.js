@@ -1150,13 +1150,44 @@ test('private pages and bid DMs read the linked card once, and a page without a 
     assert.equal(followUps[0].content, `This auction is no longer available.\n${FORUM_LINE}`);
 });
 
-test('a scam post that cannot be followed is never linked to its forum page', async () => {
-    let response;
-    const interaction = { customId: 'auction:follow:14702:0', channelId: '555', guildId: '444', user: { id: '111' },
-        message: removedCard({}), async deferReply() {}, async editReply(payload) { response = payload; } };
-    await handleAuctionButton(interaction, { channelId: '555', guildId: '444', getAuctionRecord: async () => null,
-        followService: { async follow() { return { unavailable: true, removed: true, scam: true }; } } });
-    assert.equal(response.content, 'This auction is no longer available.');
+test('every control of a scam post answers the scam notice without its details, forum page or a card lookup', async () => {
+    const SCAM = 'This auction was flagged as a scam and is no longer available.';
+    const scam = sample({ description: 'Courtyard support 1-855-917-1234', bids: [{ bidder: { name: 'Bidder' }, amount: '100', time: 'now' }] });
+    const client = { user: { id: '222' }, channels: { async fetch() { throw new Error('no card lookup expected'); } },
+        guilds: { async fetch() { return { members: { async fetch() { return { id: '111' }; } },
+            channels: { async fetch() { return { permissionsFor: () => ({ has: () => true }) }; } } }; } } };
+    const ephemeral = { has: flag => flag === MessageFlags.Ephemeral };
+    const options = { channelId: '555', guildId: '444', getAuctionRecord: async () => ({ messageId: '789', auction: scam }),
+        followService: { async follow() { return { unavailable: true, removed: true, scam: true }; } } };
+    const replies = [];
+    const click = (customId, message, extra = {}) => ({ customId, guildId: '444', channelId: '555', user: { id: '111' }, client, message,
+        async deferReply() {}, async deferUpdate() {}, async editReply(payload) { replies.push(payload); }, ...extra });
+
+    await handleAuctionButton(click('auction:follow:14702:0', removedCard({})), options);
+    await handleAuctionButton(click('auction:refollow:14702:111', { flags: ephemeral }), options);
+    for (const reply of replies) {
+        assert.equal(reply.content, SCAM);
+        assert.deepEqual(reply.components, []);
+    }
+
+    await handleAuctionButton(click('auction:description:14702:0', removedCard({})), options);
+    assert.deepEqual(replies.at(-1), { content: SCAM, allowedMentions: { parse: [] } });
+    const gallery = privatePage('images', sample(), 0, 'https://discord.com/channels/444/555/789');
+    await handleAuctionButton(click('auction:images:14702:0', { components: gallery.components,
+        flags: new MessageFlagsBitField([MessageFlags.Ephemeral, MessageFlags.IsComponentsV2]) }), options);
+    assert.equal(replies.at(-1).components[0].toJSON().content, SCAM);
+
+    const dm = buildBidNotificationPayload({ auction: sample(), bid: { bidder: { name: 'Bidder' }, amount: '100' } }, '111', null,
+        'https://discord.com/channels/444/555/789', 'a'.repeat(22));
+    const followUps = [];
+    const dmClick = customId => ({ customId, user: { id: '111' }, channel: { type: ChannelType.DM }, client,
+        message: { author: { id: '222' }, embeds: dm.embeds, components: dm.components, flags: { has: () => false } },
+        async deferUpdate() {}, async editReply() { throw new Error('a scam keeps the DM unchanged'); },
+        async followUp(payload) { followUps.push(payload); } });
+    await handleAuctionButton(dmClick(`auction:dm-follow:14702:111:${'a'.repeat(22)}`), options);
+    await handleAuctionButton(dmClick('auction:dm-bids:14702:111:0'), options);
+    assert.deepEqual(followUps.map(payload => payload.content), [SCAM, SCAM]);
+    assert.ok(followUps.every(payload => !/pokemonrevolution\.net|855/.test(payload.content)));
 });
 
 test('auction button failures suggest another attempt only when the cause is temporary', () => {

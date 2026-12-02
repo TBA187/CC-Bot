@@ -9,10 +9,13 @@ const { messageSearchText } = require('../../utils/discordMessageHistory.js');
 const { isTransientDiscordError } = require('../../utils/networkErrors.js');
 const { SERVERS } = require('../pvp-scouting/ScoutServerSettings.js');
 const { bidTimestamp, notificationBids } = require('./AuctionBids.js');
+const { scamAuction } = require('./AuctionScam.js');
 
 const BUTTON_PREFIX = 'auction:';
 const NONE = '*None*';
 const AUCTION_GONE = 'This auction is no longer available.';
+// Every control of a stored scam post answers with this notice, never with its details or forum page.
+const SCAM_AUCTION_NOTICE = 'This auction was flagged as a scam and is no longer available.';
 const ENDED_TIMING = '**Auction ended:**';
 const CANCELED_TIMING = '### This auction has been canceled!';
 const SOURCE_UNAVAILABLE_TEXT = 'The forum page is unavailable. Details below are the last known values.';
@@ -468,6 +471,10 @@ async function handleAuctionButton(interaction, options = {}) {
             await historyFeedback(await removedAuctionReply(interaction, history[1], options));
             return true;
         }
+        if (scamAuction(record.auction)) {
+            await historyFeedback(SCAM_AUCTION_NOTICE);
+            return true;
+        }
         const ids = [options.guildId, options.channelId, record.messageMissing ? null : record.messageId];
         const messageUrl = ids.every(id => /^\d+$/.test(String(id || ''))) ? `https://discord.com/channels/${ids.join('/')}` : null;
         const payload = privatePage('bids', record.auction, Number(history[3]), messageUrl, interaction.client.user, history[2]);
@@ -518,7 +525,7 @@ async function handleAuctionButton(interaction, options = {}) {
             const record = await options.getAuctionRecord(dm[2]);
             const result = await options.followService.follow(dm[2], dm[3], record?.messageId);
             if (result.ended || result.unavailable) {
-                const content = result.scam ? AUCTION_GONE : result.removed ? await removedAuctionReply(interaction, dm[2], options)
+                const content = result.scam ? SCAM_AUCTION_NOTICE : result.removed ? await removedAuctionReply(interaction, dm[2], options)
                     : result.ended ? 'This auction has ended and can no longer be followed.' : 'This auction is unavailable right now. Please try again later.';
                 await interaction.followUp({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
                 return true;
@@ -565,8 +572,7 @@ async function handleAuctionButton(interaction, options = {}) {
         }
         const sourceId = match[1] === 'refollow' ? (await options.getAuctionRecord(match[2]))?.messageId : interaction.message?.id;
         const result = await options.followService.follow(match[2], String(interaction.user.id), sourceId);
-        // A scam post's forum page is never linked.
-        const content = result.scam ? AUCTION_GONE : result.removed ? await removedAuctionReply(interaction, match[2], options)
+        const content = result.scam ? SCAM_AUCTION_NOTICE : result.removed ? await removedAuctionReply(interaction, match[2], options)
             : result.unavailable ? 'This auction is unavailable and cannot be followed right now. Please try again later.'
             : result.ended ? 'This auction has ended, so it can no longer be followed.' : followConfirmation(result.auction, result.alreadyFollowing, result.waitingForSource);
         const components = result.unavailable || result.ended ? [] : [new ActionRowBuilder().addComponents(
@@ -579,8 +585,8 @@ async function handleAuctionButton(interaction, options = {}) {
     else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const record = await options.getAuctionRecord(match[2]);
     const auction = record?.auction;
-    if (!auction) {
-        const content = await removedAuctionReply(interaction, match[2], options);
+    if (!auction || scamAuction(auction)) {
+        const content = auction ? SCAM_AUCTION_NOTICE : await removedAuctionReply(interaction, match[2], options);
         await interaction.editReply(interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
             ? componentPayload([new TextDisplayBuilder().setContent(content)])
             : { content, allowedMentions: { parse: [] } });

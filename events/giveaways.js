@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { brandingImageURL } = require('../config.json');
+const { IMAGE_EXTENSIONS, downloadDiscordFile, messageFileLink } = require('../features/message-builder/draft.js');
 const { abortable } = require('../utils/abortable.js');
 const { DiscordEditPacer } = require('../utils/discordEditPacer.js');
 const { FailureStreak } = require('../utils/failureStreak.js');
@@ -58,6 +59,10 @@ const JSON_SOURCES = {
 const DEFAULT_DATA_FILE = path.join(process.cwd(), 'data', 'giveaways.json');
 const LOGO_PATH = path.join(process.cwd(), 'images', 'cc_logo.webp');
 const LOGO_ATTACHMENT_URL = 'attachment://cc_logo.webp';
+const GIVEAWAY_THUMBNAIL_MAX_BYTES = 10 * 1024 * 1024;
+const GIVEAWAY_THUMBNAIL_CONTENT_TYPES = { 'image/avif': '.avif', 'image/gif': '.gif', 'image/jpeg': '.jpg', 'image/png': '.png',
+    'image/webp': '.webp' };
+const GIVEAWAY_THUMBNAIL_READ_ERROR = 'The thumbnail could not be read. Please upload it again.';
 const GIVEAWAY_RECOVERY_SWEEP_MS = 60 * 60 * 1000;
 const GIVEAWAY_MIN_RETRY_MS = 60 * 1000;
 const GIVEAWAY_END_LEASE_SECONDS = 300;
@@ -137,6 +142,8 @@ const GIVEAWAY_DELIVERY_ALERTS = new Map();
 // The scheduler retries due giveaways every minute; an unexpected failure alerts once until it succeeds.
 const GIVEAWAY_SCHEDULER_FAILURES = new FailureStreak();
 const GIVEAWAY_REFRESHES = new Map();
+// Giveaway ID -> thumbnail saved by /giveaway edit whose file the giveaway message does not hold yet.
+const GIVEAWAY_THUMBNAIL_UPLOADS = new Map();
 const GIVEAWAY_EDIT_PACER = new DiscordEditPacer({ routeDelayMs: GIVEAWAY_EDIT_DELAY_MS,
     sameMessageDelayMs: GIVEAWAY_SAME_MESSAGE_EDIT_DELAY_MS });
 
@@ -311,6 +318,85 @@ function messageLink(giveaway) {
 function logoFile() {
     if (!fs.existsSync(LOGO_PATH)) return null;
     return new AttachmentBuilder(LOGO_PATH, { name: 'cc_logo.webp' });
+}
+
+// A slash-command upload belongs to no message and its signed link expires, so the giveaway message carries its own
+// copy and the embed refers to it by name. The upload ID keeps names unique, so a message that still shows the
+// previous thumbnail never holds a different file under the new name.
+function giveawayThumbnailUpload(attachment) {
+    let extension = path.extname(String(attachment.name || '')).toLowerCase();
+    if (!IMAGE_EXTENSIONS.has(extension)) {
+        extension = GIVEAWAY_THUMBNAIL_CONTENT_TYPES[String(attachment.contentType || '').split(';')[0].trim().toLowerCase()];
+    }
+    if (!extension) throw new Error('The thumbnail must be an image file (PNG, JPG, GIF, WebP or AVIF).');
+    if (Number(attachment.size || 0) > GIVEAWAY_THUMBNAIL_MAX_BYTES) throw new Error('The thumbnail must be 10 MB or smaller.');
+    return { attachment, name: `giveaway-thumbnail-${attachment.id}${extension}` };
+}
+
+async function readGiveawayThumbnail(upload) {
+    let failure;
+    for (const url of [upload.attachment.url, upload.attachment.proxyURL]) {
+        if (!url) continue;
+        try {
+            return await downloadDiscordFile(url, GIVEAWAY_THUMBNAIL_MAX_BYTES);
+        } catch (err) {
+            failure ??= err;
+        }
+    }
+    const reason = failure ? `${failure.message}${failure.cause?.code ? ` (${failure.cause.code})` : ''}` : 'no download link';
+    console.warn(`[CC LOG] Giveaway thumbnail ${upload.attachment.id} could not be read: ${reason}`);
+    throw failure || new Error('The thumbnail has no download link.');
+}
+
+function giveawayThumbnailFile(upload) {
+    return new AttachmentBuilder(upload.data, { name: upload.name });
+}
+
+function attachmentReferenceName(url) {
+    const text = String(url || '');
+    return text.startsWith('attachment://') ? text.slice('attachment://'.length) : null;
+}
+
+// Registered before the record is saved, so every redraw that reads the new thumbnail name can send its file.
+function registerGiveawayThumbnailUpload(giveawayId, { name, data }) {
+    const upload = { name, data, status: 'pending' };
+    GIVEAWAY_THUMBNAIL_UPLOADS.set(String(giveawayId), upload);
+    return upload;
+}
+
+function settleGiveawayThumbnailUpload(giveawayId, upload, status) {
+    if (!upload) return;
+    upload.status = status;
+    if (GIVEAWAY_THUMBNAIL_UPLOADS.get(String(giveawayId)) === upload) GIVEAWAY_THUMBNAIL_UPLOADS.delete(String(giveawayId));
+}
+
+function discardGiveawayThumbnailUpload(giveawayId, upload = GIVEAWAY_THUMBNAIL_UPLOADS.get(String(giveawayId))) {
+    settleGiveawayThumbnailUpload(giveawayId, upload, 'discarded');
+}
+
+// Discord leaves a file shown only inside an embed out of message.attachments and returns it as a signed link
+// under the message's channel, so that link shows which of its own files the giveaway message still holds.
+function heldThumbnailFile(message, name) {
+    if ([...(message?.attachments?.values?.() || [])].some(file => file.name === name)) return name;
+    const link = messageFileLink(message?.embeds?.[0]?.thumbnail?.url, message?.channelId || message?.channel?.id);
+    return link?.available ? link.filename : null;
+}
+
+// An edit that stops referring to a file shown only inside the embed makes Discord show that file below the
+// message, so a thumbnail the message does not hold falls back to the file it still shows, or to the logo.
+async function redrawThumbnail(giveaway, message, channel) {
+    const name = attachmentReferenceName(giveaway.thumbnail_url);
+    if (!name) return { giveaway };
+    const upload = GIVEAWAY_THUMBNAIL_UPLOADS.get(String(giveaway.giveaway_id));
+    if (upload?.name === name) return { giveaway, upload };
+    let held = heldThumbnailFile(message, name);
+    if (!held) {
+        // A cached message can carry a link that was signed before its last update and has since expired.
+        const fetched = await channel.messages.fetch({ message: message.id, force: true }).catch(() => null);
+        held = fetched ? heldThumbnailFile(fetched, name) : null;
+    }
+    if (held === name) return { giveaway };
+    return { giveaway: { ...giveaway, thumbnail_url: held ? `attachment://${held}` : null } };
 }
 
 function toJson(value) {
@@ -1638,18 +1724,18 @@ async function acknowledgeGiveawayCreate(interaction, giveaway) {
     return interaction.deferReply();
 }
 
-async function replyWithGiveawayMessage(interaction, giveaway, config) {
+async function replyWithGiveawayMessage(interaction, giveaway, config, { thumbnailFile = null } = {}) {
     const entries = await config.giveawayStore.listEntries(giveaway.giveaway_id, { activeOnly: true });
     const draws = await giveawayMessageDraws(config.giveawayStore, giveaway);
     const embed = buildGiveawayEmbed(giveaway, { participantCount: entries.length });
-    const file = logoFile();
+    const files = [logoFile(), thumbnailFile].filter(Boolean);
     const payload = {
         content: giveawayMessageContent(giveaway),
         embeds: [embed],
         components: buildGiveawayComponents(giveaway, { drawId: giveawayMessageDrawId(giveaway, draws) }),
         allowedMentions: giveawayPingMentions(giveaway)
     };
-    if (file) payload.files = [file];
+    if (files.length) payload.files = files;
 
     // The create command acknowledges its public reply before saving the giveaway.
     await interaction.editReply(payload);
@@ -1685,6 +1771,7 @@ function refreshGiveawayMessage(client, config, giveaway, { disabled = null } = 
 
 async function refreshGiveawayMessageNow(client, config, giveawayId, { disabled = null } = {}) {
     const giveaway = await config.giveawayStore.getGiveaway(giveawayId);
+    if (!giveaway) discardGiveawayThumbnailUpload(giveawayId);
     if (!giveaway?.message_id) return;
     const channel = await getChannel(client, giveaway.channel_id);
     if (!channel) return;
@@ -1692,12 +1779,15 @@ async function refreshGiveawayMessageNow(client, config, giveawayId, { disabled 
     let message;
     try {
         message = await channel.messages.fetch(giveaway.message_id);
-    } catch {
+    } catch (err) {
+        if (err?.code === 10008) discardGiveawayThumbnailUpload(giveawayId);
         return;
     }
 
+    let upload = null;
     // Built after the pacing wait. Returning null skips the edit, which then does not delay later edits.
     const payload = async () => {
+        upload = null;
         const entries = await config.giveawayStore.listEntries(giveawayId, { activeOnly: true });
         // The entry refresh may have waited behind an end or reroll while edits were paced.
         let current = await config.giveawayStore.getGiveaway(giveawayId);
@@ -1705,22 +1795,40 @@ async function refreshGiveawayMessageNow(client, config, giveawayId, { disabled 
         if (draws.length || current?.last_rerolled_at) {
             current = await config.giveawayStore.getGiveaway(giveawayId);
         }
+        if (!current) discardGiveawayThumbnailUpload(giveawayId);
         if (!current || String(current.message_id) !== String(message.id)
             || String(current.channel_id) !== String(giveaway.channel_id)) return null;
+        const thumbnail = await redrawThumbnail(current, message, channel);
+        upload = thumbnail.upload || null;
         const content = giveawayMessageContent(current);
-        return {
+        const body = {
             // Discord rebuilds a message's mentions when its text is edited, so unchanged text stays out of the edit.
             ...(content === message.content ? {} : { content, allowedMentions: { parse: [] } }),
-            embeds: [buildGiveawayEmbed(current, { participantCount: entries.length })],
+            embeds: [buildGiveawayEmbed(thumbnail.giveaway, { participantCount: entries.length })],
             components: buildGiveawayComponents(current, { disabled: disabled === true || current.status !== GIVEAWAY_ACTIVE,
                 drawId: giveawayMessageDrawId(current, draws) })
         };
+        // Files sent without an attachments list replace every file of the message, so the logo goes with them.
+        if (upload) body.files = [logoFile(), giveawayThumbnailFile(upload)].filter(Boolean);
+        return body;
     };
-    await GIVEAWAY_EDIT_PACER.edit({ key: `${message.channelId || message.channel?.id || 'unknown'}:${message.id}`,
-        load: () => message, payload }).catch(() => { });
+    try {
+        const edited = await GIVEAWAY_EDIT_PACER.edit({ key: `${message.channelId || message.channel?.id || 'unknown'}:${message.id}`,
+            load: () => message, payload });
+        if (edited && upload) settleGiveawayThumbnailUpload(giveawayId, upload, 'sent');
+    } catch (err) {
+        if (err?.code === 10008) {
+            discardGiveawayThumbnailUpload(giveawayId);
+        } else if (upload && Number(err?.status) >= 400 && Number(err?.status) < 500) {
+            // A rejected upload would fail every later redraw; network and server errors keep it for the next one.
+            settleGiveawayThumbnailUpload(giveawayId, upload, 'rejected');
+            console.warn(`[CC LOG] Discord rejected the new thumbnail of giveaway ${giveawayId} (${deliveryFailureReason(err)}). The message keeps its current thumbnail.`);
+        }
+    }
 }
 
 async function deleteGiveawayMessage(client, config, giveaway) {
+    discardGiveawayThumbnailUpload(giveaway?.giveaway_id);
     if (!giveaway?.message_id) return;
     const channel = await getChannel(client, giveaway.channel_id);
     if (!channel) return;
@@ -2981,6 +3089,8 @@ module.exports = {
     GIVEAWAY_DELETED,
     GIVEAWAY_ENDED,
     GIVEAWAY_REROLL_EXPIRED_MESSAGE,
+    GIVEAWAY_THUMBNAIL_MAX_BYTES,
+    GIVEAWAY_THUMBNAIL_READ_ERROR,
     MAX_WINNERS,
     winnerAnnouncementParts,
     acknowledgeGiveawayCreate,
@@ -3014,7 +3124,12 @@ module.exports = {
     utcNowIso,
     validateWinnerCount,
     deleteGiveawayMessage,
+    discardGiveawayThumbnailUpload,
+    giveawayThumbnailFile,
+    giveawayThumbnailUpload,
+    readGiveawayThumbnail,
     refreshGiveawayMessage,
+    registerGiveawayThumbnailUpload,
     giveawayEditPacer: GIVEAWAY_EDIT_PACER,
     withGiveawayLock
 };

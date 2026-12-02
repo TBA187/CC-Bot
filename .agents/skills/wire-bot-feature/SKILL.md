@@ -20,7 +20,7 @@ New features touch several shared files. Missing one usually shows up only after
 - Accept `db`, the data file path and `storageMode` in the constructor, build paths with `path.join(rootPath, 'data', '<file>.json')`, and let tests inject temporary paths. Honor `STORAGE_MODE`: `auto` and `mysql` keep JSON recovery, `json` does not synchronize to MySQL. Use `db.hasRequiredConfig` to detect missing credentials.
 - Read and write recovery files with `utils/jsonFile.js`. `readJsonObject` preserves an invalid file as `.corrupt-*` and throws `JSON_STORE_CORRUPT`; `writeJsonIfChanged` replaces atomically through a `.tmp` file. Never replace unreadable state with defaults.
 - Save pending work locally before the MySQL write, clear it only after confirmed success, and give operations stable IDs so a retry after an uncertain timeout cannot apply twice.
-- `.gitignore` lists runtime files one by one. Add `data/<file>.json`, `data/<file>.json.tmp` and `data/<file>.json.corrupt-*`, or the new state file will be committed.
+- `.gitignore` ignores the whole `data/` folder, so a state file kept there (with its `.tmp` and `.corrupt-*` copies) needs no entry. A runtime file anywhere else needs its own line, or it will be committed.
 - Add the file to the "Runtime files and backups" table in `docs/operations.md` and state whether it holds pending work.
 
 ## Database tables

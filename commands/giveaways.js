@@ -10,12 +10,14 @@ const {
     GIVEAWAY_DELETED,
     GIVEAWAY_ENDED,
     GIVEAWAY_REROLL_EXPIRED_MESSAGE,
+    GIVEAWAY_THUMBNAIL_READ_ERROR,
     MAX_WINNERS,
     GiveawayFinalizationDeferred,
     acknowledgeGiveawayCreate,
     buildGiveawayListEmbeds,
     canManageGiveaways,
     deleteGiveawayMessage,
+    discardGiveawayThumbnailUpload,
     drawSummary,
     endGiveaway,
     giveawayAutocomplete,
@@ -23,11 +25,15 @@ const {
     giveawayDisplayLabel,
     giveawayEndedWithinRerollWindow,
     giveawayHasEnded,
+    giveawayThumbnailFile,
+    giveawayThumbnailUpload,
     makeGiveawayId,
     normalizeGiveawayDescription,
     parseColor,
     parseGiveawayEndTime,
+    readGiveawayThumbnail,
     refreshGiveawayMessage,
+    registerGiveawayThumbnailUpload,
     resolveGiveawayDeliveryAlert,
     resolveRequiredRoleIds,
     resolveGiveawayPings,
@@ -292,6 +298,7 @@ class Giveaways {
         let colorHex;
         let pings;
         let requiredRoleIds;
+        let thumbnail = null;
         try {
             winners = validateWinnerCount(interaction.options.getInteger('winners', true));
             endsAt = parseGiveawayEndTime(interaction.options.getString('duration', true));
@@ -299,6 +306,8 @@ class Giveaways {
             pings = resolveGiveawayPings(interaction.guild, interaction.options.getString('ping_roles'),
                 { mentionableOnly: !canManageGiveaways(interaction.member, this.config) });
             requiredRoleIds = resolveRequiredRoleIds(interaction.guild, requiredRoleText);
+            const attachment = interaction.options.getAttachment('thumbnail');
+            if (attachment) thumbnail = giveawayThumbnailUpload(attachment);
         } catch (err) {
             return interaction.reply({ content: err.message, flags: MessageFlags.Ephemeral });
         }
@@ -310,7 +319,6 @@ class Giveaways {
         const giveawayId = makeGiveawayId();
         const title = interaction.options.getString('title');
         const host = interaction.options.getString('host');
-        const thumbnail = interaction.options.getAttachment('thumbnail');
         const pinGiveaway = (interaction.options.getString('pin_giveaway') || 'no') === 'yes';
         const now = utcNowIso();
         let giveaway = {
@@ -337,17 +345,27 @@ class Giveaways {
             ended_at: null,
             deleted_at: null,
             color_hex: colorHex,
-            thumbnail_url: thumbnail?.url || null,
+            thumbnail_url: thumbnail ? `attachment://${thumbnail.name}` : null,
             pin_giveaway: pinGiveaway,
             winner_user_ids: []
         };
 
         await acknowledgeGiveawayCreate(interaction, giveaway);
+        if (thumbnail) {
+            try {
+                thumbnail.data = await readGiveawayThumbnail(thumbnail);
+            } catch {
+                await interaction.editReply({ content: GIVEAWAY_THUMBNAIL_READ_ERROR, embeds: [], components: [],
+                    allowedMentions: { parse: [] } });
+                return;
+            }
+        }
         giveaway = await this.giveawayStore.createGiveaway(giveaway);
 
         let message;
         try {
-            message = await replyWithGiveawayMessage(interaction, giveaway, this.config);
+            message = await replyWithGiveawayMessage(interaction, giveaway, this.config,
+                { thumbnailFile: thumbnail && giveawayThumbnailFile(thumbnail) });
             giveaway = await this.giveawayStore.updateGiveaway(giveawayId, { message_id: message.id });
         } catch (err) {
             // A REST error object contains the interaction token; its stack does not.
@@ -389,7 +407,10 @@ class Giveaways {
         const giveawayId = interaction.options.getString('giveaway', true);
 
         const updates = {};
+        let thumbnail = null;
         try {
+            const attachment = interaction.options.getAttachment('thumbnail');
+            if (attachment) thumbnail = giveawayThumbnailUpload(attachment);
             const duration = interaction.options.getString('duration');
             const winners = interaction.options.getInteger('winners');
             const color = interaction.options.getString('color');
@@ -415,7 +436,6 @@ class Giveaways {
         const prize = interaction.options.getString('prize');
         const title = interaction.options.getString('title');
         const host = interaction.options.getString('host');
-        const thumbnail = interaction.options.getAttachment('thumbnail');
         if (prize) updates.prize = prize.trim();
         if (title) updates.name = title.trim();
         if (host) {
@@ -423,7 +443,7 @@ class Giveaways {
             updates.host_display_name = null;
             updates.host_user_id = null;
         }
-        if (thumbnail) updates.thumbnail_url = thumbnail.url;
+        if (thumbnail) updates.thumbnail_url = `attachment://${thumbnail.name}`;
         if (interaction.options.getBoolean('remove_ping_roles') === true) {
             updates.ping_role_ids = [];
             updates.ping_user_ids = [];
@@ -437,15 +457,34 @@ class Giveaways {
             return interaction.editReply('No giveaway changes were provided.');
         }
 
-        const updated = await withGiveawayLock(giveawayId, async () => {
-            const record = await this.giveawayStore.getGiveaway(giveawayId);
-            if (!record || giveawayHasEnded(record)) return null;
-            return this.giveawayStore.updateGiveaway(giveawayId, updates);
-        });
+        if (thumbnail) {
+            try {
+                thumbnail.data = await readGiveawayThumbnail(thumbnail);
+            } catch {
+                return interaction.editReply(GIVEAWAY_THUMBNAIL_READ_ERROR);
+            }
+        }
+        const upload = thumbnail && registerGiveawayThumbnailUpload(giveawayId, thumbnail);
+        let updated;
+        try {
+            updated = await withGiveawayLock(giveawayId, async () => {
+                const record = await this.giveawayStore.getGiveaway(giveawayId);
+                if (!record || giveawayHasEnded(record)) return null;
+                return this.giveawayStore.updateGiveaway(giveawayId, updates);
+            });
+        } finally {
+            if (!updated) discardGiveawayThumbnailUpload(giveawayId, upload);
+        }
         if (!updated) return interaction.editReply('That active giveaway could not be found.');
         if (updates.ends_at) wakeGiveawayLoop(interaction.client);
         await refreshGiveawayMessage(interaction.client, this.config, updated);
-        await interaction.editReply(`Updated **${giveawayDisplayLabel(updated, { guild: interaction.guild })}**.`);
+        let notice = '';
+        if (upload?.status === 'pending') {
+            notice = '\nThe new thumbnail will be added the next time the giveaway message updates.';
+        } else if (upload?.status === 'rejected') {
+            notice = '\nDiscord did not accept the new thumbnail, so the giveaway message keeps its current thumbnail.';
+        }
+        await interaction.editReply(`Updated **${giveawayDisplayLabel(updated, { guild: interaction.guild })}**.${notice}`);
     }
 
     async end(interaction) {

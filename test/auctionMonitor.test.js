@@ -1271,6 +1271,24 @@ test('older countdowns are checked every ten minutes and other older auctions ar
     assert.ok(f.fetched.includes('12'));
 });
 
+test('after a restart, deleted forum pages are first checked within their retry interval: a day after the first day, 30 minutes before', async t => {
+    const now = Date.UTC(2026, 10, 12);
+    const f = scheduleFixture(t, now);
+    let draw = 0;
+    f.monitor.random = () => (draw++ % 20 + 0.5) / 20;
+    const delays = (firstId, unavailableFor) => Array.from({ length: 20 }, (_, index) => {
+        const id = String(firstId + index);
+        const record = { messageId: snowflakeAt(now - 5 * DAY), auction: { id, status: 'Unavailable', sourceUnavailable: true,
+            unavailableSince: new Date(now - unavailableFor).toISOString() } };
+        return f.monitor.refreshDue(f.monitor.refreshInfo(record, id, now), now) - now;
+    });
+    const daily = delays(1, 3 * DAY);
+    assert.ok(daily.every(delay => delay > 0 && delay <= DAY), 'a daily check falls within the next day, so daily restarts do not postpone it');
+    assert.ok(Math.max(...daily) - Math.min(...daily) > DAY / 2, 'the first daily checks are spread over the day');
+    const recent = delays(21, 2 * 60 * 60 * 1000);
+    assert.ok(recent.every(delay => delay > 0 && delay <= 30 * 60 * 1000));
+});
+
 test('a deleted post without followers ignores card changes but is checked when it leaves the listing', async t => {
     const now = Date.UTC(2026, 10, 12);
     const f = scheduleFixture(t, now);

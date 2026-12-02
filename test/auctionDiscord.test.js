@@ -236,7 +236,7 @@ test('bid history respects Discord limits without splitting a bid and links to t
         assert.ok(embed.description.length <= 4096);
         assert.ok(embed.description.split('\n').length <= 25);
         assert.deepEqual(embed.fields[0], { name: 'Auction message', value: `[**Jump to message** ↗️](<${jump}>)`, inline: false });
-        assert.match(embed.title, /^Bid history — Page: \d+\/\d+$/);
+        assert.match(embed.title, /^Bid history \(30\) — Page: \d+\/\d+$/);
         assert.match(embed.footer.text, /^PRO Auctions • Last updated: • Page \d+\/\d+$/);
         assert.ok(Number.isFinite(Date.parse(embed.timestamp)));
         const navigation = payload.components[0].toJSON().components;
@@ -255,9 +255,10 @@ test('bid history respects Discord limits without splitting a bid and links to t
 test('one-page bid history has no navigation controls or footer page count', () => {
     const payload = privatePage('bids', sample({ bids: [{ bidder: { name: 'Bidder' }, amount: '100', time: 'now' }] }), 0);
     const embed = payload.embeds[0].toJSON();
-    assert.equal(embed.title, 'Bid history — Page: 1/1');
+    assert.equal(embed.title, 'Bid history (1) — Page: 1/1');
     assert.doesNotMatch(embed.footer.text, / • Page /);
     assert.deepEqual(payload.components, []);
+    assert.equal(privatePage('bids', sample({ bids: [] }), 0).embeds[0].toJSON().title, 'Bid history (0) — Page: 1/1');
 });
 
 test('private image galleries preserve every image in order with ten per page and navigation only when needed', () => {
@@ -591,6 +592,24 @@ test('DM Bid History reuses the channel history layout and has owned pagination 
         channels: { async fetch() { return { permissionsFor: () => ({ has: () => false }) }; } } });
     await handleAuctionButton(interaction, options);
     assert.match(calls.at(-1)[1].content, /need access to the auction channel/u);
+});
+
+test('DM Bid History page buttons edit a history message in place, with or without the bid count in its title', async () => {
+    const auction = sample({ bids: [{ bidder: { name: 'Bidder' }, amount: '100', time: 'now' }] });
+    const bot = { id: '222' };
+    for (const title of ['Bid history (1) — Page: 1/1', 'Bid history — Page: 1/1']) {
+        const calls = [];
+        const interaction = { customId: 'auction:dm-bids:14702:111:0', channel: null, channelId: '999', user: { id: '111' },
+            message: { id: '888', author: bot, embeds: [{ data: { title } }] },
+            client: { user: bot, channels: { async fetch() { return { type: ChannelType.DM, async send(payload) { calls.push(['send', payload]); } }; } },
+                guilds: { async fetch() { return { members: { async fetch() { return {}; } },
+                    channels: { async fetch() { return { permissionsFor: () => ({ has: () => true }) }; } } }; } } },
+            async deferUpdate() { calls.push(['update']); }, async editReply(payload) { calls.push(['edit', payload]); },
+            async followUp(payload) { calls.push(['feedback', payload]); }, async reply(payload) { calls.push(['reply', payload]); } };
+        await handleAuctionButton(interaction, { guildId: '444', channelId: '555', getAuctionRecord: async () => ({ messageId: '333', auction }) });
+        assert.deepEqual(calls.map(call => call[0]), ['update', 'edit'], title);
+        assert.equal(calls[1][1].embeds[0].data.title, 'Bid history (1) — Page: 1/1');
+    }
 });
 
 test('DM subscription controls toggle only the recipient’s subscription and handle ended auctions', async () => {

@@ -731,15 +731,18 @@ class AuctionMonitor {
 
     // The earliest rule wins: followed auctions every interval, ended countdowns shortly after
     // their end, flagged cards now, running countdowns outside the recent sweep every 10 minutes,
-    // and a safety refresh for every auction (6 hours when recent, 7 days when older).
+    // and a safety refresh for every auction (6 hours when recent, 7 days when older). A deleted
+    // forum page follows only its own rule: every 30 minutes on its first day, then daily.
     refreshDue(info, now) {
         const safety = info.unattended || !info.fresh ? OLD_SAFETY_MS : FRESH_SAFETY_MS;
-        const interval = info.unavailableSince !== null ? UNAVAILABLE_RETRY_MS : info.followers ? this.intervalMs : safety;
+        const unavailableRetry = info.unavailableSince === null ? null
+            : now - info.unavailableSince < DAY_MS ? UNAVAILABLE_RETRY_MS : DAY_MS;
+        const interval = unavailableRetry ?? (info.followers ? this.intervalMs : safety);
         if (!this.refreshBase.has(info.id)) this.refreshBase.set(info.id, now - this.random() * interval);
         const last = this.refreshedAt.get(info.id) ?? this.refreshBase.get(info.id);
         let due = this.sweepFlags.get(info.id) ?? Infinity;
-        if (info.unavailableSince !== null) {
-            due = Math.min(due, last + (now - info.unavailableSince < DAY_MS ? UNAVAILABLE_RETRY_MS : DAY_MS));
+        if (unavailableRetry !== null) {
+            due = Math.min(due, last + unavailableRetry);
         } else {
             if (info.followers) due = Math.min(due, last + this.intervalMs);
             if (info.endsAt !== null && info.endsAt <= now) {

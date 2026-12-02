@@ -422,12 +422,13 @@ function privatePage(kind, auction, requestedPage, auctionMessageUrl = null, bot
     }
     if (!pages.length) pages = [[]];
     const page = Math.max(0, Math.min(requestedPage, pages.length - 1));
-    const title = kind === 'bids' ? `Bid history — Page: ${page + 1}/${pages.length}` : kind === 'payment' ? 'Accepted payment methods' : 'Full description';
+    const bidCount = auction.bids?.length || 0;
+    const title = kind === 'bids' ? `Bid history (${bidCount}) — Page: ${page + 1}/${pages.length}` : kind === 'payment' ? 'Accepted payment methods' : 'Full description';
     const content = kind === 'bids' ? pages[page].join('\n') || NONE : text(pages[page], 3900);
     const embeds = [new EmbedBuilder().setColor(0x452366).setTitle(title).setDescription(content)];
     if (kind === 'bids') {
         embeds[0].addFields(historyUserId ? { name: `Showing the latest ${pages[page].length} bids.`,
-            value: url(auction.url) ? `[**View all bids (${auction.bids?.length || 0}) ↗️**](<${url(auction.url)}>)` : NONE, inline: false }
+            value: url(auction.url) ? `[**View all bids (${bidCount}) ↗️**](<${url(auction.url)}>)` : NONE, inline: false }
             : { name: 'Auction message', value: jumpToMessage(auctionMessageUrl), inline: false });
     }
     embeds.forEach(embed => embed.setFooter(footer(kind === 'bids' && pages.length > 1 ? `${page + 1}/${pages.length}` : null, 'PRO Auctions', botUser)).setTimestamp());
@@ -445,7 +446,7 @@ async function handleAuctionButton(interaction, options = {}) {
             await interaction.reply({ content: 'This auction control is unavailable here.', flags: MessageFlags.Ephemeral });
             return true;
         }
-        const historyPage = (interaction.message.embeds || []).some(embed => /^Bid history — Page:/u.test((embed.data || embed).title || ''));
+        const historyPage = (interaction.message.embeds || []).some(embed => /^Bid history(?: \(\d+\))? — Page:/u.test((embed.data || embed).title || ''));
         const privateHistory = interaction.message?.flags?.has?.(MessageFlags.Ephemeral);
         await interaction.deferUpdate();
         const historyFeedback = content => interaction.followUp({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });

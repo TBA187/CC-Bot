@@ -90,13 +90,14 @@ function fixture(t) {
             getAttachment: name => values[name] ?? null,
             getBoolean: name => values[name] ?? null
         },
-        async deferReply(options) { this.responses.push(['deferReply', options]); },
-        async reply(payload) { this.responses.push(['reply', payload]); },
+        async deferReply(options) { this.deferred = true; this.responses.push(['deferReply', options]); },
+        async reply(payload) { this.replied = true; this.responses.push(['reply', payload]); },
         async editReply(payload) {
             this.responses.push(['editReply', payload]);
             if (payload?.embeds?.length) message.apply(payload);
         },
         async fetchReply() { return message; },
+        async deleteReply() { this.responses.push(['deleteReply']); },
         async followUp(payload) { this.responses.push(['followUp', payload]); }
     });
     const create = async (values = {}) => {
@@ -173,10 +174,17 @@ test('an invalid or unreadable upload on create saves nothing', async t => {
     const file = upload();
     const unreadable = await f.create({ thumbnail: file });
     assert.deepEqual(f.downloads, [file.url, file.proxyURL]);
-    assert.deepEqual(lastResponse(unreadable), { content: GIVEAWAY_THUMBNAIL_READ_ERROR, embeds: [], components: [],
-        allowedMentions: { parse: [] } });
+    assert.deepEqual(unreadable.responses, [['deferReply', undefined], ['deleteReply'],
+        ['followUp', { content: GIVEAWAY_THUMBNAIL_READ_ERROR, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }]],
+    'the placeholder, which pinged nobody, is replaced privately');
     assert.equal(f.record, undefined);
     assert.equal(f.message.embeds.length, 0);
+
+    const pinged = await f.create({ thumbnail: upload(), ping_roles: `<@${userId}>` });
+    assert.equal(pinged.responses[0][0], 'reply');
+    assert.deepEqual(lastResponse(pinged), { content: GIVEAWAY_THUMBNAIL_READ_ERROR, embeds: [], components: [], attachments: [],
+        allowedMentions: { parse: [] } }, 'members who were pinged see why no giveaway follows');
+    assert.equal(f.record, undefined);
 });
 
 test('edit uploads a new thumbnail once and later redraws keep it without sending files', async t => {

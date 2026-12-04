@@ -14,6 +14,7 @@ const {
     MAX_WINNERS,
     GiveawayFinalizationDeferred,
     acknowledgeGiveawayCreate,
+    giveawayCreateFailed,
     buildGiveawayListEmbeds,
     canManageGiveaways,
     deleteGiveawayMessage,
@@ -48,6 +49,15 @@ const {
     withGiveawayLock
 } = require('../events/giveaways');
 const { setInteractionContext } = require('../utils/interactionDiagnostics');
+const { isDiscordApiError } = require('../utils/networkErrors.js');
+
+// Publishing reads the giveaway store before it posts, and a network error never reaches Discord,
+// so only an answer from Discord is described as a Discord error.
+function giveawayPublishFailure(error) {
+    if (!isDiscordApiError(error)) return 'The giveaway could not be published. Please try again.';
+    if (Number(error.status) === 403) return 'Missing permission to post in this channel.';
+    return 'Discord returned an error while creating the giveaway.';
+}
 
 class Giveaways {
     constructor(config) {
@@ -355,12 +365,17 @@ class Giveaways {
             try {
                 thumbnail.data = await readGiveawayThumbnail(thumbnail);
             } catch {
-                await interaction.editReply({ content: GIVEAWAY_THUMBNAIL_READ_ERROR, embeds: [], components: [],
-                    allowedMentions: { parse: [] } });
+                await giveawayCreateFailed(interaction, giveaway, GIVEAWAY_THUMBNAIL_READ_ERROR);
                 return;
             }
         }
-        giveaway = await this.giveawayStore.createGiveaway(giveaway);
+        try {
+            giveaway = await this.giveawayStore.createGiveaway(giveaway);
+        } catch (err) {
+            console.error('[CC LOG] Giveaway create save failed:', err?.stack || err);
+            await giveawayCreateFailed(interaction, giveaway, 'The giveaway could not be saved. Please try again.');
+            return;
+        }
 
         let message;
         try {
@@ -376,12 +391,13 @@ class Giveaways {
                     deleted_at: utcNowIso()
                 });
                 wakeGiveawayLoop(interaction.client);
-            } finally {
-                // The reply may already show the giveaway if only reading it back failed; remove its Enter button.
-                await interaction.editReply({ content: message ? 'The giveaway could not be saved. Please try again.'
-                    : 'Discord returned an error while creating the giveaway.',
-                embeds: [], components: [], attachments: [], allowedMentions: { parse: [] } }).catch(() => { });
+            } catch (deleteErr) {
+                console.error(`[CC LOG] Giveaway ${giveawayId} stays active without its message; it could not be marked deleted:`,
+                    deleteErr?.stack || deleteErr);
             }
+            // The reply may already show the giveaway if only reading it back failed; its Enter button is removed too.
+            await giveawayCreateFailed(interaction, giveaway, message ? 'The giveaway could not be saved. Please try again.'
+                : giveawayPublishFailure(err));
             return;
         }
 

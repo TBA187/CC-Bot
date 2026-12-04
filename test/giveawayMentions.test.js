@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { inspect } = require('node:util');
-const { Collection, ChannelType, MessageFlags } = require('discord.js');
+const { Collection, ChannelType, DiscordAPIError, HTTPError, MessageFlags } = require('discord.js');
 const Giveaways = require('../commands/giveaways');
 const { resolveRequiredRoleIds, resolveGiveawayPings, giveawayAutocomplete } = require('../events/giveaways');
 const { createInteractionHandler } = require('../app/interactionRouter.js');
@@ -41,7 +41,7 @@ function fixture() {
             getAttachment: () => null,
             getBoolean: name => values[name] ?? null
         },
-        async deferReply() { this.deferred = true; },
+        async deferReply(options) { this.deferred = true; this.ephemeral = Boolean(options?.flags); },
         async reply(payload) { replies.push(payload); },
         async editReply(payload) { published.push(payload); },
         async fetchReply() { return message; },
@@ -174,29 +174,45 @@ test('an invalid giveaway is rejected privately and mentions nobody', async () =
     }
 });
 
-test('a giveaway that cannot be saved or published does not keep its announcement or Enter button', async t => {
+test('a giveaway that cannot be saved or published keeps no announcement or Enter button, and only a pinged reply shows why', async t => {
     const logged = [];
     t.mock.method(console, 'error', (...args) => { logged.push(args); });
+    const webhook = 'https://discord.com/api/v10/webhooks/1/interaction-token/messages/@original';
+    const publishErrors = {
+        network: () => Object.assign(new Error('other side closed'), { code: 'ECONNRESET', url: webhook }),
+        discord: () => new DiscordAPIError({ code: 50035, message: 'Invalid Form Body' }, 50035, 400, 'PATCH', webhook, {}),
+        'Discord outage': () => new HTTPError(502, 'Bad Gateway', 'PATCH', webhook, {}),
+        'missing permission': () => new DiscordAPIError({ code: 50013, message: 'Missing Permissions' }, 50013, 403, 'PATCH', webhook, {}),
+        'publish and delete': () => new DiscordAPIError({ code: 50035, message: 'Invalid Form Body' }, 50035, 400, 'PATCH', webhook, {})
+    };
+    const saved = 'The giveaway could not be saved. Please try again.';
+    const published = 'The giveaway could not be published. Please try again.';
+    const discordError = 'Discord returned an error while creating the giveaway.';
+    const expected = { save: saved, 'store read': published, network: published, discord: discordError, 'Discord outage': discordError,
+        'missing permission': 'Missing permission to post in this channel.', 'publish and delete': discordError, 'message ID': saved };
     for (const ping_roles of [null, `<@&${roles[96].id}> <@${userId}>`]) {
-        for (const failure of ['save', 'publish', 'publish and delete', 'message ID']) {
+        for (const failure of Object.keys(expected)) {
             const f = fixture();
             const interaction = f.interaction({ duration: '24h', winners: 1, prize: 'Prize', ping_roles });
             const shown = {};
+            const followUps = [];
             let edits = 0;
+            let deleted = false;
             Object.assign(interaction, {
                 commandName: 'giveaway', isAutocomplete: () => false, isButton: () => false, isStringSelectMenu: () => false,
                 isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isModalSubmit: () => false,
                 isMessageContextMenuCommand: () => false, isChatInputCommand: () => true,
                 async reply(payload) { Object.assign(shown, payload); this.replied = true; },
+                async deleteReply() { deleted = true; },
+                async followUp(payload) { followUps.push(payload); },
                 async editReply(payload) {
                     Object.assign(shown, payload);
-                    if (failure.startsWith('publish') && ++edits === 1) {
-                        throw Object.assign(new Error('Unavailable'), { url: 'https://discord.com/api/webhooks/1/interaction-token' });
-                    }
+                    if (publishErrors[failure] && ++edits === 1) throw publishErrors[failure]();
                 }
             });
             interaction.options.getSubcommand = () => 'create';
             if (failure === 'save') f.store.createGiveaway = async () => { throw new Error('disk full'); };
+            if (failure === 'store read') f.store.listEntries = async () => { throw new Error('Lock wait timeout exceeded'); };
             if (failure === 'publish and delete') f.store.updateGiveaway = async () => { throw new Error('disk full'); };
             if (failure === 'message ID') {
                 const update = f.store.updateGiveaway;
@@ -208,14 +224,25 @@ test('a giveaway that cannot be saved or published does not keep its announcemen
             })(interaction);
             await new Promise(resolve => setImmediate(resolve));
 
-            assert.equal(f.record?.status, { save: undefined, publish: 'deleted', 'publish and delete': 'active', 'message ID': 'deleted' }[failure]);
-            assert.match(shown.content, { save: /Something went wrong/u, publish: /returned an error while creating/u,
-                'publish and delete': /Something went wrong/u, 'message ID': /The giveaway could not be saved\. Please try again\./u }[failure]);
-            assert.ok(!shown.components?.length);
-            assert.ok(!shown.embeds?.length);
+            const label = `${failure}, ${ping_roles ? 'pinged' : 'not pinged'}`;
+            assert.equal(f.record?.status, failure === 'save' ? undefined : failure === 'publish and delete' ? 'active' : 'deleted', label);
+            if (ping_roles) {
+                assert.equal(deleted, false, label);
+                assert.deepEqual(followUps, [], label);
+                assert.equal(shown.content, expected[failure], label);
+                assert.ok(!shown.components?.length, label);
+                assert.ok(!shown.embeds?.length, label);
+            } else {
+                assert.equal(deleted, true, label);
+                assert.equal(followUps.length, 1, label);
+                assert.equal(followUps[0].flags, MessageFlags.Ephemeral, label);
+                assert.equal(followUps[0].content, expected[failure], label);
+            }
         }
     }
-    assert.equal(logged.length, 6);
+    assert.equal(logged.length, 18);
+    assert.equal(logged.filter(([line]) => /stays active without its message; it could not be marked deleted:$/u.test(line)).length, 2,
+        'a record that could not be removed after a failed publish is reported');
     assert.doesNotMatch(inspect(logged), /interaction-token/u);
 });
 

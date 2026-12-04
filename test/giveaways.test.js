@@ -17,7 +17,7 @@ const {
     wakeGiveawayLoop
 } = require('../events/giveaways.js');
 const Giveaways = require('../commands/giveaways.js');
-const { ChannelType } = require('discord.js');
+const { ChannelType, DiscordAPIError, MessageFlags } = require('discord.js');
 
 function tempDataFile() {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-giveaways-'));
@@ -590,15 +590,17 @@ test('a giveaway whose posted reply cannot be read back is deleted and loses its
         },
         async deferReply() { this.deferred = true; },
         async editReply(payload) { edits.push(payload); },
-        async fetchReply() { throw Object.assign(new Error('Unknown Message'), { code: 10008 }); },
-        async followUp() { assert.fail('A failed giveaway must not report success'); }
+        async fetchReply() { throw new DiscordAPIError({ code: 10008, message: 'Unknown Message' }, 10008, 404, 'GET', 'https://discord.com/api/v10/webhooks/1/token/messages/@original', {}); },
+        async deleteReply() { edits.push('deleted'); },
+        async followUp(payload) { edits.push(payload); }
     });
     assert.equal(record.status, 'deleted');
     assert.ok(record.deleted_at);
-    assert.equal(edits.length, 2);
+    assert.equal(edits.length, 3);
     assert.equal(edits[0].components[0].toJSON().components[0].custom_id, 'cc_giveaway:join_leave');
-    assert.deepEqual({ ...edits[1] }, { content: 'Discord returned an error while creating the giveaway.',
-        embeds: [], components: [], attachments: [], allowedMentions: { parse: [] } });
+    assert.equal(edits[1], 'deleted', 'the giveaway reply, which pinged nobody, is removed');
+    assert.deepEqual(edits[2], { content: 'Discord returned an error while creating the giveaway.',
+        flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
 });
 
 test('safe giveaway SQL retries once, while end claims do not', async () => {

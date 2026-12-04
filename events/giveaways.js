@@ -17,6 +17,7 @@ const { IMAGE_EXTENSIONS, downloadDiscordFile, messageFileLink } = require('../f
 const { abortable } = require('../utils/abortable.js');
 const { DiscordEditPacer } = require('../utils/discordEditPacer.js');
 const { FailureStreak } = require('../utils/failureStreak.js');
+const { privateFeedback } = require('../utils/interactionFeedback.js');
 const { readJsonObject, writeJsonIfChanged } = require('../utils/jsonFile.js');
 const { isTransientDiscordError, networkErrorCode } = require('../utils/networkErrors.js');
 const { parseRelativeDuration, addRelativeDuration } = require('../utils/durations.js');
@@ -1715,13 +1716,26 @@ function giveawayPingMentions(giveaway) {
     return { parse: [], roles: normalizeRoleIds(giveaway.ping_role_ids), users: normalizeRoleIds(giveaway.ping_user_ids) };
 }
 
-async function acknowledgeGiveawayCreate(interaction, giveaway) {
+function giveawayPings(giveaway) {
     const allowedMentions = giveawayPingMentions(giveaway);
+    return allowedMentions.roles.length > 0 || allowedMentions.users.length > 0;
+}
+
+async function acknowledgeGiveawayCreate(interaction, giveaway) {
     // Discord does not notify anyone mentioned in an edit.
-    if (allowedMentions.roles.length || allowedMentions.users.length) {
-        return interaction.reply({ content: giveawayMessageContent(giveaway), allowedMentions });
+    if (giveawayPings(giveaway)) {
+        return interaction.reply({ content: giveawayMessageContent(giveaway), allowedMentions: giveawayPingMentions(giveaway) });
     }
     return interaction.deferReply();
+}
+
+// A create reply that already pinged members shows them why no giveaway follows. Otherwise the public
+// placeholder (or a partly posted giveaway) is removed and only the creator sees the error.
+async function giveawayCreateFailed(interaction, giveaway, content) {
+    const response = giveawayPings(giveaway)
+        ? interaction.editReply({ content, embeds: [], components: [], attachments: [], allowedMentions: { parse: [] } })
+        : privateFeedback(interaction, content);
+    await response.catch(() => { });
 }
 
 async function replyWithGiveawayMessage(interaction, giveaway, config, { thumbnailFile = null } = {}) {
@@ -2189,7 +2203,7 @@ function resolveGiveawayDeliveryAlert(giveawayId, { deleted = false } = {}) {
     if (deleted) GIVEAWAY_SCHEDULER_FAILURES.forget(id);
     if (!GIVEAWAY_DELIVERY_ALERTS.delete(id)) return;
     console.log(deleted
-        ? `[CC LOG] Giveaway ${id} winner announcement cancelled because the giveaway was deleted.`
+        ? `[CC LOG] Giveaway ${id} winner announcement canceled because the giveaway was deleted.`
         : `[CC LOG] Giveaway ${id} winner announcement delivered.`);
 }
 
@@ -3094,6 +3108,7 @@ module.exports = {
     MAX_WINNERS,
     winnerAnnouncementParts,
     acknowledgeGiveawayCreate,
+    giveawayCreateFailed,
     buildGiveawayEmbed,
     buildGiveawayListEmbeds,
     canManageGiveaways,

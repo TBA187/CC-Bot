@@ -5,6 +5,7 @@ const { splitMessageParts } = require('./utils/pvpMessages.js');
 const { crownHeadline } = require('./utils/pvpHistoryMessages.js');
 const { setInteractionContext, interactionErrorCode } = require('../../utils/interactionDiagnostics.js');
 const { SlashCommandBuilder, MessageFlags, ThreadChannel, EmbedBuilder, AttachmentBuilder } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const {
     formatNowMinute,
     getLogChannel,
@@ -87,11 +88,9 @@ class PvpCrownKing {
                 );
             }
 
-            return interaction.editReply({
-                content:
-                    `❌ **Error:** There are currently **${kingRole.members.size} members** with the PvP King role.\n` +
-                    `Please fix this manually before crowning a new king!`
-            });
+            return privateFeedback(interaction,
+                `❌ **Error:** There are currently **${kingRole.members.size} members** with the PvP King role.\n` +
+                `Please fix this manually before crowning a new king!`);
         }
 
         let crownSaved = false;

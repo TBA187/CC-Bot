@@ -8,6 +8,7 @@ const {
     ButtonBuilder,
     ButtonStyle
 } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { configuredEvent, loadEventResults, configuredEventSummary, utcEventDate } = require('./utils/pvpEvent.js');
 
 // Vangogsan's eighth consecutive event victory is recorded in Gold history
@@ -213,11 +214,9 @@ class PvpEvent {
 
         } catch (err) {
             console.error(err);
-            interaction.editReply({
-                content: err.code === 'PVP_DATABASE_UNAVAILABLE'
-                    ? '### ⚠️ Database is currently unavailable. Please try again later.'
-                    : '### ⚠️ Failed to load the Event Leaderboard!'
-            }).catch(() => { });
+            await privateFeedback(interaction, err.code === 'PVP_DATABASE_UNAVAILABLE'
+                ? '### ⚠️ Database is currently unavailable. Please try again later.'
+                : '### ⚠️ Failed to load the Event Leaderboard!').catch(() => { });
         }
     }
 }

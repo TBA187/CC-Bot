@@ -200,6 +200,26 @@ test('stats, current king, history, leaderboard, help, and rules select their ch
     }
 });
 
+test('a failed PvP lookup removes the public placeholder and tells only the member who asked', async t => {
+    t.mock.method(console, 'error', () => {});
+    const f = fixture(t);
+    await seed(f);
+    const failure = async () => { throw Object.assign(new Error('offline'), { code: 'PVP_DATABASE_UNAVAILABLE' }); };
+    for (const store of [f.stores.gold, f.stores.silver]) {
+        for (const method of ['getStats', 'countStats', 'historyAscending', 'getHistoryEventCounts']) store[method] = failure;
+    }
+    for (const name of ['pvp_stats', 'pvp_current_king', 'pvp_history']) {
+        const i = f.interaction('gold');
+        let deleted = false;
+        i.deleteReply = async () => { deleted = true; };
+        await load(name, f.config).execute(i);
+        assert.equal(deleted, true, name);
+        assert.equal(i.responses.length, 1, name);
+        assert.equal(i.responses[0].flags, MessageFlags.Ephemeral, name);
+        assert.match(i.responses[0].content, /Database is currently unavailable/u, name);
+    }
+});
+
 test('same challenger can open both challenges and buttons write only the originating cooldown', async t => {
     const f = fixture(t);
     await seed(f);
@@ -448,6 +468,19 @@ test('Silver crown and delayed reverse update only Silver role, stats, and histo
     assert.equal(f.roles.get(f.config.pvpKingSilverRoleID).members.first().id, 'silver-king');
     assert.deepEqual(f.deletedThreads, [f.config.historySilverThreadID]);
     assert.equal((await f.stores.silver.latestHistory()).king_id, 'silver-king');
+});
+
+test('canceling a reverse replaces its private confirmation with the cancel notice and changes nothing', async t => {
+    const f = fixture(t); await seed(f);
+    t.mock.method(console, 'log', () => {});
+    const i = f.interaction('gold');
+    const before = f.stores.gold.serializeState();
+    await load('pvp_reverse', f.config).execute(i);
+    const click = f.interaction('gold');
+    click.customId = 'cancel_reverse';
+    await i.collectors[0].listeners('collect')[0](click);
+    assert.deepEqual(click.responses, [{ content: '### ❌  PvP Crown reversal canceled!', components: [] }]);
+    assert.deepEqual(f.stores.gold.serializeState(), before);
 });
 
 test('reverse confirmations recheck Officer permissions before changing either archive', async t => {

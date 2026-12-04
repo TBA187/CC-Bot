@@ -9,6 +9,7 @@ const {
     ButtonStyle,
     StringSelectMenuBuilder
 } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 
 class PvpLeaderboard {
     constructor(config) {
@@ -206,11 +207,9 @@ class PvpLeaderboard {
 
         } catch (err) {
             console.error(err);
-            interaction.editReply({
-                content: err.code === 'PVP_DATABASE_UNAVAILABLE'
-                    ? '### ⚠️ Database is currently unavailable. Please try again later.'
-                    : '### ⚠️ Failed to load the PvP King Hall of Fame!'
-            }).catch(() => { });
+            await privateFeedback(interaction, err.code === 'PVP_DATABASE_UNAVAILABLE'
+                ? '### ⚠️ Database is currently unavailable. Please try again later.'
+                : '### ⚠️ Failed to load the PvP King Hall of Fame!').catch(() => { });
         }
     }
 }

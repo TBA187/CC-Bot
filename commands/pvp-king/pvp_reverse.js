@@ -254,11 +254,7 @@ class PvpReverse {
                         );
 
                     } else if (i.customId === 'cancel_reverse') {
-                        await i.update({ components: [] });
-                        await i.followUp({
-                            content: '### ❌  PvP Crown reversal canceled!',
-                            ephemeral: true
-                        });
+                        await i.update({ content: '### ❌  PvP Crown reversal canceled!', components: [] });
 
                         console.log("User canceled PvP Crown reversal!");
                         console.log("------------------------------------------");

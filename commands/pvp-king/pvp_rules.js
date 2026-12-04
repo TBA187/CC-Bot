@@ -1,6 +1,7 @@
 // Shows the PvP King rules.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
 const { SlashCommandBuilder, EmbedBuilder, AttachmentBuilder } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const path = require('path');
 
 class PvPKingRules {
@@ -61,7 +62,7 @@ class PvPKingRules {
 
         } catch (error) {
             console.error("Error sending rules:", error);
-            await interaction.editReply({ content: "### ❌ Failed to load the rules. Please contact an admin." });
+            await privateFeedback(interaction, "### ❌ Failed to load the rules. Please contact an admin.");
         }
     }
 }

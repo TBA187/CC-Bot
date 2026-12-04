@@ -1,6 +1,7 @@
 // Displays recent PvP reigns, combining consecutive defenses by the same King.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { stopIfOnCooldown } = require('./utils/pvpHelper.js');
 const { splitMessageParts } = require('./utils/pvpMessages.js');
 
@@ -30,6 +31,7 @@ class PvpHistory {
         if (await stopIfOnCooldown(interaction, this.onCooldown, 'currentking', 2)) return;
 
         await interaction.deferReply();
+        let posted = false;
 
         try {
             const amount = interaction.options.getInteger('amount') ?? 10;
@@ -105,6 +107,7 @@ class PvpHistory {
                 `\n\n### View all \`${totalKingEntries}\` PvP King entries in <#${this.historyThreadID}>`
             ], '');
             await interaction.editReply({ content: messages[0], allowedMentions: { parse: [] } });
+            posted = true;
             for (const content of messages.slice(1)) {
                 await interaction.followUp({ content, allowedMentions: { parse: [] } });
             }
@@ -114,10 +117,9 @@ class PvpHistory {
             const message = err.code === 'PVP_DATABASE_UNAVAILABLE'
                 ? '### ⚠️ Database is currently unavailable. Please try again later.'
                 : '### ⚠️ Failed to fetch history.';
-            if (interaction.replied || interaction.deferred) {
-                return interaction.editReply({ content: message });
-            }
-            return interaction.reply({ content: message, flags: MessageFlags.Ephemeral });
+            // Parts already posted stay; the failure notice is added privately.
+            if (posted) return interaction.followUp({ content: message, flags: MessageFlags.Ephemeral }).catch(() => { });
+            return privateFeedback(interaction, message);
         }
     }
 }

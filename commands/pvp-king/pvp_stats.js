@@ -1,6 +1,7 @@
 // Shows a member's crown, defense and streak statistics for the selected PvP server.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
 const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { getServerLogo, createPvpFooter } = require('./utils/pvpAssets.js');
 const { replyMissingMemberOption, stopIfOnCooldown } = require('./utils/pvpHelper.js');
 
@@ -80,10 +81,7 @@ class PvpStats {
             const message = err.code === 'PVP_DATABASE_UNAVAILABLE'
                 ? '### ⚠️ Database is currently unavailable. Please try again later.'
                 : '### ⚠️ Failed to retrieve stats.';
-            if (interaction.replied || interaction.deferred) {
-                return interaction.editReply({ content: message });
-            }
-            return interaction.reply({ content: message, flags: MessageFlags.Ephemeral });
+            return privateFeedback(interaction, message);
         }
     }
 }

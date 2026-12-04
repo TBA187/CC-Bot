@@ -1,6 +1,7 @@
 // Displays the current PvP King and their recorded wins.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
 const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { getServerLogo, createPvpFooter } = require('./utils/pvpAssets.js');
 const { formatNowMinute, resolveSinglePvpKing, stopIfOnCooldown } = require('./utils/pvpHelper.js');
 
@@ -77,10 +78,7 @@ class PvpCurrentKing {
             const message = err.code === 'PVP_DATABASE_UNAVAILABLE'
                 ? '### ⚠️ Database is currently unavailable. Please try again later.'
                 : '### ⚠️ Database error.';
-            if (interaction.replied || interaction.deferred) {
-                return interaction.editReply({ content: message });
-            }
-            return interaction.reply({ content: message, flags: MessageFlags.Ephemeral });
+            return privateFeedback(interaction, message);
         }
     }
 }

@@ -118,3 +118,36 @@ test('rank still shows role and channel requirements before a member has special
         { name: 'XP-Channel', value: '-# <#channel-one>', inline: true }
     ]);
 });
+
+test('a failed leaderboard page change keeps the board and tells only the member who clicked', async t => {
+    t.mock.method(console, 'error', () => {});
+    const calls = [];
+    const click = { customId: 'lb_next_1_level_global', guild: { id: 'guild', name: 'Guild' },
+        isChatInputCommand: () => false,
+        async deferUpdate() { calls.push('deferUpdate'); this.deferred = true; },
+        async editReply(payload) { calls.push(['editReply', payload]); },
+        async update(payload) { calls.push(['update', payload]); },
+        async followUp(payload) { calls.push(['followUp', payload]); } };
+    const db = { async query() { throw new Error('connection lost'); } };
+    const command = new Leaderboard({ db });
+    command.config.db = db;
+    await command.handleButton(click);
+    assert.deepEqual(calls, ['deferUpdate', ['followUp', { content: 'Error fetching leaderboard data.',
+        flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }]]);
+});
+
+for (const Command of [Rank, Leaderboard]) {
+    test(`${Command.name} answers an unknown track privately, or in the placeholder when it cannot be deleted`, async () => {
+        const db = { async query() { return [[]]; } };
+        const deleted = interactionFixture();
+        await new Command({ db }).execute(deleted);
+        assert.deepEqual(deleted.calls, ['defer', 'delete', ['followUp', { content: "### Track Not Found\nThis XP track doesn't exist.",
+            allowedMentions: { parse: [] }, flags: MessageFlags.Ephemeral }]]);
+
+        const kept = interactionFixture();
+        kept.deleteReply = async () => { kept.calls.push('delete'); throw Object.assign(new Error('Service Unavailable'), { status: 503 }); };
+        await new Command({ db }).execute(kept);
+        assert.deepEqual(kept.calls, ['defer', 'delete', ['editReply', { embeds: [], components: [], attachments: [],
+            content: "### Track Not Found\nThis XP track doesn't exist.", allowedMentions: { parse: [] } }]]);
+    });
+}

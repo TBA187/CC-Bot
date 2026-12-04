@@ -454,7 +454,9 @@ function commandInteraction() {
     const user = { id: 'user', username: 'Player', displayAvatarURL: () => 'https://example.com/avatar.png' };
     return { payloads, user, member: { displayName: 'Player' }, guild: { id: 'guild', name: 'Crow Control' },
         options: { getUser: () => null, getMember: () => null, getString: () => null },
+        isChatInputCommand: () => true,
         async deferReply() { this.deferred = true; }, async editReply(payload) { payloads.push(payload); },
+        async deleteReply() { payloads.push('deleted'); }, async followUp(payload) { payloads.push(payload); },
         async reply(payload) { payloads.push(payload); }, async update(payload) { payloads.push(payload); } };
 }
 
@@ -470,13 +472,15 @@ for (const [label, Command] of [['rank', require('../commands/levels/rank')], ['
             assert.equal(embed.fields.some(field => field.name === 'XP synchronization'), pending);
         });
     }
-    test(`${label} explains a MySQL outage and preserves existing non-outage error handling`, async t => {
+    test(`${label} explains a MySQL outage or another error privately and removes the public placeholder`, async t => {
         t.mock.method(console, 'error', () => {});
         for (const unavailable of [false, true]) {
             const command = new Command({ db: { query: async () => { throw fail('ECONNRESET'); },
                 isDatabaseUnavailableError: () => unavailable } });
             const interaction = commandInteraction();
             await command.execute(interaction);
+            assert.equal(interaction.payloads.at(-2), 'deleted');
+            assert.equal(interaction.payloads.at(-1).flags, require('discord.js').MessageFlags.Ephemeral);
             const content = interaction.payloads.at(-1).content;
             if (unavailable) assert.match(content, /saved locally.*sync automatically/u);
             else assert.equal(content, label === 'rank' ? 'Error fetching rank data.' : 'Error fetching leaderboard data.');

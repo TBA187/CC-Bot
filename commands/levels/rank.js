@@ -1,11 +1,12 @@
 // Display a member's XP totals and progress for a global or special track.
 
-const { SlashCommandBuilder, EmbedBuilder, AttachmentBuilder, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, AttachmentBuilder } = require('discord.js');
 const { formatNumber } = require('../../utils/xpFormatter');
 const xpMath = require('../../utils/xpMath');
 const xpSettings = require('../../config/xpConfig');
 const { resolveXpTrack, fetchXpTrackAutocompleteChoices } = require('../../utils/xpDbHelper');
 const path = require('path');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { formatTrackingSince, getTrackRequirementDisplay } = require('../../features/levels/presentation.js');
 
 function formatVoiceTime(minutes) {
@@ -52,13 +53,7 @@ class Rank {
 
         await interaction.deferReply();
         const trackInfo = await resolveXpTrack(this.config.db, trackInput);
-        if (!trackInfo) {
-            await interaction.deleteReply();
-            return interaction.followUp({
-                content: "### Track Not Found\nThis XP track doesn't exist.",
-                flags: MessageFlags.Ephemeral
-            });
-        }
+        if (!trackInfo) return privateFeedback(interaction, "### Track Not Found\nThis XP track doesn't exist.");
 
         const track = trackInfo.xpType;
 
@@ -191,10 +186,10 @@ class Rank {
             return interaction.editReply({ embeds: [rankEmbed], files: [logoFile] });
         } catch (err) {
             if (this.config.db.isDatabaseUnavailableError?.(err)) {
-                return interaction.editReply({ content: 'XP data is temporarily unavailable while the database reconnects. New XP/activity is saved locally and will sync automatically.' });
+                return privateFeedback(interaction, 'XP data is temporarily unavailable while the database reconnects. New XP/activity is saved locally and will sync automatically.');
             }
             console.error('[CC LOG] Rank Command Error:', err);
-            return interaction.editReply({ content: 'Error fetching rank data.' });
+            return privateFeedback(interaction, 'Error fetching rank data.');
         }
     }
 

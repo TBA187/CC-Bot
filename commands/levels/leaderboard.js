@@ -10,6 +10,15 @@ const {
     MessageFlags,
     StringSelectMenuBuilder
 } = require('discord.js');
+const { privateFeedback } = require('../../utils/interactionFeedback.js');
+
+// The slash command's public placeholder is replaced privately. A page control keeps the board as it is
+// and tells only the member who clicked.
+function leaderboardFailure(interaction, content) {
+    if (interaction.isChatInputCommand?.()) return privateFeedback(interaction, content);
+    const payload = { content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } };
+    return interaction.deferred || interaction.replied ? interaction.followUp(payload) : interaction.reply(payload);
+}
 const { formatNumber } = require('../../utils/xpFormatter');
 const { resolveXpTrack, fetchXpTrackAutocompleteChoices } = require('../../utils/xpDbHelper');
 const path = require('path');
@@ -127,13 +136,7 @@ class Leaderboard {
         await interaction.deferReply();
         const trackInfo = await resolveXpTrack(this.config.db, trackInput);
 
-        if (!trackInfo) {
-            await interaction.deleteReply();
-            return interaction.followUp({
-                content: "### Track Not Found\nThis XP track doesn't exist.",
-                flags: MessageFlags.Ephemeral
-            });
-        }
+        if (!trackInfo) return privateFeedback(interaction, "### Track Not Found\nThis XP track doesn't exist.");
 
         return this.renderLeaderboard(interaction, 1, trackInfo, 'level');
     }
@@ -143,9 +146,7 @@ class Leaderboard {
             ? trackInput
             : await resolveXpTrack(this.config.db, trackInput);
         if (!trackInfo) {
-            const payload = { content: 'This XP track no longer exists.', components: [] };
-            if (interaction.replied || interaction.deferred) return interaction.editReply(payload);
-            return interaction.update(payload);
+            return leaderboardFailure(interaction, 'This XP track no longer exists.');
         }
 
         const track = trackInfo.xpType;
@@ -226,14 +227,10 @@ class Leaderboard {
             return interaction.update(payload);
         } catch (err) {
             if (this.config.db.isDatabaseUnavailableError?.(err)) {
-                const payload = { content: 'XP data is temporarily unavailable while the database reconnects. New XP/activity is saved locally and will sync automatically.', components: [] };
-                if (interaction.replied || interaction.deferred) return interaction.editReply(payload);
-                return interaction.update(payload);
+                return leaderboardFailure(interaction, 'XP data is temporarily unavailable while the database reconnects. New XP/activity is saved locally and will sync automatically.');
             }
             console.error('[CC LOG] Level Leaderboard Error:', err);
-            const payload = { content: 'Error fetching leaderboard data.', components: [] };
-            if (interaction.replied || interaction.deferred) return interaction.editReply(payload);
-            return interaction.update(payload);
+            return leaderboardFailure(interaction, 'Error fetching leaderboard data.');
         }
     }
 

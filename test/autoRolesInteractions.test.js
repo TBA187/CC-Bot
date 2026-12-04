@@ -3,11 +3,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Collection, MessageFlags } = require('discord.js');
+const { Collection, DiscordAPIError, HTTPError, MessageFlags } = require('discord.js');
 const sharp = require('sharp');
 const AutoRoles = require('../commands/auto_roles.js');
-const { findAutoRolePanel, handleAutoRoleButton, handleAutoRoleSelect, handleAutoRoleModal } = require('../events/auto_roles.js');
+const { autoRolePanelConfig, findAutoRolePanel, handleAutoRoleButton, handleAutoRoleSelect, handleAutoRoleModal,
+    sendAutoRolePanel } = require('../events/auto_roles.js');
 const { roleSource } = require('../utils/roleAuditSource.js');
+const { DiscordDiagnosticLogger } = require('../utils/discordDiagnostics.js');
 
 function panelRequest() {
     const calls = [];
@@ -235,4 +237,160 @@ test('custom color modal submission defers privately before image rendering', as
     const close = colorRequest(interaction.user.id);
     close.customId = 'cc:auto_roles:color_roles:dismiss';
     await handleAutoRoleButton(close);
+});
+
+// Records the staff alerts that DiscordDiagnosticLogger would post for console output during the test.
+function staffAlerts(t) {
+    const sent = [], printed = [];
+    for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, (...args) => printed.push([level, ...args]));
+    const logger = new DiscordDiagnosticLogger({ consoleObject: console, send: event => { sent.push(event); } });
+    logger.install(); logger.start();
+    t.after(() => logger.stop());
+    return { sent, printed };
+}
+
+test('a failed panel send names Discord only when Discord answered with the error', async t => {
+    staffAlerts(t);
+    const url = 'https://discord.com/api/v10/channels/1/messages';
+    const cases = [
+        [Object.assign(new Error('other side closed'), { code: 'ECONNRESET' }), 'The auto-role panel could not be sent. Please try again.'],
+        [new HTTPError(502, 'Bad Gateway', 'POST', url, {}), 'Discord returned an error while sending the auto-role panel. Please try again.'],
+        [new DiscordAPIError({ code: 50001, message: 'Missing Access' }, 50001, 403, 'POST', url, {}),
+            'No permissions to send the auto-role panel in this channel.']
+    ];
+    for (const [error, expected] of cases) {
+        const interaction = panelRequest();
+        interaction.options.getChannel = () => ({ id: '1', toString: () => '<#1>', async send() { throw error; } });
+        await new AutoRoles({ adminRoleID: 'admin' }).execute(interaction);
+        assert.equal(interaction.calls.at(-1)[1], expected, error.message);
+    }
+});
+
+function updateRequest(fetchMessage) {
+    const interaction = panelRequest();
+    interaction.commandName = 'auto_roles_update';
+    interaction.client.user = { id: 'bot' };
+    interaction.messageId = '123456789012345678';
+    interaction.options.getString = name => (name === 'panel' ? 'color_roles' : interaction.messageId);
+    interaction.options.getChannel = () => ({ id: '1', toString: () => '<#1>',
+        messages: { async fetch(id) { interaction.calls.push(['fetch', id]); return fetchMessage(id); } } });
+    return interaction;
+}
+
+const discordUrl = 'https://discord.com/api/v10/channels/1/messages/123456789012345678';
+const connectionLost = () => Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+
+test('a panel update reports "not found" only for a missing message or an invalid ID', async t => {
+    staffAlerts(t);
+    const notFound = 'Could not find that message in the selected channel. Check the channel and message ID.';
+    const cases = [
+        ['123456789012345678', new DiscordAPIError({ code: 10008, message: 'Unknown Message' }, 10008, 404, 'GET', discordUrl, {}), notFound],
+        ['99999999999999999999', new DiscordAPIError({ code: 50035, message: 'Invalid Form Body' }, 50035, 400, 'GET', discordUrl, {}), notFound],
+        ['123456789012345678', new DiscordAPIError({ code: 50001, message: 'Missing Access' }, 50001, 403, 'GET', discordUrl, {}),
+            'No permission to update the auto-role panel in this channel.'],
+        ['123456789012345678', new HTTPError(503, 'Service Unavailable', 'GET', discordUrl, {}),
+            'Discord returned an error while updating the auto-role panel. Please try again.'],
+        ['123456789012345678', connectionLost(), 'The auto-role panel could not be updated. Please try again.']
+    ];
+    for (const [messageId, error, expected] of cases) {
+        const interaction = updateRequest(async () => { throw error; });
+        interaction.messageId = messageId;
+        await new AutoRoles({ adminRoleID: 'admin' }).execute(interaction);
+        assert.equal(interaction.calls.at(-1)[1], expected, error.message);
+    }
+
+    for (const messageId of ['not-a-message-id', '../../users/@me']) {
+        const interaction = updateRequest(async () => { throw new Error('not requested'); });
+        interaction.messageId = messageId;
+        await new AutoRoles({ adminRoleID: 'admin' }).execute(interaction);
+        assert.deepEqual(interaction.calls.map(call => call[0]), ['defer', 'edit'], 'an invalid ID is never requested');
+        assert.equal(interaction.calls.at(-1)[1], notFound);
+    }
+
+    const pasted = updateRequest(async () => { throw new DiscordAPIError({ code: 10008 }, 10008, 404, 'GET', discordUrl, {}); });
+    pasted.messageId = ' 123456789012345678 ';
+    await new AutoRoles({ adminRoleID: 'admin' }).execute(pasted);
+    assert.deepEqual(pasted.calls[1], ['fetch', '123456789012345678'], 'surrounding spaces are ignored');
+});
+
+test('temporary auto-role panel failures stay in the console, while other failures alert staff', async t => {
+    const { sent, printed } = staffAlerts(t);
+    const temporary = [connectionLost(), new HTTPError(502, 'Bad Gateway', 'GET', discordUrl, {}),
+        Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })];
+    for (const error of temporary) {
+        const send = panelRequest();
+        send.options.getChannel = () => ({ id: '1', toString: () => '<#1>', async send() { throw error; } });
+        await new AutoRoles({ adminRoleID: 'admin' }).execute(send);
+        const update = updateRequest(async () => { throw error; });
+        await new AutoRoles({ adminRoleID: 'admin' }).execute(update);
+        assert.match(send.calls.at(-1)[1], /could not be sent|Discord returned an error while sending/u);
+        assert.match(update.calls.at(-1)[1], /could not be updated|Discord returned an error while updating/u);
+    }
+    assert.deepEqual(sent, []);
+    const prefix = action => `[CC LOG] Auto-role panel ${action} failed because of a temporary connection problem:`;
+    assert.deepEqual(printed, [
+        ['log', prefix('send'), 'ECONNRESET'], ['log', prefix('update'), 'ECONNRESET'],
+        ['log', prefix('send'), 'HTTP 502'], ['log', prefix('update'), 'HTTP 502'],
+        ['log', prefix('send'), 'AbortError'], ['log', prefix('update'), 'AbortError']
+    ]);
+
+    const rejected = new DiscordAPIError({ code: 50035, message: 'Invalid Form Body' }, 50035, 400, 'POST', discordUrl, {});
+    const send = panelRequest();
+    send.options.getChannel = () => ({ id: '1', toString: () => '<#1>', async send() { throw rejected; } });
+    await new AutoRoles({ adminRoleID: 'admin' }).execute(send);
+    const update = updateRequest(async () => ({ id: '123456789012345678', author: { id: 'bot' },
+        components: [{ components: [{ customId: 'cc:auto_roles:color_roles:clear' }] }],
+        async edit() { throw new TypeError('panel config is broken'); } }));
+    await new AutoRoles({ adminRoleID: 'admin' }).execute(update);
+    assert.deepEqual(sent.map(event => [event.level, event.message.split('\n')[0]]), [
+        ['error', 'Auto-role panel send error:'],
+        ['error', 'Auto-role panel update error:']
+    ]);
+    assert.equal(update.calls.at(-1)[1], 'The auto-role panel could not be updated. Please try again.');
+});
+
+test('a panel update replaces only a message that carries an auto-role control', async t => {
+    staffAlerts(t);
+    const edits = [];
+    const message = (components, extra = {}) => ({ id: '123456789012345678', author: { id: 'bot' }, components, embeds: [],
+        ...extra, async edit(payload) { edits.push(payload); return this; } });
+    const row = (...customIds) => ({ components: customIds.map(customId => ({ customId })) });
+
+    const refused = [
+        ['giveaway buttons', message([row('cc_giveaway:enter:1')])],
+        ['log embed without controls', message([], { embeds: [{ title: 'Region Roles' }] })],
+        ['plain bot message', message([], { content: 'Welcome!' })],
+        ['link buttons only', message([row(null, null)])]
+    ];
+    for (const [label, target] of refused) {
+        const interaction = updateRequest(async () => target);
+        await new AutoRoles({ adminRoleID: 'admin' }).execute(interaction);
+        assert.equal(interaction.calls.at(-1)[1],
+            'That message is not an auto-role panel, so this command cannot update it. Check the message ID.', label);
+    }
+    const member = updateRequest(async () => message([], { author: { id: 'member' } }));
+    await new AutoRoles({ adminRoleID: 'admin' }).execute(member);
+    assert.equal(member.calls.at(-1)[1], 'That message was not sent by this bot, so this command cannot update it.');
+    assert.equal(edits.length, 0);
+
+    for (const components of [
+        [row('cc:auto_roles:guild_roles:button:pvp', null)],
+        [row('cc:auto_roles:region_roles:select')],
+        [row('cc:auto_roles:color_roles:select:0'), row('cc:auto_roles:color_roles:page:1', 'cc:auto_roles:color_roles:clear')]
+    ]) {
+        const panel = updateRequest(async () => message(components));
+        await new AutoRoles({ adminRoleID: 'admin' }).execute(panel);
+        assert.match(panel.calls.at(-1)[1], /^Updated \*\*/u, JSON.stringify(components));
+    }
+    assert.equal(edits.length, 3, 'button, dropdown and color-role panels are updated');
+});
+
+test('a panel configured for reactions is sent with buttons, because no handler reads panel reactions', async () => {
+    const panel = autoRolePanelConfig({ ...findAutoRolePanel('guild_roles'), mode: 'reactions' });
+    assert.equal(panel.safeMode, 'buttons');
+    const sent = [];
+    await sendAutoRolePanel({ async send(payload) { sent.push(payload); return { id: 'panel', async react() { assert.fail('no reactions'); } }; } }, panel);
+    const customIds = sent[0].components.flatMap(row => row.toJSON().components.map(component => component.custom_id));
+    assert.ok(customIds.length > 0);
+    assert.ok(customIds.every(id => id.startsWith('cc:auto_roles:guild_roles:button:')), customIds.join());
 });

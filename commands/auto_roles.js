@@ -14,7 +14,38 @@ const {
     sendAutoRolePanel,
     updateAutoRolePanel
 } = require('../events/auto_roles');
+const { failureLabel, isDiscordApiError, temporaryFailure } = require('../utils/networkErrors.js');
 
+const AUTO_ROLE_CUSTOM_ID = /^cc:auto_roles:/u;
+
+function logPanelFailure(action, error) {
+    if (temporaryFailure(error)) {
+        // console.log raises no staff alert; a lasting outage raises its own connection alert.
+        console.log(`[CC LOG] Auto-role panel ${action} failed because of a temporary connection problem:`, failureLabel(error));
+    } else {
+        console.error(`[CC LOG] Auto-role panel ${action} error:`, error);
+    }
+}
+
+// Unknown Message, or an ID that Discord rejects as invalid.
+function missingMessage(error) {
+    const code = Number(error?.code ?? error?.rawError?.code);
+    return code === 10008 || code === 50035;
+}
+
+function customIds(components = []) {
+    return components.flatMap(component => [
+        ...(component.customId ? [component.customId] : []),
+        ...customIds(component.components),
+        ...(component.accessory?.customId ? [component.accessory.customId] : [])
+    ]);
+}
+
+// Every panel mode posts at least one auto-role control, so any other bot message (logs, announcements,
+// giveaways, auctions) is never replaced by a mistyped message ID.
+function isAutoRolePanel(message) {
+    return customIds(message.components).some(id => AUTO_ROLE_CUSTOM_ID.test(id));
+}
 
 class AutoRoles {
     constructor(config) {
@@ -143,13 +174,15 @@ class AutoRoles {
                 return;
             }
 
-            if (err?.code === 50013) {
+            if (err?.code === 50013 || Number(err?.status) === 403) {
                 await interaction.editReply('No permissions to send the auto-role panel in this channel.');
                 return;
             }
 
-            console.error('[CC LOG] Auto-role panel send error:', err);
-            await interaction.editReply('Discord returned an error while sending the auto-role panel. Please try again.');
+            logPanelFailure('send', err);
+            await interaction.editReply(isDiscordApiError(err)
+                ? 'Discord returned an error while sending the auto-role panel. Please try again.'
+                : 'The auto-role panel could not be sent. Please try again.');
         }
     }
 
@@ -174,14 +207,19 @@ class AutoRoles {
         }
 
         const targetChannel = interaction.options.getChannel('channel', true);
-        const messageId = interaction.options.getString('message_id', true);
+        const messageId = interaction.options.getString('message_id', true).trim();
 
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
         try {
-            const message = await targetChannel.messages
-                .fetch(messageId)
-                .catch(() => null);
+            // Only a missing message or an invalid ID means "not found"; access, Discord and network
+            // failures reach the catch below.
+            const message = /^\d{17,20}$/u.test(messageId)
+                ? await targetChannel.messages.fetch(messageId).catch(error => {
+                    if (missingMessage(error)) return null;
+                    throw error;
+                })
+                : null;
 
             if (message === null) {
                 await interaction.editReply(
@@ -192,7 +230,14 @@ class AutoRoles {
 
             if (message.author.id !== interaction.client.user.id) {
                 await interaction.editReply(
-                    'The message was sent by another bot, so it cannot be updated by this command.'
+                    'That message was not sent by this bot, so this command cannot update it.'
+                );
+                return;
+            }
+
+            if (!isAutoRolePanel(message)) {
+                await interaction.editReply(
+                    'That message is not an auto-role panel, so this command cannot update it. Check the message ID.'
                 );
                 return;
             }
@@ -212,17 +257,17 @@ class AutoRoles {
                 return;
             }
 
-            if (err?.code === 50013) {
+            if (err?.code === 50013 || Number(err?.status) === 403) {
                 await interaction.editReply(
                     'No permission to update the auto-role panel in this channel.'
                 );
                 return;
             }
 
-            console.error('[CC LOG] Auto-role panel update error:', err);
-            await interaction.editReply(
-                'Discord returned an error while updating the auto-role panel. Please try again.'
-            );
+            logPanelFailure('update', err);
+            await interaction.editReply(isDiscordApiError(err)
+                ? 'Discord returned an error while updating the auto-role panel. Please try again.'
+                : 'The auto-role panel could not be updated. Please try again.');
         }
     }
 

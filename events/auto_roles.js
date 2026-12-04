@@ -22,7 +22,7 @@ const { rolePanelReason } = require('../utils/roleAuditSource.js');
 
 
 // AUTO ROLES - INTERNAL CONFIG TYPES
-const SUPPORTED_AUTO_ROLE_MODES = new Set(['buttons', 'dropdown', 'reactions', 'color_roles']);
+const SUPPORTED_AUTO_ROLE_MODES = new Set(['buttons', 'dropdown', 'color_roles']);
 const CUSTOM_ID_PREFIX = 'cc:auto_roles';
 const COLOR_ROLE_PRESET_PAGE_SIZE = 25;
 const CUSTOM_COLOR_ROLE_ANCHOR_ID = botConfig.customColorRoleAnchorID;
@@ -1835,10 +1835,6 @@ function buildColorRoleComponents(page = COLOR_ROLE_PANEL_PAGE) {
 
 
 function buildComponentsForPanel(panel) {
-    if (panel.safeMode === 'buttons') {
-        return buildAutoRoleButtons(panel);
-    }
-
     if (panel.safeMode === 'dropdown') {
         return buildAutoRoleSelect(panel);
     }
@@ -1847,27 +1843,17 @@ function buildComponentsForPanel(panel) {
         return buildColorRoleComponents();
     }
 
-    return [];
+    return buildAutoRoleButtons(panel);
 }
 
 
 async function sendAutoRolePanel(channel, panel) {
-    const embed = buildAutoRoleEmbed(panel);
-    const files = buildAutoRoleFiles(panel);
-    const components = buildComponentsForPanel(panel);
-    const messageText = panel.messageText || null;
-
-    if (panel.safeMode === 'buttons' || panel.safeMode === 'dropdown' || panel.safeMode === 'color_roles') {
-        return channel.send({ content: messageText, embeds: [embed], files, components });
-    }
-
-    const message = await channel.send({ content: messageText, embeds: [embed], files });
-    for (const choice of panel.roles) {
-        if (choice.emoji !== null) {
-            await message.react(choice.emoji);
-        }
-    }
-    return message;
+    return channel.send({
+        content: panel.messageText || null,
+        embeds: [buildAutoRoleEmbed(panel)],
+        files: buildAutoRoleFiles(panel),
+        components: buildComponentsForPanel(panel)
+    });
 }
 
 
@@ -2133,6 +2119,7 @@ async function handleAutoRoleModal(interaction) {
 
 module.exports = {
     autoRolePanelAutocomplete,
+    autoRolePanelConfig,
     buildAutoRoleEmbed,
     buildAutoRoleFiles,
     buildComponentsForPanel,

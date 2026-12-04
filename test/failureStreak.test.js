@@ -3,7 +3,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { FailureStreak, temporaryFailure } = require('../utils/failureStreak.js');
+const { FailureStreak } = require('../utils/failureStreak.js');
+const { temporaryFailure } = require('../utils/networkErrors.js');
 
 function capture(t) {
     const errors = [], logs = [];

@@ -3,7 +3,8 @@
 
 const { MessageFlags, TextDisplayBuilder } = require('discord.js');
 const { redactDiagnostic } = require('../utils/discordDiagnostics.js');
-const { isTransientDiscordError } = require('../utils/networkErrors.js');
+const { failureLabel, isTransientDiscordError, temporaryFailure } = require('../utils/networkErrors.js');
+const { privateFeedback } = require('../utils/interactionFeedback.js');
 const { handleGiveawayButton } = require('../events/giveaways.js');
 const { handleGuildForumFeedbackButton } = require('../features/guild-applications/index.js');
 const { handleAuctionButton, temporaryAuctionFailure } = require('../features/auctions/AuctionDiscord.js');
@@ -155,15 +156,21 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
                 console.warn(interactionDiagnostics.describe(interaction, reason));
                 return;
             }
-            // Discord REST error objects contain the full interaction URL and token.
-            // Keep diagnostics without printing that token into console logs.
-            console.error(interactionDiagnostics.describe(interaction, 'failed'), {
-                command: interaction.customId || interaction.commandName || 'unknown',
-                interactionId: interaction.id,
-                code: err?.code || err?.rawError?.code || null,
-                message: redactDiagnostic(err?.message || String(err), botDiagnostics.secrets),
-                stack: err?.stack ? redactDiagnostic(err.stack, botDiagnostics.secrets) : null
-            });
+            if (temporaryFailure(err)) {
+                // console.log raises no staff alert; a lasting outage raises its own Discord or MySQL connection alert.
+                console.log(interactionDiagnostics.describe(interaction,
+                    `failed because of a temporary connection problem (${failureLabel(err)})`));
+            } else {
+                // Discord REST error objects contain the full interaction URL and token.
+                // Keep diagnostics without printing that token into console logs.
+                console.error(interactionDiagnostics.describe(interaction, 'failed'), {
+                    command: interaction.customId || interaction.commandName || 'unknown',
+                    interactionId: interaction.id,
+                    code: err?.code || err?.rawError?.code || null,
+                    message: redactDiagnostic(err?.message || String(err), botDiagnostics.secrets),
+                    stack: err?.stack ? redactDiagnostic(err.stack, botDiagnostics.secrets) : null
+                });
+            }
             // Autocomplete interactions don't have reply/editReply methods
             if (interaction.isAutocomplete()) {
                 return;
@@ -171,7 +178,10 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
             // Auction controls suggest another attempt only when the cause is temporary.
             const feedback = SOMETHING_WENT_WRONG + (interaction.customId?.startsWith('auction:')
                 && temporaryAuctionFailure?.(err) ? ' Please try again in a moment.' : '');
-            if (interaction.deferred || interaction.replied) {
+            if (interaction.deferred && !interaction.replied && interaction.ephemeral === false && interaction.isCommand?.()) {
+                // A public "thinking" placeholder that nothing has filled yet; only the member who ran the command sees why.
+                privateFeedback(interaction, feedback).catch(() => { });
+            } else if (interaction.deferred || interaction.replied) {
                 const errorPayload = interaction.message?.flags?.has?.(MessageFlags.IsComponentsV2)
                     ? { components: [new TextDisplayBuilder().setContent(feedback)], allowedMentions: { parse: [] } }
                     : { content: feedback };

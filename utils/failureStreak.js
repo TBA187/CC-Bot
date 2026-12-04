@@ -1,15 +1,9 @@
 // Reports a recurring background failure once per streak instead of on every retry.
 'use strict';
 
-const { isTransientDiscordError, networkErrorCode } = require('./networkErrors.js');
+const { temporaryFailure, networkErrorCode } = require('./networkErrors.js');
 
 const MAX_STREAKS = 500;
-
-// Discord and network outages have their own delayed connection alerts, so these stay in the console.
-function temporaryFailure(error) {
-    return isTransientDiscordError(error) || Number(error?.status) === 429
-        || ['AbortError', 'TimeoutError'].includes(error?.name);
-}
 
 // Each key (a monitor, a post, a giveaway) has its own streak. The first unexpected failure is logged with
 // console.error, which alerts staff; later failures stay silent until a success logs one recovery line.
@@ -59,4 +53,4 @@ class FailureStreak {
     }
 }
 
-module.exports = { FailureStreak, temporaryFailure };
+module.exports = { FailureStreak };

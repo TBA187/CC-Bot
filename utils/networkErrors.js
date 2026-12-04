@@ -1,5 +1,7 @@
 'use strict';
 
+const { DiscordAPIError, HTTPError } = require('discord.js');
+
 function networkErrorCode(error) {
     const seen = new Set();
     let name;
@@ -16,4 +18,22 @@ function isTransientDiscordError(error) {
         || (Number(error?.status) >= 500 && Number(error?.status) <= 599);
 }
 
-module.exports = { networkErrorCode, isTransientDiscordError };
+// Discord and network outages have their own delayed connection alerts, so a failure they cause
+// can stay in the console.
+function temporaryFailure(error) {
+    return isTransientDiscordError(error) || Number(error?.status) === 429
+        || ['AbortError', 'TimeoutError'].includes(error?.name);
+}
+
+// Names the cause by HTTP status or error code only. Error text can contain an interaction URL with its token.
+function failureLabel(error) {
+    const status = Number(error?.status);
+    return status >= 400 && status <= 599 ? `HTTP ${status}` : networkErrorCode(error);
+}
+
+// Discord answered the request with an error. Network failures and local errors never reached Discord.
+function isDiscordApiError(error) {
+    return error instanceof DiscordAPIError || error instanceof HTTPError;
+}
+
+module.exports = { networkErrorCode, isTransientDiscordError, temporaryFailure, failureLabel, isDiscordApiError };

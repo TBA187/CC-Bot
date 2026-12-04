@@ -105,7 +105,7 @@ test('the actual router reports expired crowns with timing and retry guidance, a
     for (const [code, waitMs] of [[10062, 3508], [40060, 3508], ['ECONNRESET', 3508], ['ECONNRESET', 350]]) {
         let elapsed = 0;
         const printed = [], replies = [];
-        const consoleObject = { warn: (...args) => printed.push(args), error: (...args) => printed.push(args) };
+        const consoleObject = Object.fromEntries(['log', 'warn', 'error'].map(level => [level, (...args) => printed.push([level, ...args])]));
         const diagnostics = new InteractionDiagnostics({ consoleObject, now: () => 1000, clock: () => elapsed,
             eventLoopUtilization: () => ({ active: 0 }) });
         const interaction = {
@@ -142,6 +142,9 @@ test('the actual router reports expired crowns with timing and retry guidance, a
             assert.doesNotMatch(output, /Retry the command/u);
             assert.equal(replies.length, 0);
         } else {
+            // A dropped connection stays in the console without a staff alert.
+            assert.equal(printed[0][0], 'log');
+            assert.match(output, /failed because of a temporary connection problem.*No crown or defense was recorded/u);
             assert.equal(replies.length, waitMs < 3000 ? 1 : 0);
         }
     }

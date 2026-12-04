@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { readJsonObject, writeJsonIfChanged } = require('../utils/jsonFile.js');
 const { findRecentBotMessage } = require('../utils/discordMessageHistory.js');
+const { privateFeedback } = require('../utils/interactionFeedback.js');
 const { parseRelativeDuration, addRelativeDuration } = require('../utils/durations.js');
 
 const DUNGEON_RUNS_DATA_DIR = path.join(__dirname, '../data');
@@ -941,7 +942,13 @@ class DungeonRecruitment {
             this.activeRuns.delete(runId);
             if (run.deadlineTimeout) clearTimeout(run.deadlineTimeout);
             this.saveRuns();
-            // The panel can be visible after a failed edit or save, but its run is gone.
+            // The panel can be visible after a failed edit or save, but its run is gone. A reply that pinged
+            // the Dungeon role stays so pinged members see the failure; otherwise only the leader sees it.
+            if (!pingDungeonRole && interaction.deferred) {
+                console.error('[CC LOG] Dungeon recruitment start failed:', err?.stack || err);
+                await privateFeedback(interaction, '### ❌ The Dungeon run could not be started. Please try again.').catch(() => { });
+                return;
+            }
             if (interaction.deferred || interaction.replied) {
                 await interaction.editReply({ embeds: [], components: [], attachments: [] }).catch(() => { });
             }

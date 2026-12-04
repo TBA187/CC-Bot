@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const DungeonRecruitment = require('../commands/dungeon_recruitment.js');
 const { createInteractionHandler } = require('../app/interactionRouter.js');
+const { MessageFlags } = require('discord.js');
 
 const ROLE_ID = '123456789012345678';
 
@@ -75,7 +76,8 @@ test('a Dungeon run whose first response is rejected is not kept', async () => {
     }
 });
 
-test('a failed Dungeon start replaces the announcement and removes a panel that Discord already shows', async () => {
+test('a failed Dungeon start removes its panel, keeps a pinged announcement and tells only the leader otherwise', async t => {
+    t.mock.method(console, 'error', () => {});
     for (const choice of [null, 'yes']) {
         for (const failure of ['edit', 'save']) {
             const f = fixture({ ping_dungeon_role: choice });
@@ -92,14 +94,23 @@ test('a failed Dungeon start replaces the announcement and removes a panel that 
                 return message;
             };
             else f.command.saveRuns = async () => failOnce();
+            f.interaction.deleteReply = async () => { f.calls.push(['deleteReply']); };
+            f.interaction.followUp = async payload => { f.calls.push(['followUp', payload]); };
 
             await f.route(f.interaction);
             await new Promise(resolve => setImmediate(resolve));
             assert.equal(failed, true);
             assert.equal(f.command.activeRuns.size, 0);
-            assert.match(f.shown.content, /Something went wrong/u);
-            assert.deepEqual([f.shown.embeds, f.shown.components, f.shown.attachments], [[], [], []]);
-            assert.equal(f.calls.filter(call => call[0] === 'reply').length, choice === 'yes' ? 1 : 0);
+            if (choice === 'yes') {
+                assert.match(f.shown.content, /Something went wrong/u);
+                assert.deepEqual([f.shown.embeds, f.shown.components, f.shown.attachments], [[], [], []]);
+                assert.equal(f.calls.filter(call => call[0] === 'reply').length, 1);
+                assert.equal(f.calls.some(call => call[0] === 'deleteReply'), false);
+            } else {
+                assert.deepEqual(f.calls.slice(-2), [['deleteReply'], ['followUp', {
+                    content: '### ❌ The Dungeon run could not be started. Please try again.',
+                    allowedMentions: { parse: [] }, flags: MessageFlags.Ephemeral }]]);
+            }
         }
     }
 });

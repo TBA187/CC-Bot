@@ -16,7 +16,7 @@ const {
 
 const PREFIX = 'scout-settings:';
 const { ScoutReportManager, ScoutReportManagerRegistry } = require('../features/pvp-scouting/ScoutReportManager.js');
-const { staffServer } = require('../features/pvp-scouting/ScoutStaffServers.js');
+const { staffServer, REVENANT_CHOICE } = require('../features/pvp-scouting/ScoutStaffServers.js');
 const { sourceManagerFor } = require('../features/pvp-scouting/ScoutSourceManager.js');
 const { scoutPayload, scoutTextInput, withScoutLoading } = require('../features/pvp-scouting/ScoutPresentation.js');
 const PAGE_SIZE = 25;
@@ -58,7 +58,8 @@ class ScoutSettings {
             .addStringOption(option => option.setName('search').setDescription('Search reports by IGN, ID, reporter or Pokémon/notes')
                 .setMaxLength(200).setAutocomplete(true))
             .addStringOption(option => option.setName('server').setDescription('Choose the scout server to manage.')
-                .addChoices({ name: 'Gold', value: 'gold' }, { name: 'Silver', value: 'silver' }));
+                .addChoices({ name: 'Gold', value: 'gold' }, { name: 'Silver', value: 'silver' },
+                    ...(config.scoutServers?.get?.('revenant') ? [REVENANT_CHOICE] : [])));
     }
 
     isStaff(interaction) {

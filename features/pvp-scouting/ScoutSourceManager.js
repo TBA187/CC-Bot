@@ -9,7 +9,7 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder
 const { ScoutSourceAdminStore } = require('./ScoutSourceAdminStore.js');
 const { ScoutReportAdminStore } = require('./ScoutReportAdminStore.js');
 const { scoutTextInput: field, withScoutLoading } = require('./ScoutPresentation.js');
-const { bindServer, interactionServer } = require('./ScoutStaffServers.js');
+const { bindServer, interactionServer, staffArchive } = require('./ScoutStaffServers.js');
 const { refreshPublicFeedback } = require('./ScoutMessageFeedback.js');
 
 const PREFIX = 'scout-sources:';
@@ -61,7 +61,7 @@ class ScoutSourceManager {
                 + `**Reporter:** ${safe(source.author_username || source.author_id, 128)}`)
             .addFields({ name: 'Stored scouting information', value: String(source.team_text || source.notes || source.message_content || '*None*').slice(0, 1000) })
             .setFooter({ text: `Report ID: ${report.root.message_id} • Source ID: ${source.message_id}` });
-        if (this.server) embed.setTitle(`Manage ${this.server === 'gold' ? 'Gold' : 'Silver'} Scout Sources`);
+        if (this.server) embed.setTitle(`Manage ${staffArchive(this.server).label} Scout Sources`);
         return bindServer({ content: feedback || null, embeds: [embed], components: [
             row(new StringSelectMenuBuilder().setCustomId(`${PREFIX}select:${owner}:${token}`).setPlaceholder('Choose a source or reply')
                 .addOptions(chunk.map(item => ({ label: safe(`${item.staffOverrides?.manual ? 'Officer note' : 'Message'} ${item.message_id}`),
@@ -114,6 +114,9 @@ class ScoutSourceManager {
         let result = await this.admin.get(id);
         if (result) return result;
         if (await this.store.getMessage(id)) throw new Error('That source was deleted. Deleted sources cannot be restored by attaching them.');
+        if (this.server === 'revenant' && !this.ingestor?.saveMessage) {
+            throw new Error('Revenant must archive this Discord message before it can be linked here.');
+        }
         if (!this.ingestor) throw new Error('This message is not archived yet. Try again once scouting ingestion is available.');
         const channel = this.client.channels.cache.get(this.store.channelId) || await this.client.channels.fetch(this.store.channelId);
         const message = await channel.messages.fetch(id);
@@ -243,7 +246,7 @@ function sourceManagerFor(config) {
 
 class ScoutSourceManagerRegistry {
     constructor(config) {
-        this.managers = new Map(config.scoutServers.contexts().map(context => [context.server, sourceManagerFor({
+        this.managers = new Map((config.scoutServers.staffContexts?.() || config.scoutServers.contexts()).map(context => [context.server, sourceManagerFor({
             ...config, scoutServers: null, scoutServer: context.server,
             pvpScoutStore: context.store, pvpScoutIngestor: context.ingestor
         })]));
@@ -257,7 +260,7 @@ class ScoutSourceManagerRegistry {
 
     handleInteraction(interaction) {
         if (!interaction.customId?.startsWith(PREFIX)) return false;
-        return this.forServer(interactionServer(interaction)).handleInteraction(interaction);
+        return this.forServer(interactionServer(interaction))?.handleInteraction(interaction) ?? false;
     }
 }
 

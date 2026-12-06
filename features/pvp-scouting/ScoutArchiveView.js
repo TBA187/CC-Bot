@@ -48,8 +48,8 @@ function sortReports(reports, sort = 'newest') {
 }
 
 class ScoutArchiveView {
-    constructor(registry) {
-        this.contexts = registry.contexts();
+    constructor(registry, contexts = registry.contexts()) {
+        this.contexts = contexts;
         this.channelIds = this.contexts.map(context => context.channelId);
         this.server = 'cross';
         this.dirty = new Set();

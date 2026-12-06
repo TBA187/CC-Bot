@@ -4,14 +4,18 @@
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { SERVERS } = require('./ScoutServerSettings.js');
 
+const REVENANT_CHOICE = { name: 'Revenant Silver', value: 'revenant' };
+const staffArchive = key => key === 'revenant' ? { ...SERVERS.silver, label: REVENANT_CHOICE.name } : SERVERS[key];
+
 function interactionServer(interaction, fallback = 'gold') {
     const value = String(interaction.customId || '').split(':').at(-1);
-    return value === 'silver' || value === 'gold' || value === 'cross' ? value : fallback;
+    return value === 'silver' || value === 'gold' || value === 'cross' || value === 'revenant' ? value : fallback;
 }
 
 async function staffServer(config, interaction, { cachedOnly = false } = {}) {
     const explicit = interaction.options?.getString?.('server');
-    if (explicit === 'gold' || explicit === 'silver') return explicit;
+    if (explicit === 'gold' || explicit === 'silver'
+        || (explicit === 'revenant' && config.scoutServers?.get?.('revenant'))) return explicit;
     const settings = config.scoutServerSettings || config.guildMemberStore || config.scoutRosterStore;
     const guildId = interaction.guildId || interaction.guild?.id;
     const cachedGetter = settings?.getCachedServer || settings?.getCachedSelectedServer;
@@ -34,7 +38,7 @@ function bindServer(payload, server) {
         for (const component of row.components || row.data?.components || []) {
             const data = component.data || component;
             if (data.custom_id && /^(?:pvp-scout:|pvp-scout-review|scout-settings:reports-|scout-sources:)/u.test(data.custom_id)
-                && !/:(?:gold|silver|cross)$/u.test(data.custom_id)) {
+                && !/:(?:gold|silver|cross|revenant)$/u.test(data.custom_id)) {
                 data.custom_id += `:${server}`;
             }
         }
@@ -42,12 +46,13 @@ function bindServer(payload, server) {
     return payload;
 }
 
-function serverButtons(prefix, owner, selected, token = '', includeCross = false) {
-    return new ActionRowBuilder().addComponents(...(includeCross ? ['gold', 'silver', 'cross'] : ['gold', 'silver']).map(server => new ButtonBuilder()
+function serverButtons(prefix, owner, selected, token = '', includeCross = false, includeRevenant = false) {
+    const archives = ['gold', 'silver', ...(includeCross ? ['cross'] : []), ...(includeRevenant ? ['revenant'] : [])];
+    return new ActionRowBuilder().addComponents(...archives.map(server => new ButtonBuilder()
         .setCustomId(`${prefix}${owner}:${token ? `${token}:` : ''}${server}`)
-        .setLabel(SERVERS[server].label)
-        .setEmoji(SERVERS[server].emoji)
+        .setLabel(staffArchive(server).label)
+        .setEmoji(staffArchive(server).emoji)
         .setStyle(server === selected ? ButtonStyle.Primary : ButtonStyle.Secondary)));
 }
 
-module.exports = { interactionServer, staffServer, bindServer, serverButtons };
+module.exports = { interactionServer, staffServer, bindServer, serverButtons, staffArchive, REVENANT_CHOICE };

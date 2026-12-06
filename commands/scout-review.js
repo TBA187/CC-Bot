@@ -23,7 +23,7 @@ const { mergeOriginalReport, partitionReportSources } = require('../features/pvp
 const { sourceManagerFor } = require('../features/pvp-scouting/ScoutSourceManager.js');
 const { isButtonLoading } = require('../utils/interactionLoading.js');
 const { scoutPayload, similarNameList, similarNameWarning, withScoutLoading } = require('../features/pvp-scouting/ScoutPresentation.js');
-const { interactionServer, bindServer, serverButtons } = require('../features/pvp-scouting/ScoutStaffServers.js');
+const { interactionServer, bindServer, serverButtons, staffArchive, REVENANT_CHOICE } = require('../features/pvp-scouting/ScoutStaffServers.js');
 const { SERVERS } = require('../features/pvp-scouting/ScoutServerSettings.js');
 const { ScoutArchiveView, reportServer } = require('../features/pvp-scouting/ScoutArchiveView.js');
 
@@ -204,6 +204,7 @@ class ScoutReview {
         this.server = config.scoutServer || null;
         this.config = config;
         this.registry = config.scoutArchiveRegistry || config.scoutServers || null;
+        this.revenantEnabled = !!this.registry?.get?.('revenant');
         this.ownerID = String(config.ownerID || '');
         this.allowedRoles = [config.leaderRoleID, config.adminRoleID, config.officerRoleID]
             .map(value => String(value || '')).filter(Boolean);
@@ -227,9 +228,10 @@ class ScoutReview {
                 .setMinValue(1))
             .addStringOption(option => option.setName('report').setDescription('Message/report ID or Discord link for managing sources.'))
             .addStringOption(option => option.setName('server').setDescription('Choose the scout server to review.')
-                .addChoices({ name: 'Gold', value: 'gold' }, { name: 'Silver', value: 'silver' }, { name: 'Cross Server', value: 'cross' }));
+                .addChoices({ name: 'Gold', value: 'gold' }, { name: 'Silver', value: 'silver' }, { name: 'Cross Server', value: 'cross' },
+                    ...(this.revenantEnabled ? [REVENANT_CHOICE] : [])));
         if (config.scoutServers) {
-            this.scoped = new Map(config.scoutServers.contexts().map(context => [context.server, new ScoutReview({
+            this.scoped = new Map((config.scoutServers.staffContexts?.() || config.scoutServers.contexts()).map(context => [context.server, new ScoutReview({
                 ...config, scoutServers: null, scoutArchiveRegistry: this.registry, scoutServer: context.server, scoutChannelId: context.channelId,
                 pvpScoutStore: context.store, pvpScoutIngestor: context.ingestor
             })]));
@@ -274,7 +276,7 @@ class ScoutReview {
             rowsPromise.then(rows => rows.length ? this.reviewSources(rows[0]) : [])
         ]);
         if (!total) {
-            const server = SERVERS[this.server || 'gold'];
+            const server = staffArchive(this.server || 'gold');
             return this.serverPanel({ content: `### The ${server.markup} **${server.label}** scout review queue is empty.`,
                 embeds: [new EmbedBuilder().setColor(server.color).setTitle(`${server.label} Scout Review`)
                     .setFooter({ text: 'Crow Control Scout Review' }).setTimestamp()], components: [] }, userId);
@@ -298,21 +300,21 @@ class ScoutReview {
         this.reviewRows.delete(String(rows[0].message_id));
         this.reviewRows.set(String(rows[0].message_id), rows[0]);
         if (this.reviewRows.size > 100) this.reviewRows.delete(this.reviewRows.keys().next().value);
-        return this.serverPanel(reviewPayload(rows[0], currentPage, total, userId, author), userId, reportServer(rows[0]));
+        return this.serverPanel(reviewPayload(rows[0], currentPage, total, userId, author), userId, this.server === 'revenant' ? this.server : reportServer(rows[0]));
     }
 
     serverPanel(payload, userId, actualServer = null) {
         if (!this.server) return payload;
         bindServer(payload, this.server);
         if (actualServer && payload.embeds?.[0]) payload.embeds[0]
-            .setColor(SERVERS[actualServer].color).setTitle(`${SERVERS[actualServer].label} ${payload.embeds[0].data.title}`);
+            .setColor(staffArchive(actualServer).color).setTitle(`${staffArchive(actualServer).label} ${payload.embeds[0].data.title}`);
         // Source editing stays in the displayed report's archive, even in a combined queue.
         if (actualServer) for (const row of payload.components || []) for (const component of row.components || []) {
             const id = component.data?.custom_id;
-            if (id?.startsWith('scout-sources:')) component.setCustomId(id.replace(/:(gold|silver|cross)$/u, '') + `:${actualServer}`);
+            if (id?.startsWith('scout-sources:')) component.setCustomId(id.replace(/:(gold|silver|cross|revenant)$/u, '') + `:${actualServer}`);
         }
         payload.components ||= [];
-        payload.components.push(serverButtons(`${PREFIX}server:`, userId, this.server, '', true));
+        payload.components.push(serverButtons(`${PREFIX}server:`, userId, this.server, '', true, this.revenantEnabled));
         return payload;
     }
 
@@ -461,9 +463,17 @@ class ScoutReview {
         }
     }
 
+    async archiveUnavailable(interaction) {
+        await interaction.reply({ content: 'This scout archive is unavailable.', flags: MessageFlags.Ephemeral });
+        return true;
+    }
+
     async handleButton(interaction) {
         if (!interaction.customId.startsWith(PREFIX)) return false;
-        if (this.scoped) return this.scoped.get(interactionServer(interaction)).handleButton(interaction);
+        if (this.scoped) {
+            const archive = this.scoped.get(interactionServer(interaction));
+            return archive ? archive.handleButton(interaction) : this.archiveUnavailable(interaction);
+        }
         if (!this.isStaff(interaction)) {
             await interaction.reply({ content: 'Only the guild leader, Admins, or Officers can review scout data.', flags: MessageFlags.Ephemeral });
             return true;
@@ -562,7 +572,10 @@ class ScoutReview {
 
     async handleModal(interaction) {
         if (!interaction.customId.startsWith(`${PREFIX}modal:`)) return false;
-        if (this.scoped) return this.scoped.get(interactionServer(interaction)).handleModal(interaction);
+        if (this.scoped) {
+            const archive = this.scoped.get(interactionServer(interaction));
+            return archive ? archive.handleModal(interaction) : this.archiveUnavailable(interaction);
+        }
         if (!this.isStaff(interaction)) {
             await interaction.reply({ content: 'Only the guild leader, Admins, or Officers can review scout data.', flags: MessageFlags.Ephemeral });
             return true;

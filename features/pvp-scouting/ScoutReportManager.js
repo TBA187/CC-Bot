@@ -12,7 +12,7 @@ const { buildScoutEmbed, autocompleteWithinDeadline } = require('../../commands/
 const { scoutPayload, scoutTextInput: input, similarNameWarning, withScoutLoading } = require('./ScoutPresentation.js');
 const { normalizeIgn } = require('./PvpScoutParser.js');
 const { downloadImageAttachment, refreshImageAttachments } = require('./ScoutImageUrls.js');
-const { bindServer, interactionServer, serverButtons } = require('./ScoutStaffServers.js');
+const { bindServer, interactionServer, serverButtons, staffArchive } = require('./ScoutStaffServers.js');
 const { refreshPublicFeedback } = require('./ScoutMessageFeedback.js');
 
 const PREFIX = 'scout-settings:';
@@ -88,10 +88,11 @@ function screenshotAttachments(interaction, source) {
 }
 
 class ScoutReportManager {
-    constructor(store, server = null, ingestor = null) {
+    constructor(store, server = null, ingestor = null, includeRevenant = false) {
         this.admin = new ScoutReportAdminStore(store);
         this.server = server;
         this.ingestor = ingestor;
+        this.includeRevenant = includeRevenant;
         this.sessions = new Map();
         this.suggestions = new Map();
         this.suggestionRequests = new Map();
@@ -119,7 +120,7 @@ class ScoutReportManager {
         if (page > last) return this.listPanel(owner, query, last);
         const token = this.remember(owner, { kind: 'list', query, page });
         const lines = result.rows.map((item, index) => `${page * 25 + index + 1}. **${safe(item.opponent_ign, 32)}** — \`${item.message_id}\``);
-        const serverLabel = this.server ? `${this.server === 'gold' ? 'Gold' : 'Silver'} ` : '';
+        const serverLabel = this.server ? `${staffArchive(this.server).label} ` : '';
         const embed = new EmbedBuilder().setColor(0x5865F2).setTitle(`Scout Settings — ${serverLabel}Scout Reports`)
             .setDescription((query ? `Search: **${safe(query, 200)}**\n\n` : '')
                 + (lines.join('\n') || '*No publicly available reports match this search.*')
@@ -134,7 +135,7 @@ class ScoutReportManager {
             button('Next', 'next', owner, token, ButtonStyle.Secondary, page >= last),
             button('Search', 'search', owner, token, ButtonStyle.Primary),
             new ButtonBuilder().setLabel('Settings').setEmoji('⬅️').setCustomId(`${PREFIX}home:${owner}${this.server ? `:${this.server}` : ''}`).setStyle(ButtonStyle.Secondary)));
-        if (this.server) components.push(serverButtons(`${PREFIX}reports-server:`, owner, this.server));
+        if (this.server) components.push(serverButtons(`${PREFIX}reports-server:`, owner, this.server, '', false, this.includeRevenant));
         return bindServer({ content: null, embeds: [embed], components, allowedMentions: { parse: [] } }, this.server);
     }
 
@@ -156,7 +157,7 @@ class ScoutReportManager {
             const image = imageSource.attachments.find(item => item.id === imageId);
             if (image?.url) preview.setImage(image.url);
         }
-        const info = new EmbedBuilder().setColor(0x5865F2).setTitle(`Edit ${this.server ? `${this.server === 'gold' ? 'Gold' : 'Silver'} ` : ''}Scout Report`)
+        const info = new EmbedBuilder().setColor(0x5865F2).setTitle(`Edit ${this.server ? `${staffArchive(this.server).label} ` : ''}Scout Report`)
             .setDescription(scoutIds(reportId, source.message_id) + `\n**Selected source:** ${index + 1} of ${report.sources.length}\n`
                 + 'Choose the original source to change the opponent. Each continuation and reply can be edited separately. Reporter, posted date and message IDs come from the original Discord source.')
             .addFields({ name: 'PvP Rating', value: source.rating == null ? '*None*' : String(source.rating), inline: true },
@@ -356,25 +357,32 @@ class ScoutReportManager {
 
 class ScoutReportManagerRegistry {
     constructor(config) {
-        this.managers = new Map(config.scoutServers.contexts().map(context => [context.server,
-            new ScoutReportManager(context.store, context.server, context.ingestor)]));
+        const contexts = config.scoutServers.staffContexts?.() || config.scoutServers.contexts();
+        const includeRevenant = contexts.some(context => context.server === 'revenant');
+        this.managers = new Map(contexts.map(context => [context.server,
+            new ScoutReportManager(context.store, context.server, context.ingestor, includeRevenant)]));
     }
 
     forServer(server = 'gold') { return this.managers.get(server); }
+    async unavailable(interaction) {
+        await interaction.reply({ content: 'This scout archive is unavailable.', flags: MessageFlags.Ephemeral });
+        return true;
+    }
     listPanel(owner, query = '', page = 0, server = 'gold') {
         return this.forServer(server).listPanel(owner, query, page);
     }
     autocomplete(interaction, server = 'gold') { return this.forServer(server).autocomplete(interaction); }
     handleButton(interaction, owner, action, args) {
         const manager = this.forServer(interactionServer(interaction));
+        if (!manager) return this.unavailable(interaction);
         if (action === 'reports-server') return manager.update(interaction, () => manager.listPanel(owner));
         return manager.handleButton(interaction, owner, action, args);
     }
     handleSelect(interaction, owner, action, args) {
-        return this.forServer(interactionServer(interaction)).handleSelect(interaction, owner, action, args);
+        return this.forServer(interactionServer(interaction))?.handleSelect(interaction, owner, action, args) ?? this.unavailable(interaction);
     }
     handleModal(interaction, owner, token) {
-        return this.forServer(interactionServer(interaction)).handleModal(interaction, owner, token);
+        return this.forServer(interactionServer(interaction))?.handleModal(interaction, owner, token) ?? this.unavailable(interaction);
     }
 }
 

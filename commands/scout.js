@@ -292,12 +292,20 @@ function crossRatingDescription(results, includeLatest = false) {
         .filter(Boolean).join('\n\n');
 }
 
+function scoutGuildLabel(root) {
+    if (root.guild_origin === 'crow_control') return 'Crow Control';
+    if (root.guild_origin === 'revenant') return 'Revenant';
+    return '';
+}
+
 function historyTeamBlock({ root, team, notes = '', credits = '' }, cross = false) {
     const time = new Date(root.created_at).getTime();
     let date = Number.isFinite(time) ? `<t:${Math.floor(time / 1000)}:F>` : 'Unknown date';
     const rating = savedPvpRating(root);
     if (rating !== null) date += ` — PvP Rating: **${rating}**`;
     if (cross) date = `${SERVERS[reportServer(root)].markup} ${date}`;
+    const guild = scoutGuildLabel(root);
+    if (guild) date += ` · ${guild}`;
     const full = `${date}\n${team}\n${notes ? `${notes}\n` : ''}${credits}`;
     if (full.length <= 4096) return full;
     // One team cannot span descriptions. Keep its source links available when
@@ -422,7 +430,7 @@ function buildScoutEmbed(root, sources, index, total, authorNames = null, identi
         .setColor(SERVERS[mode === 'cross' ? reportServer(root) : mode].color)
         .setTitle(`${SERVERS[mode === 'cross' ? reportServer(root) : mode].markup} PvP Scout Report — ${ignLabel}${rating !== null ? ` (${rating})` : ''}`)
         .setDescription(description || '*No readable scout notes were saved.*')
-        .setFooter({ text: `Report ID: ${root.message_id} • Scout ${index + 1} of ${total}${needsReview ? ' • Needs review' : ''}` });
+        .setFooter({ text: `Report ID: ${root.message_id} • Scout ${index + 1} of ${total}${scoutGuildLabel(root) ? ` • ${scoutGuildLabel(root)}` : ''}${needsReview ? ' • Needs review' : ''}` });
     if (sourceFields.length) embed.addFields(...sourceFields);
     const image = bestImage(orderedSources);
     embed.addFields({ name: 'Screenshot', value: image?.url ? '\u2002' : '*No screenshots attached*', inline: false });
@@ -448,8 +456,9 @@ class Scout {
         this.setupSessions = config.scoutSetupSessions || new Map();
         this.serverViews = null;
         if (config.scoutServers && !config.scoutServerBound) {
-            const combined = new ScoutArchiveView(config.scoutServers);
-            const contexts = [...config.scoutServers.contexts(), { server: 'cross', store: combined, ingestor: combined.ingestor }];
+            const searchContexts = config.scoutServers.searchContexts?.() || config.scoutServers.contexts();
+            const combined = new ScoutArchiveView(config.scoutServers, searchContexts);
+            const contexts = [...searchContexts, { server: 'cross', store: combined, ingestor: combined.ingestor }];
             this.serverViews = new Map(contexts.map(context => [context.server, new Scout({
                 ...config, scoutServers: null, scoutArchiveRegistry: this.registry, scoutServerBound: true,
                 scoutHistorySessions: this.sharedHistory, scoutSetupSessions: this.setupSessions,
@@ -666,7 +675,7 @@ class Scout {
     }
 
     cachedSuggestions(mode = this.server, term = '') {
-        const allContexts = this.registry?.contexts() || [{ server: this.server, channelId: this.channelId, store: this.store }];
+        const allContexts = this.registry?.searchContexts?.() || this.registry?.contexts() || [{ server: this.server, channelId: this.channelId, store: this.store }];
         const contexts = allContexts
             .filter(context => mode === 'cross' || context.server === mode);
         const suggestions = contexts.flatMap(context => {
@@ -694,7 +703,7 @@ class Scout {
     async resolveSearchIgn(ign) {
         const exact = await this.loadResults(ign);
         if (exact.length) return canonicalIgn(exact[0].root.opponent_ign);
-        const contexts = (this.registry?.contexts() || [{ store: this.store, channelId: this.channelId, server: this.server }])
+        const contexts = (this.registry?.searchContexts?.() || this.registry?.contexts() || [{ store: this.store, channelId: this.channelId, server: this.server }])
             .filter(context => this.server === 'cross' || context.server === this.server);
         const suggestions = await Promise.all(contexts.map(context => context.store.autocomplete?.(ign, context.channelId, true) || []));
         const names = new Map(suggestions.flat().filter(name => normalizeIgn(name).startsWith(normalizeIgn(ign)))
@@ -1192,7 +1201,7 @@ class Scout {
                 .setTextInputComponent(detail));
         // Opening a modal must not wait on MySQL. Refresh suggestions for the next opening.
         setImmediate(() => {
-            const contexts = this.registry?.contexts() || [];
+            const contexts = this.registry?.searchContexts?.() || this.registry?.contexts() || [];
             void Promise.all(contexts.filter(context => this.server === 'cross' || context.server === this.server)
                 .map(context => context.store.autocomplete('', context.channelId)))
                 .catch(error => console.warn(`[CC LOG] Could not refresh scout search suggestions: ${error.message}`));
@@ -1412,7 +1421,7 @@ class Scout {
             const selected = this.serverSettings?.getCachedServer(this.guildId, interaction.user.id);
             const explicit = interaction.options.getString?.('server');
             const mode = explicit || selected || 'cross';
-            const contexts = (this.registry?.contexts() || [{ server: this.server, channelId: this.channelId, store: this.store }])
+            const contexts = (this.registry?.searchContexts?.() || this.registry?.contexts() || [{ server: this.server, channelId: this.channelId, store: this.store }])
                 .filter(context => mode === 'cross' || context.server === mode);
             const term = interaction.options.getFocused();
             const choices = this.cachedSuggestions(mode, term)

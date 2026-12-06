@@ -142,6 +142,8 @@ async function renewedAttachments(client, row, images) {
 }
 
 async function refreshImageAttachments(client, row) {
+    if (row.guild_id && typeof client?.guilds?.cache?.has === 'function'
+        && !client.guilds.cache.has(String(row.guild_id))) return reuseFreshImageAttachments(row);
     const images = renewableImages(row);
     if (!images.length) return false;
     if (reuseFreshImageAttachments(row)) return true;

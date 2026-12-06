@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const { setImmediate: yieldToEvents } = require('node:timers/promises');
 const { writeJsonIfChanged } = require('../../utils/jsonFile.js');
 const { ensureScoutTables } = require('./ScoutSchema.js');
+const { verifyScoutTables, reportTable, reportTables } = require('./ScoutDatabase.js');
 const { candidateFromText, extractScoutData, hasImageEvidence, IGN_DISPLAY_NAMES, nameFromResultLine, normalizeIgn } = require('./PvpScoutParser.js');
 const { buildReviewLearning } = require('./ScoutReviewLearning.js');
 const { reportContextSpecies, splitScoutText } = require('./PokemonTeamParser.js');
@@ -22,8 +23,8 @@ const REOPEN_RESOLVED_CORRECTION_WINDOW = `ON DUPLICATE KEY UPDATE
     due_at_ms = IF(status = 'resolved', NULL, due_at_ms),
     status = IF(status = 'resolved', 'waiting', status)`;
 
-function publicLookupWhere(ignNormalized) {
-    return `root.channel_id = ? ${ignNormalized === null ? "AND COALESCE(root.ign_normalized, '') <> ''" : 'AND root.ign_normalized = ?'}
+function publicLookupWhere(ignNormalized, searchAllServer = false) {
+    return `root.${searchAllServer ? 'server' : 'channel_id'} = ? ${ignNormalized === null ? "AND COALESCE(root.ign_normalized, '') <> ''" : 'AND root.ign_normalized = ?'}
         AND root.message_id = root.root_message_id AND root.is_deleted = 0
         AND root.classification IN ('scout','review')
         AND root.review_status <> 'not_scout'
@@ -219,9 +220,12 @@ class PvpScoutStore {
     constructor(options = {}) {
         this.db = options.db;
         this.channelId = String(options.channelId || '');
+        this.searchAllServer = options.searchAllServer === true;
+        this.verifyOnly = options.verifyOnly === true;
         this.server = options.server === 'silver' ? 'silver' : 'gold';
         this.learningChannelIds = [...new Set((options.learningChannelIds || [this.channelId]).filter(Boolean).map(String))];
         this.onLearningChanged = options.onLearningChanged || null;
+        this.onDataChanged = options.onDataChanged || null;
         this.rosterStore = options.rosterStore || null;
         this.auditLogger = options.auditLogger || null;
         this.schemaReady = false;
@@ -251,6 +255,7 @@ class PvpScoutStore {
     }
 
     invalidateAutocompleteCache() {
+        this.onDataChanged?.();
         // Page snapshots and suggestions must stop being reused after a write.
         this.dataRevision += 1;
         this.reportCountCache.clear();
@@ -309,22 +314,12 @@ class PvpScoutStore {
     }
 
     async ensureSchema() {
-        // Create the tables on startup so a fresh install can use /scout without a separate migration run.
         if (this.schemaReady) return true;
         if (this.schemaPromise) return this.schemaPromise;
         if (!this.db?.query) throw new Error('The PvP scouting database is unavailable.');
         this.schemaPromise = (async () => {
-            await ensureScoutTables(this.db, [
-                'pvp_scout_messages',
-                'pvp_scout_catchup',
-                'pvp_scout_message_feedback',
-                'pvp_scout_feedback_pending',
-                'pvp_scout_review_events',
-                'pvp_scout_review_alerts',
-                'pvp_scout_edit_reviews',
-                'pvp_scout_correction_windows',
-                'pvp_scout_deletions'
-            ]);
+            const setup = this.verifyOnly ? verifyScoutTables : ensureScoutTables;
+            await setup(this.db, this.searchAllServer ? [reportTable] : reportTables);
             this.schemaReady = true;
             return true;
         })().catch(error => {
@@ -1177,9 +1172,11 @@ class PvpScoutStore {
     }
 
     async searchRootsAndSources(ignNormalized, channelId = this.channelId) {
+        const scope = this.searchAllServer ? this.server : String(channelId);
         await this.ensureSchema();
         const [rows] = await this.db.query(`
             SELECT source.message_id, source.channel_id, source.server, source.author_id, source.author_username,
+                   ${this.searchAllServer ? 'source.guild_id, source.guild_origin,' : ''}
                    source.created_at, source.message_content, source.source_url, source.reply_to_id,
                    source.attachments_json,
                    CASE WHEN source.message_id = root.message_id THEN source.ocr_json ELSE '[]' END AS ocr_json,
@@ -1191,16 +1188,17 @@ class PvpScoutStore {
                 ON source.channel_id = root.channel_id
                 AND source.root_message_id = root.message_id
                 AND source.is_deleted = 0
-            WHERE ${publicLookupWhere(ignNormalized)}
+            WHERE ${publicLookupWhere(ignNormalized, this.searchAllServer)}
             ORDER BY root.created_at DESC, root.message_id DESC,
                      source.created_at ASC, source.message_id ASC
-        `, ignNormalized === null ? [String(channelId)] : [String(channelId), String(ignNormalized)]);
+        `, ignNormalized === null ? [scope] : [scope, String(ignNormalized)]);
         const sources = rows.map(normalizeMessageRow);
         const roots = sources.filter(row => String(row.message_id) === String(row.root_message_id));
         return { roots, sources };
     }
 
     async publicReportCount(ignNormalized, channelId = this.channelId) {
+        const scope = this.searchAllServer ? this.server : String(channelId);
         const key = JSON.stringify([String(channelId), ignNormalized]);
         const now = Date.now();
         for (const [name, entry] of this.reportCountCache) {
@@ -1215,8 +1213,8 @@ class PvpScoutStore {
             await this.ensureSchema();
             const [rows] = await this.db.query(`
                 SELECT COUNT(*) AS total FROM pvp_scout_messages root
-                WHERE ${publicLookupWhere(ignNormalized)}
-            `, ignNormalized === null ? [String(channelId)] : [String(channelId), String(ignNormalized)]);
+                WHERE ${publicLookupWhere(ignNormalized, this.searchAllServer)}
+            `, ignNormalized === null ? [scope] : [scope, String(ignNormalized)]);
             entry.expiresAt = Date.now() + 15_000;
             return Number(rows[0]?.total || 0);
         }).catch(error => {
@@ -1236,9 +1234,9 @@ class PvpScoutStore {
             const chunk = rootIds.slice(index, index + 400).map(String);
             const [rows] = await this.db.query(`
                 SELECT * FROM pvp_scout_messages
-                WHERE channel_id = ? AND root_message_id IN (${chunk.map(() => '?').join(',')}) AND is_deleted = 0
+                WHERE ${this.searchAllServer ? 'server' : 'channel_id'} = ? AND root_message_id IN (${chunk.map(() => '?').join(',')}) AND is_deleted = 0
                 ORDER BY created_at ASC, message_id ASC
-            `, [String(channelId), ...chunk]);
+            `, [this.searchAllServer ? this.server : String(channelId), ...chunk]);
             all.push(...rows.map(normalizeMessageRow));
         }
         return all;
@@ -1335,14 +1333,14 @@ class PvpScoutStore {
                 SELECT MAX(opponent_ign) AS opponent_ign, ign_normalized,
                        COUNT(*) AS report_count, MAX(created_at) AS last_scouted
                 FROM pvp_scout_messages
-                WHERE channel_id = ? AND message_id = root_message_id
+                WHERE ${this.searchAllServer ? 'server' : 'channel_id'} = ? AND message_id = root_message_id
                   AND (? = '' OR ign_normalized LIKE CONCAT(?, '%') ESCAPE '!') AND is_deleted = 0
                   AND classification IN ('scout','review')
                   AND review_status <> 'not_scout'
                   AND NOT (COALESCE(ign_source, '') = 'member_submission' AND review_status = 'pending')
                 GROUP BY ign_normalized
                 ORDER BY last_scouted DESC, opponent_ign ASC LIMIT ${term ? 25 : AUTOCOMPLETE_INDEX_LIMIT}
-                `, [String(channelId), term, prefix]);
+                `, [this.searchAllServer ? this.server : String(channelId), term, prefix]);
             } catch (error) {
                 const fallback = this.cachedAutocomplete(term, channelId);
                 if (fallback.length) return fallback;

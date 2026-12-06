@@ -42,17 +42,17 @@ const DUNGEONS = {
         titleEmoji: '🏰',
         color: 0x1A43BF,
         roles: [
-            { key: 'room1', label: 'Room 1', emoji: '<:slowbro:1520646521396134019>' },
-            { key: 'room2', label: 'Room 2', emoji: '<:sceptile:1520646685175316533>' },
-            { key: 'room3', label: 'Room 3', emoji: '<:houndoom:1520646615969300510>' },
-            { key: 'room4', label: 'Room 4', emoji: '<:salamence:1520646651428077658>' },
-            { key: 'mid', label: 'Mid (Rotom)', emoji: '<:rotom:1520647413017346128>' }
+            { key: 'room1', label: 'Room 1', emoji: '<:slowbro_dungeon:1578920459699757059>' },
+            { key: 'room2', label: 'Room 2', emoji: '<:sceptile_dungeon:1578920463789203510>' },
+            { key: 'room3', label: 'Room 3', emoji: '<:houndoom_dungeon:1578920467962527874>' },
+            { key: 'room4', label: 'Room 4', emoji: '<:salamence_dungeon:1578920472257495110>' },
+            { key: 'mid', label: 'Mid (Rotom)', emoji: '<:rotom_dungeon:1578920476867166319>' }
         ]
     },
     victini: {
         name: 'Victini',
         location: 'Ruins of the Vale',
-        titleEmoji: '<:victini:1514805175519412254>',
+        titleEmoji: '<:victini_dungeon:1578920481145229554>',
         color: 0xF59E0B,
         rolesNote: '-# **Victini Dungeon** needs at least 4 guild members!',
         roles: [
@@ -66,7 +66,7 @@ const DUNGEONS = {
     meloetta: {
         name: 'Meloetta',
         location: 'Crux of Melody',
-        titleEmoji: '<:meloetta:1514805507372748830>',
+        titleEmoji: '<:meloetta_dungeon:1578920485301919744>',
         color: 0xEC4899,
         buttonRows: [
             ['ice', 'sleep', 'trees'],
@@ -83,35 +83,35 @@ const DUNGEONS = {
     hoopa: {
         name: 'Hoopa',
         location: 'Scattered Realm',
-        titleEmoji: '<a:hoopa:1474190060671995924>',
+        titleEmoji: '<a:hoopa_dungeon:1578920489878036481>',
         color: 0x8B5CF6,
         buttonRows: [
             ['hoopa', 'dialga', 'palkia'],
             ['groudon', 'kyogre']
         ],
         roles: [
-            { key: 'groudon', label: 'Groudon Boss', emoji: '<:groudon:1520634366546673729>' },
-            { key: 'kyogre', label: 'Kyogre Boss', emoji: '<a:kyogre:1520633624477700119>' },
-            { key: 'dialga', label: 'Dialga Boss', emoji: '<:dialga:1520650577183510578>' },
-            { key: 'palkia', label: 'Palkia Boss', emoji: '<:palkia:1520650534640685077>' },
-            { key: 'hoopa', label: 'Hoopa Boss', emoji: '<:hoopa_unbound:1520651206756794398>' }
+            { key: 'groudon', label: 'Groudon Boss', emoji: '<:groudon_dungeon:1578920494059618335>' },
+            { key: 'kyogre', label: 'Kyogre Boss', emoji: '<a:kyogre_dungeon:1578920499885506694>' },
+            { key: 'dialga', label: 'Dialga Boss', emoji: '<:dialga_dungeon:1578920504168030269>' },
+            { key: 'palkia', label: 'Palkia Boss', emoji: '<:palkia_dungeon:1578920508223783033>' },
+            { key: 'hoopa', label: 'Hoopa Boss', emoji: '<:hoopa_unbound_dungeon:1578920512187404388>' }
         ]
     },
     xmas_dungeon: {
         name: 'Xmas',
         location: 'Temple of Truth',
-        titleEmoji: '<a:reshiram:1474190687246225450>',
+        titleEmoji: '<a:reshiram_dungeon:1578920516675444836>',
         color: 0x02f3d7,
         buttonRows: [
             ['reshiram', 'tyranitar', 'ninetales'],
             ['camerupt', 'houndoom']
         ],
         roles: [
-            { key: 'tyranitar', label: 'Tyranitar Boss', emoji: '<:tyranitar:1521280904796831875>' },
-            { key: 'ninetales', label: 'Ninetales Boss', emoji: '<:ninetales_alolan:1521281765157634088>' },
-            { key: 'camerupt', label: 'Camerupt Boss', emoji: '<:camerupt:1521280853689237676>' },
-            { key: 'houndoom', label: 'Houndoom Boss', emoji: '<:houndoom:1520646615969300510>' },
-            { key: 'reshiram', label: 'Reshiram Boss', emoji: '<a:reshiram:1474190687246225450>' }
+            { key: 'tyranitar', label: 'Tyranitar Boss', emoji: '<:tyranitar_dungeon:1578920521125470329>' },
+            { key: 'ninetales', label: 'Ninetales Boss', emoji: '<:ninetales_alolan_dungeon:1578920527748407336>' },
+            { key: 'camerupt', label: 'Camerupt Boss', emoji: '<:camerupt_dungeon:1578920531934183515>' },
+            { key: 'houndoom', label: 'Houndoom Boss', emoji: '<:houndoom_dungeon:1578920467962527874>' },
+            { key: 'reshiram', label: 'Reshiram Boss', emoji: '<a:reshiram_dungeon:1578920516675444836>' }
         ]
     }
 };
@@ -1594,13 +1594,13 @@ class DungeonRecruitment {
             content =
                 `${mentions}\n` +
                 `Recruitment for the ${this.formatDungeonName(run)} has been closed, as all 5 roles have been filled.\n` +
-                '- Good luck, and have fun!\u2002<:man_of_culture:1186287184106496112>';
+                '- Good luck, and have fun!\u2002<:man_of_culture_dungeon:1578920536069898302>';
         } else {
             const signedUpCount = this.getAssignedUserIds(run).length;
             content =
                 `${mentions ? `${mentions}\n` : ''}` +
                 `The recruitment deadline for the ${this.formatDungeonName(run)} has ended, and recruitment is now closed.\n` +
-                `${signedUpCount > 0 ? `- Good luck, and have fun!\u2002<:man_of_culture:1186287184106496112>` : ''}`;
+                `${signedUpCount > 0 ? `- Good luck, and have fun!\u2002<:man_of_culture_dungeon:1578920536069898302>` : ''}`;
         }
 
         try {

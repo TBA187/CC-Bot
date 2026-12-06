@@ -122,9 +122,19 @@ async function messageAttachments(client, channelId, messageId) {
     return messageFiles(await channel.messages.fetch({ message: messageId, cache: false, force: true }));
 }
 
+const SOURCE_MESSAGE_URL = /^https:\/\/(?:[a-z]+\.)?discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)$/u;
+
+// Reports imported from a retired scouting channel are stored with the live channel, while their
+// message stays in the retired channel of the same guild that the source link names.
+function sourceChannelId(row) {
+    const match = SOURCE_MESSAGE_URL.exec(String(row.source_url || ''));
+    return match && match[3] === String(row.message_id) && (!row.guild_id || match[1] === String(row.guild_id))
+        ? match[2] : String(row.channel_id);
+}
+
 async function renewedAttachments(client, row, images) {
     if (!Object.hasOwn(row.staffOverrides || {}, 'attachments')) {
-        return messageAttachments(client, String(row.channel_id), String(row.message_id));
+        return messageAttachments(client, sourceChannelId(row), String(row.message_id));
     }
     const requests = new Map();
     for (const image of images.filter(item => !urlIsFresh(item.url))) {
@@ -141,10 +151,35 @@ async function renewedAttachments(client, row, images) {
     });
 }
 
+const REFRESH_BATCH_SIZE = 50;
+
+function discordCdnUrl(value) {
+    try { return /^(?:cdn\.discordapp\.com|media\.discordapp\.net)$/u.test(new URL(String(value)).hostname); }
+    catch { return false; }
+}
+
+// A bot outside the report's guild cannot read the source message, but Discord re-signs
+// attachment links for any bot, so screenshots from the other guild stay viewable.
+async function resignedAttachments(client, attachments) {
+    const stale = [...new Set(attachments.filter(imageAttachment)
+        .flatMap(item => [item.url, item.proxyURL]).filter(url => url && discordCdnUrl(url) && !urlIsFresh(url)))];
+    const resigned = new Map();
+    for (let index = 0; index < stale.length; index += REFRESH_BATCH_SIZE) {
+        const result = await client.rest.post('/attachments/refresh-urls',
+            { body: { attachment_urls: stale.slice(index, index + REFRESH_BATCH_SIZE) } });
+        for (const { original, refreshed } of result?.refreshed_urls || []) {
+            if (original && refreshed) resigned.set(original, refreshed);
+        }
+    }
+    return attachments.map(item => ({ ...item,
+        ...(resigned.has(item.url) ? { url: resigned.get(item.url) } : {}),
+        ...(resigned.has(item.proxyURL) ? { proxyURL: resigned.get(item.proxyURL) } : {}) }));
+}
+
 async function refreshImageAttachments(client, row) {
-    if (row.guild_id && typeof client?.guilds?.cache?.has === 'function'
-        && !client.guilds.cache.has(String(row.guild_id))) return reuseFreshImageAttachments(row);
-    const images = renewableImages(row);
+    const otherGuild = Boolean(row.guild_id && typeof client?.guilds?.cache?.has === 'function'
+        && !client.guilds.cache.has(String(row.guild_id)));
+    const images = otherGuild ? (row.attachments || []).filter(imageAttachment) : renewableImages(row);
     if (!images.length) return false;
     if (reuseFreshImageAttachments(row)) return true;
     const id = String(row.message_id);
@@ -156,7 +191,11 @@ async function refreshImageAttachments(client, row) {
     try {
         if (!request) {
             request = (async () => {
-                const attachments = await renewedAttachments(client, row, images);
+                const read = otherGuild ? row.attachments || []
+                    : await renewedAttachments(client, row, images).catch(() => row.attachments || []);
+                // Links the source message could not renew, for example because it was deleted, are re-signed too:
+                // a deleted file then answers 404 to a valid link instead of looking merely expired.
+                const attachments = await resignedAttachments(client, read).catch(() => read);
                 recent.set(key, { attachments, sourceSignature: signature,
                     signature: attachmentSignature(attachments), until: Date.now() + CACHE_MS });
                 if (recent.size > MAX_CACHE_ENTRIES) recent.delete(recent.keys().next().value);
@@ -178,6 +217,8 @@ async function refreshImageAttachments(client, row) {
     }
 }
 
+const SCREENSHOT_DELETED = 'SCREENSHOT_DELETED';
+
 // Re-upload saved screenshots as real Discord attachments, with a bounded
 // download and the upload limit supplied by the interaction.
 async function downloadImageAttachment(attachment, maxBytes = 10 * 1024 * 1024) {
@@ -191,7 +232,12 @@ async function downloadImageAttachment(attachment, maxBytes = 10 * 1024 * 1024) 
         const response = await fetch(url, {
             signal: controller.signal, redirect: 'error', headers: { Accept: 'image/*' }
         });
-        if (!response.ok) throw new Error(`Screenshot download failed (HTTP ${response.status}).`);
+        if (!response.ok) {
+            const error = new Error(`Screenshot download failed (HTTP ${response.status}).`);
+            // Discord answers 404 to expired and deleted files alike; with a valid link, the file is gone.
+            if (response.status === 404 && urlIsFresh(attachment.url, 0)) error.code = SCREENSHOT_DELETED;
+            throw error;
+        }
         const contentType = String(response.headers.get('content-type') || '').split(';')[0].toLowerCase();
         if (!contentType.startsWith('image/')) throw new Error('Screenshot download did not return an image.');
         if (Number(response.headers.get('content-length') || 0) > maxBytes) {
@@ -224,5 +270,5 @@ async function downloadImageAttachment(attachment, maxBytes = 10 * 1024 * 1024) 
     }
 }
 
-module.exports = { downloadImageAttachment, imageAttachment, messageFiles, uniqueImageAttachments, refreshImageAttachments,
-    reuseFreshImageAttachments, sameImageUrl, urlIsFresh };
+module.exports = { SCREENSHOT_DELETED, downloadImageAttachment, imageAttachment, messageFiles, uniqueImageAttachments,
+    refreshImageAttachments, reuseFreshImageAttachments, sameImageUrl, urlIsFresh };

@@ -21,7 +21,7 @@ const {
 const { canonicalIgn, cleanIgn, isClearlyOffTopicText, normalizeIgn } = require('../features/pvp-scouting/PvpScoutParser.js');
 const { matchSpeciesHeading, nameKey, recognizedTerms } = require('../features/pvp-scouting/PokemonTeamParser.js');
 const { authorDisplays } = require('../features/pvp-scouting/ScoutAuthorDisplay.js');
-const { downloadImageAttachment, refreshImageAttachments, reuseFreshImageAttachments,
+const { SCREENSHOT_DELETED, downloadImageAttachment, refreshImageAttachments, reuseFreshImageAttachments,
     imageAttachment, uniqueImageAttachments: uniqueImages, sameImageUrl, urlIsFresh } = require('../features/pvp-scouting/ScoutImageUrls.js');
 const { partitionReportSources, reportSourceDetails, reportTeam, sameAuthor, teamDisplayText } = require('../features/pvp-scouting/ScoutReportSources.js');
 const { mergeTeamLines, teamMergeNotice } = require('../features/pvp-scouting/ScoutTeamMerge.js');
@@ -122,6 +122,23 @@ function sourceTeamDetails(source, ign, root = source) {
 function reportedTitle(count, noun, ign) {
     if (count === 1) return `Latest Reported ${noun} — ${ign}`;
     return `${count ? `Last ${count}` : 'No'} Reported ${noun}s — ${ign}`;
+}
+
+// `deleted` screenshots are gone from Discord (from `deletedMessages` messages); `failed` ones may load later.
+function screenshotNotices({ attached, deleted, deletedMessages, failed }) {
+    const count = (number, noun) => `${number} ${noun}${number === 1 ? '' : 's'}`;
+    const notices = [];
+    if (deleted) {
+        const subject = attached || failed ? count(deleted, 'screenshot') : deleted === 1 ? 'This screenshot' : 'These screenshots';
+        const source = deleted === 1 ? 'its original Discord message was'
+            : `their original Discord ${deletedMessages === 1 ? 'message was' : 'messages were'}`;
+        notices.push(`${subject} can no longer be shown because ${source} deleted.`);
+    }
+    if (failed) {
+        notices.push(attached || deleted ? `${count(failed, 'screenshot')} could not be attached. Please try again later.`
+            : 'Could not attach these screenshots right now. Please try again.');
+    }
+    return notices;
 }
 
 // The report's notes as one small line under its team. Their own line breaks become separators, and long notes are
@@ -999,6 +1016,7 @@ class Scout {
         const maxBytes = Number.isFinite(Number(uploadLimit)) && Number(uploadLimit) > 0
             ? Number(uploadLimit) : 10 * 1024 * 1024;
         const downloaded = new Array(images.length);
+        const deletedSources = [];
         let nextIndex = 0;
         // Limit simultaneous downloads, and retain the newest-first order.
         await Promise.all(Array.from({ length: Math.min(3, images.length) }, async () => {
@@ -1007,17 +1025,19 @@ class Scout {
                 try {
                     downloaded[index] = await downloadImageAttachment(images[index], maxBytes);
                 } catch (error) {
-                    console.warn(`[CC LOG] Could not attach scout screenshot from message ${images[index].sourceId}: ${error.message}`);
+                    if (error.code === SCREENSHOT_DELETED) deletedSources.push(images[index].sourceId);
+                    else console.warn(`[CC LOG] Could not attach scout screenshot from message ${images[index].sourceId}: ${error.message}`);
                 }
             }
         }));
         const files = downloaded.filter(Boolean);
+        const notices = screenshotNotices({ attached: files.length, deleted: deletedSources.length,
+            deletedMessages: new Set(deletedSources).size, failed: images.length - files.length - deletedSources.length });
         if (!files.length) return {
-            content: 'Could not attach these screenshots right now. Please try again.',
+            content: notices.join('\n'),
             embeds: [], components: [], allowedMentions: { parse: [] }
         };
-        const missing = images.length - files.length;
-        const detail = missing ? `\n-# ${missing} screenshot${missing === 1 ? '' : 's'} could not be attached. Please try again later.` : '';
+        const detail = notices.map(notice => `\n-# ${notice}`).join('');
         return {
             content: `### ${reportedTitle(files.length, 'Screenshot', safeText(ign, 64))}${detail}`,
             files, embeds: [], components: [], allowedMentions: { parse: [] }

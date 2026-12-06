@@ -3,7 +3,7 @@
 
 const path = require('node:path');
 const { PvpScoutStore } = require('./PvpScoutStore.js');
-const { archiveDatabase } = require('./ScoutDatabase.js');
+const { publishedScoutDatabase } = require('./ScoutDatabase.js');
 const { PvpScoutIngestor } = require('./PvpScoutIngestor.js');
 
 class ScoutServerRegistry {
@@ -39,9 +39,9 @@ class ScoutServerRegistry {
             }
         }
         if (partner) {
-            this.addPublishedSearch(Store, options.db, dataPath);
+            this.addPublishedSearch(Store, options.db, dataPath, partner);
             const auditLogger = options.auditLogger && { enqueue: event => options.auditLogger.enqueue(event) };
-            const store = new Store({ db: archiveDatabase(options.db), channelId: partner, server: 'silver', verifyOnly: true,
+            const store = new Store({ db: options.db, channelId: partner, server: 'silver', verifyOnly: true,
                 auditLogger, onDataChanged: () => this.invalidatePublished('silver') });
             const maintenance = new Ingestor({ store, server: 'silver', channelId: partner });
             this.partner = Object.freeze({ server: 'revenant', label: 'Revenant Silver', channelId: partner, store,
@@ -65,11 +65,13 @@ class ScoutServerRegistry {
     staffContexts() { return [...this.contexts(), ...(this.partner ? [this.partner] : [])]; }
     searchContexts() { return this.published || this.contexts(); }
 
-    addPublishedSearch(Store, db, dataPath) {
-        const published = archiveDatabase(db, { published: true });
+    addPublishedSearch(Store, db, dataPath, partner) {
+        const published = publishedScoutDatabase(db);
         this.published = ['gold', 'silver'].map(server => {
             const channelId = this.get(server).channelId;
-            const store = new Store({ db: published, channelId, server, searchAllServer: true, verifyOnly: true,
+            const searchChannelIds = (server === 'silver' ? [channelId, partner] : [channelId]).filter(Boolean);
+            const store = new Store({ db: published, channelId, server, searchAllServer: true, searchChannelIds, verifyOnly: true,
+                reportOrigin: row => row.channel_id === partner ? 'revenant' : 'crow_control',
                 autocompleteCachePath: path.join(dataPath, `scout-shared-${server}-cache.json`) });
             return Object.freeze({ server, label: this.get(server).label, channelId, store, ingestor: null, readOnly: true });
         });

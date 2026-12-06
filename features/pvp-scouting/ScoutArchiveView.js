@@ -98,6 +98,7 @@ class ScoutArchiveView {
     }
     async write(method, id, ...args) {
         const context = await this.owner(id);
+        if (context.readOnly) throw Object.assign(new Error('Published scout reports can only be read.'), { code: 'SCOUT_REVIEW_STALE' });
         const result = await context.store[method](id, ...args);
         this.dirty.add(context);
         return result;

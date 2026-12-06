@@ -38,7 +38,7 @@ An unreadable guild-settings, dungeon or notification recovery file is preserved
 | `blockedEditBotMsgChannels` | Channels where bot-message editing is blocked. |
 | `pvpDrawListChannelID`, `pvpDrawListMessageID` | Channel and bot message edited by `/draw-list`, which works only in that channel. The message embed needs a **Last updated** line with a Discord timestamp. |
 | `pvpScoutingGoldChannelID`, `pvpScoutingSilverChannelID` | Separate scout-report source channels. |
-| `revenantScoutingChannelID` | Revenant Discord Server's Silver scouting channel. Set this after shared scouting is provisioned. |
+| `revenantScoutingChannelID` | Revenant Discord Server's Silver scouting channel. Use the same channel ID as `pvpScoutingChannelID` in Revenant. |
 | `pvpKingChannelID`, `pvpKingRoleID`, `historyThreadID` | Gold PvP King channel, crown role and history destination. |
 | `pvpKingSilverChannelID`, `pvpKingSilverRoleID`, `historySilverThreadID` | Silver PvP King channel, crown role and history destination. |
 | `dungeonChannelID`, `dungeonRoleID`, `giveawayChannelID` | Recruitment and giveaway destinations. |
@@ -91,7 +91,7 @@ Members can follow multiple auctions to receive DMs for new valid bids detected 
 
 Scout reports that fail validation receive correction suggestions and a one-hour correction window before staff escalation. Correction deadlines survive restarts. Officers can already review such a report with `/scout-review` while its window is open; the panel shows a warning, and a decision closes the window. Gold and Silver reports remain in separate archives; Cross Server searches read both.
 
-With shared scouting configured, Silver and Cross Server searches include published Revenant reports and label each report by Discord guild. Use **Revenant Silver** in `/scout-review` or `/scout-settings` to manage Revenant’s archived records. Importing a missing source or renewing an expired Discord attachment requires access to the source guild.
+With shared scouting configured, both bots use the same scouting tables. Silver and Cross Server searches include published Revenant reports and label each report by Discord guild. Use **Revenant Silver** in `/scout-review` or `/scout-settings` to manage Revenant’s archived records. Importing a missing source or renewing an expired Discord attachment requires access to the source guild.
 
 Members can edit their own scout messages during the first 48 hours after posting; each linked follow-up has its own 48-hour window. Afterwards, small updates such as an added move or a spelling fix still apply automatically. Edits to reports an officer confirmed or corrected also apply, keeping the officer's values for everything the edit did not change. Edits are validated and logged in the scout log channel. Officer approval is required for larger rewrites after the deadline, for reports an officer locked, declined or edited in `/scout-settings`, and for edits that replace a published report with off-topic text or remove its opponent and team.
 

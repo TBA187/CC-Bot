@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const { setImmediate: yieldToEvents } = require('node:timers/promises');
 const { writeJsonIfChanged } = require('../../utils/jsonFile.js');
 const { ensureScoutTables } = require('./ScoutSchema.js');
-const { verifyScoutTables, reportTable, reportTables } = require('./ScoutDatabase.js');
+const { scoutUpdateAssignments, verifyScoutTables, reportTable, reportTables } = require('./ScoutDatabase.js');
 const { candidateFromText, extractScoutData, hasImageEvidence, IGN_DISPLAY_NAMES, nameFromResultLine, normalizeIgn } = require('./PvpScoutParser.js');
 const { buildReviewLearning } = require('./ScoutReviewLearning.js');
 const { reportContextSpecies, splitScoutText } = require('./PokemonTeamParser.js');
@@ -23,8 +23,8 @@ const REOPEN_RESOLVED_CORRECTION_WINDOW = `ON DUPLICATE KEY UPDATE
     due_at_ms = IF(status = 'resolved', NULL, due_at_ms),
     status = IF(status = 'resolved', 'waiting', status)`;
 
-function publicLookupWhere(ignNormalized, searchAllServer = false) {
-    return `root.${searchAllServer ? 'server' : 'channel_id'} = ? ${ignNormalized === null ? "AND COALESCE(root.ign_normalized, '') <> ''" : 'AND root.ign_normalized = ?'}
+function publicLookupWhere(ignNormalized, scope) {
+    return `${scope} ${ignNormalized === null ? "AND COALESCE(root.ign_normalized, '') <> ''" : 'AND root.ign_normalized = ?'}
         AND root.message_id = root.root_message_id AND root.is_deleted = 0
         AND root.classification IN ('scout','review')
         AND root.review_status <> 'not_scout'
@@ -221,6 +221,8 @@ class PvpScoutStore {
         this.db = options.db;
         this.channelId = String(options.channelId || '');
         this.searchAllServer = options.searchAllServer === true;
+        this.searchChannelIds = options.searchChannelIds || null;
+        this.reportOrigin = options.reportOrigin || null;
         this.verifyOnly = options.verifyOnly === true;
         this.server = options.server === 'silver' ? 'silver' : 'gold';
         this.learningChannelIds = [...new Set((options.learningChannelIds || [this.channelId]).filter(Boolean).map(String))];
@@ -329,10 +331,14 @@ class PvpScoutStore {
         return this.schemaPromise;
     }
 
-    async saveMessage(record) {
-        if (String(record.channelId || this.channelId) !== this.channelId) {
+    assertChannel(channelId) {
+        if (this.channelId && String(channelId) !== this.channelId) {
             throw new Error('The scout source belongs to another server archive.');
         }
+    }
+
+    async saveMessage(record) {
+        this.assertChannel(record.channelId || this.channelId);
         await this.ensureSchema();
         const previous = await this.getMessage(record.messageId);
         const sameSource = previous && sourceFingerprint(previous.archive_message_content ?? previous.message_content,
@@ -374,35 +380,35 @@ class PvpScoutStore {
                 notes, root_message_id, review_status, review_reason,
                 team_layout_status, content_hash, server
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-                channel_id = VALUES(channel_id),
-                server = VALUES(server),
-                guild_id = VALUES(guild_id),
-                author_id = VALUES(author_id),
-                author_username = VALUES(author_username),
-                created_at = VALUES(created_at),
-                edited_at = VALUES(edited_at),
-                message_content = VALUES(message_content),
-                source_url = VALUES(source_url),
-                reply_to_id = VALUES(reply_to_id),
-                attachments_json = VALUES(attachments_json),
-                ocr_json = VALUES(ocr_json),
-                classification = IF(? AND ${preservedDecision}, classification, VALUES(classification)),
-                opponent_ign = IF(? AND ${preservedDecision}, opponent_ign, VALUES(opponent_ign)),
-                ign_normalized = IF(? AND ${preservedDecision}, ign_normalized, VALUES(ign_normalized)),
-                ign_confidence = IF(? AND ${preservedDecision}, ign_confidence, VALUES(ign_confidence)),
-                ign_source = IF(? AND ${preservedDecision}, ign_source, VALUES(ign_source)),
-                rating = IF(? AND ${preservedDecision}, rating, VALUES(rating)),
-                team_text = IF(? AND ${preservedDecision}, team_text, VALUES(team_text)),
-                notes = IF(? AND ${preservedDecision}, notes, VALUES(notes)),
-                root_message_id = IF(?, COALESCE(root_message_id, VALUES(root_message_id)), VALUES(root_message_id)),
-                review_status = IF(? AND ${preservedDecision}, review_status, VALUES(review_status)),
-                review_reason = IF(? AND ${preservedDecision}, review_reason, VALUES(review_reason)),
-                reviewed_by_id = IF(? AND ${preservedDecision}, reviewed_by_id, NULL),
-                reviewed_at = IF(? AND ${preservedDecision}, reviewed_at, NULL),
-                team_layout_status = VALUES(team_layout_status),
-                is_deleted = IF(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(staff_overrides_json, '$.hidden')), 'false') = 'true', 1, 0),
-                content_hash = VALUES(content_hash)
+            ON DUPLICATE KEY UPDATE ${scoutUpdateAssignments({
+                server: 'VALUES(server)',
+                guild_id: 'COALESCE(guild_id, VALUES(guild_id))',
+                author_id: 'VALUES(author_id)',
+                author_username: 'VALUES(author_username)',
+                created_at: 'VALUES(created_at)',
+                edited_at: 'VALUES(edited_at)',
+                message_content: 'VALUES(message_content)',
+                source_url: 'VALUES(source_url)',
+                reply_to_id: 'VALUES(reply_to_id)',
+                attachments_json: 'VALUES(attachments_json)',
+                ocr_json: 'VALUES(ocr_json)',
+                classification: `IF(? AND ${preservedDecision}, classification, VALUES(classification))`,
+                opponent_ign: `IF(? AND ${preservedDecision}, opponent_ign, VALUES(opponent_ign))`,
+                ign_normalized: `IF(? AND ${preservedDecision}, ign_normalized, VALUES(ign_normalized))`,
+                ign_confidence: `IF(? AND ${preservedDecision}, ign_confidence, VALUES(ign_confidence))`,
+                ign_source: `IF(? AND ${preservedDecision}, ign_source, VALUES(ign_source))`,
+                rating: `IF(? AND ${preservedDecision}, rating, VALUES(rating))`,
+                team_text: `IF(? AND ${preservedDecision}, team_text, VALUES(team_text))`,
+                notes: `IF(? AND ${preservedDecision}, notes, VALUES(notes))`,
+                root_message_id: 'IF(?, COALESCE(root_message_id, VALUES(root_message_id)), VALUES(root_message_id))',
+                review_status: `IF(? AND ${preservedDecision}, review_status, VALUES(review_status))`,
+                review_reason: `IF(? AND ${preservedDecision}, review_reason, VALUES(review_reason))`,
+                reviewed_by_id: `IF(? AND ${preservedDecision}, reviewed_by_id, NULL)`,
+                reviewed_at: `IF(? AND ${preservedDecision}, reviewed_at, NULL)`,
+                team_layout_status: 'VALUES(team_layout_status)',
+                is_deleted: "IF(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(staff_overrides_json, '$.hidden')), 'false') = 'true', 1, 0)",
+                content_hash: 'VALUES(content_hash)'
+            })}
         `, [...params, ...Array(9).fill(preserve),
             // An author's edit to a reviewed report replaces its details but keeps the officer's decision.
             ...Array(4).fill(preserve || record.preserveReviewDecision ? 1 : 0)]);
@@ -866,6 +872,7 @@ class PvpScoutStore {
     }
 
     async reserveCorrectionWindow(messageId, channelId = this.channelId, { reopenResolved = false } = {}) {
+        this.assertChannel(channelId);
         await this.ensureSchema();
         await this.db.query(`INSERT IGNORE INTO pvp_scout_correction_windows (message_id, channel_id, status)
             SELECT ?, ?, IF(EXISTS (SELECT 1 FROM pvp_scout_review_alerts
@@ -882,6 +889,7 @@ class PvpScoutStore {
     }
 
     async startCorrectionWindow(messageId, startedAtMs, durationMs, channelId = this.channelId) {
+        this.assertChannel(channelId);
         await this.reserveCorrectionWindow(messageId, channelId);
         await this.db.query(`UPDATE pvp_scout_correction_windows
             SET started_at_ms = ?, due_at_ms = ?
@@ -900,12 +908,14 @@ class PvpScoutStore {
     }
 
     async resolveCorrectionWindow(messageId, channelId = this.channelId) {
+        this.assertChannel(channelId);
         await this.ensureSchema();
         await this.db.query(`UPDATE pvp_scout_correction_windows SET status = 'resolved'
             WHERE message_id = ? AND channel_id = ? AND status <> 'resolved'`, [String(messageId), String(channelId)]);
     }
 
     async escalateCorrectionWindow(messageId, nowMs, channelId = this.channelId) {
+        this.assertChannel(channelId);
         await this.ensureSchema();
         const [result] = await this.db.query(`UPDATE pvp_scout_correction_windows c
             INNER JOIN pvp_scout_messages m ON m.message_id = c.message_id AND m.channel_id = c.channel_id
@@ -926,6 +936,7 @@ class PvpScoutStore {
     }
 
     async scheduleMessageFeedback(rootId, authorId, messageId, dueAtMs, channelId = this.channelId) {
+        this.assertChannel(channelId);
         await this.ensureSchema();
         await this.db.query(`
             INSERT INTO pvp_scout_feedback_pending (channel_id, root_message_id, author_id, latest_message_id, due_at_ms)
@@ -953,6 +964,7 @@ class PvpScoutStore {
     }
 
     async clearMessageFeedbackJob(job) {
+        this.assertChannel(job.channel_id);
         await this.ensureSchema();
         await this.db.query(`DELETE FROM pvp_scout_feedback_pending
             WHERE channel_id = ? AND root_message_id = ? AND author_id = ? AND revision = ?`,
@@ -960,6 +972,7 @@ class PvpScoutStore {
     }
 
     async claimPublicationLog(job) {
+        this.assertChannel(job.channel_id);
         await this.ensureSchema();
         const [result] = await this.db.query(`UPDATE pvp_scout_feedback_pending SET publication_notified = 1
             WHERE channel_id = ? AND root_message_id = ? AND author_id = ? AND revision = ? AND publication_notified = 0`,
@@ -968,6 +981,7 @@ class PvpScoutStore {
     }
 
     async ensureReportTeamPresence(rootId, hasInformation, channelId = this.channelId, deferReview = false) {
+        this.assertChannel(channelId);
         await this.ensureSchema();
         if (!hasInformation && deferReview) {
             // Reserve only when this update is about to create a fresh failure.
@@ -996,16 +1010,20 @@ class PvpScoutStore {
     }
 
     async saveMessageFeedback(messageId, state, channelId = this.channelId) {
+        this.assertChannel(channelId);
         if (!['👍', '👎'].includes(state.reaction)) throw new Error('Invalid scout feedback reaction.');
         await this.ensureSchema();
         await this.db.query(`
             INSERT INTO pvp_scout_message_feedback (message_id, channel_id, reaction, feedback_message_id)
             VALUES (?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE reaction = VALUES(reaction), feedback_message_id = VALUES(feedback_message_id)
+            ON DUPLICATE KEY UPDATE ${scoutUpdateAssignments({
+                reaction: 'VALUES(reaction)', feedback_message_id: 'VALUES(feedback_message_id)'
+            })}
         `, [String(messageId), String(channelId), state.reaction, state.feedback_message_id || null]);
     }
 
     async clearMessageFeedback(messageId, channelId = this.channelId) {
+        this.assertChannel(channelId);
         await this.ensureSchema();
         await this.db.query(`DELETE FROM pvp_scout_message_feedback WHERE message_id = ? AND channel_id = ?`,
             [String(messageId), String(channelId)]);
@@ -1031,6 +1049,7 @@ class PvpScoutStore {
     }
 
     async saveCatchupCursor(messageId, channelId = this.channelId) {
+        this.assertChannel(channelId);
         if (!/^\d{1,20}$/u.test(String(messageId))) throw new Error('A Discord message ID is required for scout catch-up.');
         await this.ensureSchema();
         // A delayed event or another host must never move the checkpoint backward.
@@ -1071,6 +1090,7 @@ class PvpScoutStore {
     }
 
     async setRootLinks(links, channelId = this.channelId) {
+        this.assertChannel(channelId);
         if (!links.length) return;
         await this.ensureSchema();
         this.invalidateAutocompleteCache();
@@ -1171,12 +1191,21 @@ class PvpScoutStore {
         return this.getMessage(messageId);
     }
 
+    lookupScope(channelId, alias = '') {
+        const column = name => alias ? `${alias}.${name}` : name;
+        if (this.searchChannelIds?.length) {
+            return { sql: `${column('channel_id')} IN (${this.searchChannelIds.map(() => '?').join(', ')})`,
+                params: this.searchChannelIds };
+        }
+        if (this.searchAllServer) return { sql: `${column('server')} = ?`, params: [this.server] };
+        return { sql: `${column('channel_id')} = ?`, params: [String(channelId)] };
+    }
+
     async searchRootsAndSources(ignNormalized, channelId = this.channelId) {
-        const scope = this.searchAllServer ? this.server : String(channelId);
+        const scope = this.lookupScope(channelId, 'root');
         await this.ensureSchema();
         const [rows] = await this.db.query(`
-            SELECT source.message_id, source.channel_id, source.server, source.author_id, source.author_username,
-                   ${this.searchAllServer ? 'source.guild_id, source.guild_origin,' : ''}
+            SELECT source.message_id, source.channel_id, source.server, source.guild_id, source.author_id, source.author_username,
                    source.created_at, source.message_content, source.source_url, source.reply_to_id,
                    source.attachments_json,
                    CASE WHEN source.message_id = root.message_id THEN source.ocr_json ELSE '[]' END AS ocr_json,
@@ -1187,19 +1216,23 @@ class PvpScoutStore {
             INNER JOIN pvp_scout_messages AS source
                 ON source.channel_id = root.channel_id
                 AND source.root_message_id = root.message_id
-                AND source.is_deleted = 0
-            WHERE ${publicLookupWhere(ignNormalized, this.searchAllServer)}
+                AND source.is_deleted = 0 AND source.review_status <> 'not_scout'
+            WHERE ${publicLookupWhere(ignNormalized, scope.sql)}
             ORDER BY root.created_at DESC, root.message_id DESC,
                      source.created_at ASC, source.message_id ASC
-        `, ignNormalized === null ? [scope] : [scope, String(ignNormalized)]);
-        const sources = rows.map(normalizeMessageRow);
+        `, ignNormalized === null ? scope.params : [...scope.params, String(ignNormalized)]);
+        const sources = rows.map(row => {
+            const source = normalizeMessageRow(row);
+            if (this.reportOrigin) source.guild_origin = this.reportOrigin(source);
+            return source;
+        });
         const roots = sources.filter(row => String(row.message_id) === String(row.root_message_id));
         return { roots, sources };
     }
 
     async publicReportCount(ignNormalized, channelId = this.channelId) {
-        const scope = this.searchAllServer ? this.server : String(channelId);
-        const key = JSON.stringify([String(channelId), ignNormalized]);
+        const scope = this.lookupScope(channelId, 'root');
+        const key = JSON.stringify([scope.params, ignNormalized]);
         const now = Date.now();
         for (const [name, entry] of this.reportCountCache) {
             if (entry.expiresAt <= now) this.reportCountCache.delete(name);
@@ -1213,8 +1246,8 @@ class PvpScoutStore {
             await this.ensureSchema();
             const [rows] = await this.db.query(`
                 SELECT COUNT(*) AS total FROM pvp_scout_messages root
-                WHERE ${publicLookupWhere(ignNormalized, this.searchAllServer)}
-            `, ignNormalized === null ? [scope] : [scope, String(ignNormalized)]);
+                WHERE ${publicLookupWhere(ignNormalized, scope.sql)}
+            `, ignNormalized === null ? scope.params : [...scope.params, String(ignNormalized)]);
             entry.expiresAt = Date.now() + 15_000;
             return Number(rows[0]?.total || 0);
         }).catch(error => {
@@ -1229,14 +1262,15 @@ class PvpScoutStore {
     async sourcesForRoots(rootIds, channelId = this.channelId) {
         await this.ensureSchema();
         if (!rootIds.length) return [];
+        const scope = this.lookupScope(channelId);
         const all = [];
         for (let index = 0; index < rootIds.length; index += 400) {
             const chunk = rootIds.slice(index, index + 400).map(String);
             const [rows] = await this.db.query(`
                 SELECT * FROM pvp_scout_messages
-                WHERE ${this.searchAllServer ? 'server' : 'channel_id'} = ? AND root_message_id IN (${chunk.map(() => '?').join(',')}) AND is_deleted = 0
+                WHERE ${scope.sql} AND root_message_id IN (${chunk.map(() => '?').join(',')}) AND is_deleted = 0
                 ORDER BY created_at ASC, message_id ASC
-            `, [this.searchAllServer ? this.server : String(channelId), ...chunk]);
+            `, [...scope.params, ...chunk]);
             all.push(...rows.map(normalizeMessageRow));
         }
         return all;
@@ -1327,20 +1361,21 @@ class PvpScoutStore {
         const pending = (async () => {
             await this.ensureSchema();
             const prefix = term.replace(/[!%_]/g, '!$&');
+            const scope = this.lookupScope(channelId);
             let rows;
             try {
                 [rows] = await this.db.query(`
                 SELECT MAX(opponent_ign) AS opponent_ign, ign_normalized,
                        COUNT(*) AS report_count, MAX(created_at) AS last_scouted
                 FROM pvp_scout_messages
-                WHERE ${this.searchAllServer ? 'server' : 'channel_id'} = ? AND message_id = root_message_id
+                WHERE ${scope.sql} AND message_id = root_message_id
                   AND (? = '' OR ign_normalized LIKE CONCAT(?, '%') ESCAPE '!') AND is_deleted = 0
                   AND classification IN ('scout','review')
                   AND review_status <> 'not_scout'
                   AND NOT (COALESCE(ign_source, '') = 'member_submission' AND review_status = 'pending')
                 GROUP BY ign_normalized
                 ORDER BY last_scouted DESC, opponent_ign ASC LIMIT ${term ? 25 : AUTOCOMPLETE_INDEX_LIMIT}
-                `, [this.searchAllServer ? this.server : String(channelId), term, prefix]);
+                `, [...scope.params, term, prefix]);
             } catch (error) {
                 const fallback = this.cachedAutocomplete(term, channelId);
                 if (fallback.length) return fallback;
@@ -1579,6 +1614,7 @@ class PvpScoutStore {
     }
 
     async markDeleted(messageId, channelId = this.channelId) {
+        this.assertChannel(channelId);
         await this.ensureSchema();
         await this.db.query(`
             UPDATE pvp_scout_messages

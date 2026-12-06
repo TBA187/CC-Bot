@@ -68,7 +68,7 @@ function fixture(rows = [raw(), raw(CHILD)], { failCommit = false } = {}) {
             if (preserve) for (const name of ['classification','opponent_ign','ign_normalized','ign_confidence','ign_source','rating','team_text','notes','review_status','review_reason']) incoming[name] = previous[name];
             if (params[26]) incoming.root_message_id = previous?.root_message_id || incoming.root_message_id;
             state.rows.set(incoming.message_id, { ...previous, ...incoming, is_deleted: overrides.hidden ? 1 : 0 });
-            assert.match(q, /is_deleted = IF\(COALESCE\(JSON_UNQUOTE\(JSON_EXTRACT\(staff_overrides_json/u);
+            assert.match(q, /is_deleted = IF\(channel_id = VALUES\(channel_id\), IF\(COALESCE\(JSON_UNQUOTE\(JSON_EXTRACT\(staff_overrides_json/u);
             return [{ affectedRows: 1 }];
         }
         if (q.includes('GROUP BY ign_normalized')) return [[]];

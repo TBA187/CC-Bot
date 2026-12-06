@@ -76,7 +76,7 @@ Each server's ingestor has its own queue (`enqueue`) and checkpoint, and all arc
 ## Gold, Silver and Cross Server
 
 - Each server has its own channel, store, archive, autocomplete cache (`data/scout-autocomplete-cache.json` and `data/scout-autocomplete-silver-cache.json`, both rebuildable) and catch-up checkpoint.
-- Cross Server search reads both game servers through `ScoutArchiveView.js` and shows each report's game server. When `revenantScoutingChannelID` is configured, published searches use the shared view and include the report's Discord guild label. The Revenant Silver staff scope writes to the Revenant archive without starting Discord ingestion for that guild.
+- Cross Server search reads both game servers through `ScoutArchiveView.js` and shows each report's game server. When `revenantScoutingChannelID` is configured, published searches read both guilds from the existing scouting tables and show each report's Discord guild. The Revenant Silver staff scope writes only to the configured Revenant channel's rows without starting Discord ingestion for that guild. Duplicate-key report and feedback updates keep the original channel ownership.
 - Player server preferences and the Gold and Silver roles stay in step through `ScoutServerSettings.js`. Staff menus stay bound to the archive they opened (`ScoutStaffServers.js`).
 
 ## Invariants to preserve

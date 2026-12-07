@@ -40,8 +40,8 @@ class Welcome {
                 `- **Get help building your PvP team in** <#1180559466555527309>\n` +
                 `- **Arrange Dungeon runs in** <#1199781504545472512>\n` +
                 `- **Participate in our PvP King mini-games:**\n` +
-                `  - <:gold:1555743525759356948> **Gold:** <#1469101041189523657>\n` +
-                `  - <:silver:1555743603567886478> **Silver:** <#1557472327560732713>\n` +
+                `  - <:gold:1579295182938054737> **Gold:** <#1469101041189523657>\n` +
+                `  - <:silver:1579295185534193684> **Silver:** <#1557472327560732713>\n` +
                 `  - *Read Channel description for more info*\n\n` +
                 `**If you have any questions, feel free to ask in <#1301600985655017566> or send a DM to an Officer. Enjoy your stay!** <:man_of_culture:1186287184106496112>`
             )

@@ -57,6 +57,7 @@ class ScoutRosterStore {
         this.schemaPromise = null;
         this.seedPromises = new Map();
         this.memberNamesCache = null;
+        this.currentMemberIgnCache = null;
         this.friendlyIgnCache = new Map();
         this.friendlyIgnRequests = new Map();
         this.friendlyIgnRevision = 0;
@@ -512,6 +513,24 @@ class ScoutRosterStore {
             }
         }
         return { memberNames: [...memberNames], authorNames: [...authorNames] };
+    }
+
+    // Normalized IGNs of members who hold the Guild Member role now, named as in the member warning.
+    // Scout lookups in this guild hide reports about them.
+    async currentMemberIgns(guildId) {
+        const rows = await this.memberRowsForGuild(guildId);
+        const cached = this.currentMemberIgnCache;
+        if (cached?.guildId === String(guildId) && cached.rows === rows) return cached.keys;
+        const keys = new Set(rows.filter(row => row.status === 'current')
+            .flatMap(row => ignAliases(row.server_nickname || row.global_name || row.username).map(normalizeIgn))
+            .filter(Boolean));
+        this.currentMemberIgnCache = { guildId: String(guildId), rows, keys };
+        return keys;
+    }
+
+    // The last computed set, for autocomplete replies that cannot wait for a database read.
+    cachedCurrentMemberIgns(guildId) {
+        return this.currentMemberIgnCache?.guildId === String(guildId) ? this.currentMemberIgnCache.keys : null;
     }
 
     async noticeForIgn(guildId, ign, guild = null) {

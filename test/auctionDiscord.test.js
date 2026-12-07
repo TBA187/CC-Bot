@@ -28,7 +28,7 @@ test('auction embed includes requested details and private image control', () =>
     assert.deepEqual(embed.fields.slice(0, 7).map(field => field.name), ['Server', 'Seller', 'Status', 'Instant price', 'Start price', 'Minimum bid', 'Current offer']);
     assert.ok(embed.fields.slice(0, 6).every(field => field.inline));
     assert.equal(embed.fields[6].inline, false);
-    assert.equal(embed.fields[0].value, '<:silver:1555743603567886478> Silver');
+    assert.equal(embed.fields[0].value, '<:silver:1579295185534193684> Silver');
     assert.equal(embed.footer.text, 'PRO Auctions • Last updated:');
     assert.equal(embed.footer.icon_url, undefined);
     assert.ok(Number.isFinite(Date.parse(embed.timestamp)));
@@ -56,7 +56,7 @@ test('auction embed includes requested details and private image control', () =>
 });
 
 test('server tags are excluded and active and ended dates use Discord timestamps', () => {
-    for (const [name, emoji] of [['Gold', '<:gold:1555743525759356948>'], ['Silver', '<:silver:1555743603567886478>'], ['Cross-Server', '🔗']]) {
+    for (const [name, emoji] of [['Gold', '<:gold:1579295182938054737>'], ['Silver', '<:silver:1579295185534193684>'], ['Cross-Server', '🔗']]) {
         const embed = buildAuctionPayload(sample({ server: name, tags: [name, 'Pokemon', 'Shiny'], endsAt: '2026-11-03T14:09:03.000Z', timeLeft: null })).embeds[0].toJSON();
         assert.match(embed.fields[0].value, new RegExp(`^${emoji.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
         assert.match(embed.description, /\*\*Tags:\*\* Pokemon · Shiny/);

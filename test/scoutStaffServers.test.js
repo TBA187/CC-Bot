@@ -79,8 +79,8 @@ test('review commands acknowledge and default to both queues independently of pr
 test('empty review queues identify the selected server with its custom emoji', async () => {
     const command = new ScoutReview(config());
     for (const [server, label, emoji] of [
-        ['gold', 'Gold', '<:gold:1555743525759356948>'],
-        ['silver', 'Silver', '<:silver:1555743603567886478>']
+        ['gold', 'Gold', '<:gold:1579295182938054737>'],
+        ['silver', 'Silver', '<:silver:1579295185534193684>']
     ]) {
         const child = command.scoped.get(server);
         child.store.pendingReviews = async () => [];

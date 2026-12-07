@@ -67,7 +67,7 @@ test('guild settings registers the command and shows branded private controls in
     assert.deepEqual(buttons.map(b => b.label), ['Gold', 'Silver', 'Cross Server', 'Notifications']);
     assert.deepEqual(buttons.map(b => b.style), Array(4).fill(ButtonStyle.Secondary));
     assert.deepEqual(buttons.map(b => b.emoji.name), ['gold', 'silver', '🔗', '🔔']);
-    assert.deepEqual(buttons.slice(0, 2).map(b => b.emoji.id), ['1555743525759356948', '1555743603567886478']);
+    assert.deepEqual(buttons.slice(0, 2).map(b => b.emoji.id), ['1579295182938054737', '1579295185534193684']);
     assert.equal(new Set(buttons.map(b => b.custom_id)).size, 4);
 });
 
@@ -138,7 +138,7 @@ test('reopening settings reads the persistent server preference after acknowledg
         assert.equal(i.calls[0][0], 'deferReply'); return read(...args);
     };
     await f.command.execute(i);
-    assert.match(i.calls[1][1].embeds[0].toJSON().description, /Selected Server: <:silver:1555743603567886478> Silver/u);
+    assert.match(i.calls[1][1].embeds[0].toJSON().description, /Selected Server: <:silver:1579295185534193684> Silver/u);
     assert.deepEqual(i.calls[1][1].components[0].toJSON().components.map(button => button.style),
         [ButtonStyle.Secondary, ButtonStyle.Success, ButtonStyle.Secondary, ButtonStyle.Secondary]);
 });
@@ -178,7 +178,7 @@ test('two clicks on the same panel are acknowledged promptly and saved in order'
     assert.deepEqual(calls, ['gold', 'silver']);
     assert.equal(gold.calls[0][0], 'deferUpdate'); assert.equal(silver.calls[0][0], 'deferUpdate');
     assert.equal(f.selected.get('user'), 'silver');
-    assert.match(silver.calls.find(call => call[0] === 'editReply')[1].embeds[0].toJSON().description, /Selected Server: <:silver:1555743603567886478> Silver/u);
+    assert.match(silver.calls.find(call => call[0] === 'editReply')[1].embeds[0].toJSON().description, /Selected Server: <:silver:1579295185534193684> Silver/u);
 });
 
 test('membership revoked after opening settings gives a private explanation and contextual console entry', async t => {

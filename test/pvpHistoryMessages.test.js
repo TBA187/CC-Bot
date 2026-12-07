@@ -7,7 +7,7 @@ const eventTime = Date.parse('2026-10-19T12:00:00Z');
 const history = { king_id: '123456789012345678', type: 'crown', streak_after: 1,
     total_wins_after: 7, created_at: '2026-10-19 12:00:00' };
 
-const serverEmojis = { Gold: '<:gold:1555743525759356948>', Silver: '<:silver:1555743603567886478>' };
+const serverEmojis = { Gold: '<:gold:1579295182938054737>', Silver: '<:silver:1579295185534193684>' };
 
 // `labeled` and `legacy` are the headlines used by entries posted before the current one.
 function crownMessage(id, { server = 'Gold', format = 'current', type = 'crown', time = eventTime + 5000 } = {}) {

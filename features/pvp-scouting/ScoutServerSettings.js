@@ -5,10 +5,10 @@ const { PermissionFlagsBits } = require('discord.js');
 const { rolePanelReason } = require('../../utils/roleAuditSource.js');
 
 const SERVERS = Object.freeze({
-    gold: Object.freeze({ label: 'Gold', emoji: { id: '1555743525759356948', name: 'gold' },
-        markup: '<:gold:1555743525759356948>', roleKey: 'goldRoleID', color: 0xc9a227 }),
-    silver: Object.freeze({ label: 'Silver', emoji: { id: '1555743603567886478', name: 'silver' },
-        markup: '<:silver:1555743603567886478>', roleKey: 'silverRoleID', color: 0x9fc1ff }),
+    gold: Object.freeze({ label: 'Gold', emoji: { id: '1579295182938054737', name: 'gold' },
+        markup: '<:gold:1579295182938054737>', roleKey: 'goldRoleID', color: 0xc9a227 }),
+    silver: Object.freeze({ label: 'Silver', emoji: { id: '1579295185534193684', name: 'silver' },
+        markup: '<:silver:1579295185534193684>', roleKey: 'silverRoleID', color: 0x9fc1ff }),
     cross: Object.freeze({ label: 'Cross Server', emoji: '🔗', markup: '🔗', color: 0x7c5cfc })
 });
 const memberJobs = new Map();

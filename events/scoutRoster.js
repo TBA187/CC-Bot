@@ -21,6 +21,9 @@ module.exports = {
                 const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId);
                 if (stopped()) return;
                 const result = await abortable(store.seedCurrentGuildMembers(guild, roleId, { signal }), { signal });
+                // /scout autocomplete reads this list from memory and cannot wait for a database read.
+                void store.currentMemberIgns?.(guildId).catch(error =>
+                    console.warn(`[CC LOG] Could not load the current member list for /scout: ${error.message}`));
                 const changes = [
                     result.added && `${result.added} added`,
                     result.restored && `${result.restored} restored`,

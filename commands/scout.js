@@ -55,6 +55,7 @@ const TEAM_NOTES_MAX = 300;
 const RESULT_CACHE_MS = 15_000;
 const RESULT_CACHE_SIZE = 25;
 const AUTOCOMPLETE_REPLY_BY_MS = 2500;
+const NO_HIDDEN_IGNS = new Set();
 const teamSearchIndexCache = new WeakMap();
 
 async function autocompleteWithinDeadline(lookup, waitMs, fallback) {
@@ -516,7 +517,24 @@ class Scout {
         return this.viewFor(server);
     }
 
+    // Normalized IGNs of this guild's current Guild Members. Lookups in this guild hide reports about them.
+    async hiddenIgns() {
+        if (!this.rosterStore?.currentMemberIgns || !this.guildId) return NO_HIDDEN_IGNS;
+        try {
+            return await this.rosterStore.currentMemberIgns(this.guildId);
+        } catch (error) {
+            console.warn(`[CC LOG] Could not read the current member list for /scout: ${error.message}`);
+            return this.rosterStore.cachedCurrentMemberIgns?.(this.guildId) || NO_HIDDEN_IGNS;
+        }
+    }
+
+    async isHiddenIgn(ign) {
+        const key = normalizeIgn(ign);
+        return Boolean(key) && (await this.hiddenIgns()).has(key);
+    }
+
     async reportCounts(ign, loadedResults = null) {
+        if (await this.isHiddenIgn(ign)) return { gold: 0, silver: 0 };
         if (this.server === 'cross' && loadedResults) {
             return { gold: loadedResults.filter(item => reportServer(item.root) === 'gold').length,
                 silver: loadedResults.filter(item => reportServer(item.root) === 'silver').length };
@@ -652,6 +670,8 @@ class Scout {
 
     async loadResults(ign) {
         const key = ign === null ? '*' : normalizeIgn(ign);
+        const hidden = await this.hiddenIgns();
+        if (hidden.has(key)) return [];
         const revision = this.store.dataRevision || 0;
         const now = Date.now();
         for (const [name, entry] of this.resultCache) {
@@ -672,7 +692,8 @@ class Scout {
                 if (!byRoot.has(rootId)) byRoot.set(rootId, []);
                 byRoot.get(rootId).push(source);
             }
-            const results = roots.map(root => ({ root, sources: byRoot.get(String(root.message_id)) || [root] }));
+            const results = roots.filter(root => !hidden.has(normalizeIgn(root.opponent_ign)))
+                .map(root => ({ root, sources: byRoot.get(String(root.message_id)) || [root] }));
             // Keep page reads brief, and never retain a snapshot that predates
             // a report edit, review, deletion or grouping change.
             if ((this.store.dataRevision || 0) === revision) {
@@ -695,6 +716,7 @@ class Scout {
         const allContexts = this.registry?.searchContexts?.() || this.registry?.contexts() || [{ server: this.server, channelId: this.channelId, store: this.store }];
         const contexts = allContexts
             .filter(context => mode === 'cross' || context.server === mode);
+        const hidden = this.rosterStore?.cachedCurrentMemberIgns?.(this.guildId) || NO_HIDDEN_IGNS;
         const suggestions = contexts.flatMap(context => {
             const oppositeServer = context.server === 'gold' ? 'silver' : 'gold';
             const oppositeContext = allContexts.find(candidate => candidate.server === oppositeServer);
@@ -706,6 +728,7 @@ class Scout {
                     oppositeCount: oppositeContext?.store.cachedAutocompleteReportCount?.(name, oppositeContext.channelId),
                     oppositeLatest: oppositeContext?.store.cachedAutocompleteLatestScout?.(name, oppositeContext.channelId) }));
         })
+            .filter(suggestion => !hidden.has(normalizeIgn(suggestion.name)))
             .sort((a, b) => (Date.parse(b.latest) || 0) - (Date.parse(a.latest) || 0)
                 || normalizeIgn(a.name).localeCompare(normalizeIgn(b.name)) || a.server.localeCompare(b.server));
         if (mode !== 'cross') return suggestions.slice(0, 25);
@@ -722,8 +745,10 @@ class Scout {
         if (exact.length) return canonicalIgn(exact[0].root.opponent_ign);
         const contexts = (this.registry?.searchContexts?.() || this.registry?.contexts() || [{ store: this.store, channelId: this.channelId, server: this.server }])
             .filter(context => this.server === 'cross' || context.server === this.server);
-        const suggestions = await Promise.all(contexts.map(context => context.store.autocomplete?.(ign, context.channelId, true) || []));
-        const names = new Map(suggestions.flat().filter(name => normalizeIgn(name).startsWith(normalizeIgn(ign)))
+        const [hidden, ...suggestions] = await Promise.all([this.hiddenIgns(),
+            ...contexts.map(context => context.store.autocomplete?.(ign, context.channelId, true) || [])]);
+        const names = new Map(suggestions.flat()
+            .filter(name => normalizeIgn(name).startsWith(normalizeIgn(ign)) && !hidden.has(normalizeIgn(name)))
             .map(name => [normalizeIgn(name), canonicalIgn(name)]));
         if (names.size > 1) {
             const error = new Error('That shortened IGN matches multiple opponents. Enter the full IGN or choose a recent opponent.');
@@ -783,12 +808,13 @@ class Scout {
     }
 
     async emptyPayload(ign, userId, results, session, token) {
-        const counts = await this.reportCounts(ign, results);
+        const [counts, hidden] = await Promise.all([this.reportCounts(ign, results), this.isHiddenIgn(ign)]);
         const label = safeText(ign, 64), server = SERVERS[this.server];
-        const alternatives = ['gold', 'silver'].filter(key => this.server !== 'cross' && key !== this.server)
+        const alternatives = ['gold', 'silver'].filter(key => !hidden && this.server !== 'cross' && key !== this.server)
             .map(key => `- **${counts[key]}** scout report${counts[key] === 1 ? ' was' : 's were'} found in the ${SERVERS[key].markup} **${SERVERS[key].label} Server**.`);
         const embed = new EmbedBuilder().setColor(server.color).setTitle(`${server.markup} PvP Scout Report — ${label}`)
-            .setDescription(`There are no reported scout reports for **${label}** in ${this.server === 'cross' ? 'either the Gold or Silver Server' : `the ${server.markup} **${server.label} Server**`}.`
+            .setDescription((hidden ? `**${label}** is a current Crow Control member. Scout reports about current members are not shown in this server.`
+                : `There are no reported scout reports for **${label}** in ${this.server === 'cross' ? 'either the Gold or Silver Server' : `the ${server.markup} **${server.label} Server**`}.`)
                 + (alternatives.length ? `\n\n${alternatives.join('\n')}` : ''))
             .setFooter({ text: `PvP Scout Report — ${label}` }).setTimestamp();
         session.view ||= session.search ? 'search' : 'teams';
@@ -1222,8 +1248,8 @@ class Scout {
         // Opening a modal must not wait on MySQL. Refresh suggestions for the next opening.
         setImmediate(() => {
             const contexts = this.registry?.searchContexts?.() || this.registry?.contexts() || [];
-            void Promise.all(contexts.filter(context => this.server === 'cross' || context.server === this.server)
-                .map(context => context.store.autocomplete('', context.channelId)))
+            void Promise.all([this.hiddenIgns(), ...contexts.filter(context => this.server === 'cross' || context.server === this.server)
+                .map(context => context.store.autocomplete('', context.channelId))])
                 .catch(error => console.warn(`[CC LOG] Could not refresh scout search suggestions: ${error.message}`));
         });
         return modal;
@@ -1462,8 +1488,8 @@ class Scout {
                     void this.serverSettings.getSelectedServer(this.guildId, interaction.user.id)
                         .catch(error => console.warn(`[CC LOG] Could not refresh scout server preference: ${error.message}`));
                 }
-                void Promise.resolve().then(() => Promise.all(contexts.map(context =>
-                    context.store.refreshAutocomplete(term, context.channelId))))
+                void Promise.resolve().then(() => Promise.all([this.hiddenIgns(), ...contexts.map(context =>
+                    context.store.refreshAutocomplete(term, context.channelId))]))
                     .catch(error => console.warn(`[CC LOG] /scout autocomplete cache refresh failed: ${error.message}`));
             });
         } catch (error) {

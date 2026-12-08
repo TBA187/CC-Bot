@@ -22,7 +22,7 @@ function raw(id, root = id, ign = 'Blacku', author = 'reporter') {
 }
 function fixture({ failCommit = false } = {}) {
     const state = { rows: new Map([raw(ROOT), raw(REPLY, ROOT, 'Blacku', 'contributor'), raw(TARGET, TARGET, 'Vegeta111')]
-        .map(row => [row.message_id, row])), events: [], audits: [], calls: [] };
+        .map(row => [row.message_id, row])), events: [], audits: [], calls: [], utcNow: '2026-12-08T04:30:00.123Z' };
     let backup;
     const query = async (sql, params = []) => {
         const q = sql.trim().replace(/\s+/gu, ' '); state.calls.push(q);
@@ -37,10 +37,10 @@ function fixture({ failCommit = false } = {}) {
         if (q.startsWith('UPDATE pvp_scout_messages')) {
             const target = state.rows.get(params.at(-2)); assert.ok(target);
             let index = 0;
-            for (const match of q.split(' SET ')[1].split(' WHERE ')[0].matchAll(/(\w+)\s*=\s*(\?|'[^']*'|NULL|CURRENT_TIMESTAMP\(3\)|\d+)/gu)) {
+            for (const match of q.split(' SET ')[1].split(' WHERE ')[0].matchAll(/(\w+)\s*=\s*(\?|'[^']*'|NULL|UTC_TIMESTAMP\(3\)|\d+)/gu)) {
                 const [, key, value] = match;
                 target[key] = value === '?' ? params[index++] : value === 'NULL' ? null : value.startsWith("'") ? value.slice(1, -1)
-                    : value.startsWith('CURRENT_TIMESTAMP') ? new Date() : Number(value);
+                    : value.startsWith('UTC_TIMESTAMP') ? new Date(state.utcNow) : Number(value);
             }
             assert.equal(index, params.length - 2); return [{ affectedRows: 1 }];
         }
@@ -51,11 +51,11 @@ function fixture({ failCommit = false } = {}) {
         }
         if (q.startsWith('INSERT INTO pvp_scout_messages')) {
             const columns = q.match(/pvp_scout_messages\s*\((.*?)\) VALUES/u)[1].split(',').map(name => name.trim());
-            const values = [...q.match(/VALUES\s*\((.*)\)$/u)[1].matchAll(/\?|CURRENT_TIMESTAMP\(3\)|'[^']*'|\b\d+\b/gu)].map(match => match[0]);
+            const values = [...q.match(/VALUES\s*\((.*)\)$/u)[1].matchAll(/\?|UTC_TIMESTAMP\(3\)|'[^']*'|\b\d+\b/gu)].map(match => match[0]);
             assert.equal(columns.length, values.length);
             let index = 0;
             const source = Object.fromEntries(columns.map((column, i) => [column, values[i] === '?' ? params[index++]
-                : values[i].startsWith("'") ? values[i].slice(1, -1) : values[i].startsWith('CURRENT_TIMESTAMP') ? new Date() : Number(values[i])]));
+                : values[i].startsWith("'") ? values[i].slice(1, -1) : values[i].startsWith('UTC_TIMESTAMP') ? new Date(state.utcNow) : Number(values[i])]));
             assert.equal(index, params.length); state.rows.set(source.message_id, source); return [{ affectedRows: 1 }];
         }
         throw new Error(`Unexpected query: ${q}`);
@@ -151,6 +151,9 @@ test('typed information becomes a separate attributed, permanent source with no 
     assert.equal(source.author_id, OFFICER); assert.equal(source.opponent_ign, 'Blacku');
     assert.equal(source.server, 'silver');
     assert.match(source.team_text, /Gliscor.*Toxic.*Protect/u); assert.equal(source.staffOverrides.manual, true);
+    // A staff supplement is dated by the database's UTC clock, never its local session clock.
+    assert.equal(new Date(source.created_at).toISOString(), f.state.utcNow);
+    assert.equal(new Date(source.reviewed_at).toISOString(), f.state.utcNow);
     const partition = partitionReportSources(await f.store.getMessage(ROOT), await f.store.sourcesForRoots([ROOT]));
     assert.ok(partition.replies.some(row => row.message_id === source.message_id));
     assert.equal(buildReviewLearning(f.state.events).sourceStats.size, 0);

@@ -92,8 +92,8 @@ class ScoutReportAdminStore {
         const changes = Object.fromEntries(Object.keys(next).filter(key => !sameValue(key, previous[key], next[key]))
             .map(key => [key, { before: previous[key], after: next[key] }]));
         await connection.query(`INSERT INTO pvp_scout_review_events
-            (message_id, channel_id, action, reviewer_id, before_json, after_json, changes_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`, [String(before.message_id), this.store.channelId, action,
+            (message_id, channel_id, action, reviewer_id, before_json, after_json, changes_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))`, [String(before.message_id), this.store.channelId, action,
             String(reviewer), JSON.stringify(previous), JSON.stringify(next), JSON.stringify(changes)]);
         return { messageId: String(before.message_id), before: previous, after: next, changes };
     }
@@ -123,7 +123,7 @@ class ScoutReportAdminStore {
                 for (const row of rows) {
                     const overrides = { ...decode(row.staff_overrides_json, {}), hidden: true, locked: true };
                     await connection.query(`UPDATE pvp_scout_messages SET is_deleted = 1, classification = 'ignored',
-                        review_status = 'not_scout', review_reason = NULL, reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3),
+                        review_status = 'not_scout', review_reason = NULL, reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3),
                         staff_overrides_json = ? WHERE message_id = ? AND channel_id = ?`,
                     [String(reviewer), JSON.stringify(overrides), String(row.message_id), this.store.channelId]);
                 }
@@ -137,7 +137,7 @@ class ScoutReportAdminStore {
                 if (rating !== null && (!Number.isInteger(rating) || rating < 0 || rating > 65535)) throw new Error('PvP rating must be a whole number from 0 to 65535, or blank.');
                 await connection.query(`UPDATE pvp_scout_messages SET opponent_ign = ?, ign_normalized = ?, rating = ?,
                     team_text = ?, notes = ?, classification = 'scout', review_status = 'corrected', review_reason = NULL,
-                    ign_confidence = 1, ign_source = 'human_corrected', reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3),
+                    ign_confidence = 1, ign_source = 'human_corrected', reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3),
                     staff_overrides_json = ?
                     WHERE message_id = ? AND channel_id = ?`, [ign, normalizeIgn(ign), rating, patch.details.teamText || null,
                     patch.details.notes || null, String(reviewer), JSON.stringify({ ...decode(source.staff_overrides_json, {}), locked: true }), String(sourceId), this.store.channelId]);
@@ -146,7 +146,7 @@ class ScoutReportAdminStore {
                     for (const row of rows.filter(row => row !== root && row.ign_normalized === root.ign_normalized && row.review_status !== 'not_scout')) {
                         await connection.query(`UPDATE pvp_scout_messages SET opponent_ign = ?, ign_normalized = ?,
                             review_status = 'corrected', review_reason = NULL, ign_source = 'human_corrected',
-                            ign_confidence = 1, reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3), staff_overrides_json = ?
+                            ign_confidence = 1, reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3), staff_overrides_json = ?
                             WHERE message_id = ? AND channel_id = ?`, [ign, normalizeIgn(ign), String(reviewer),
                         JSON.stringify({ ...decode(row.staff_overrides_json, {}), locked: true }), String(row.message_id), this.store.channelId]);
                         affected.push(row);
@@ -157,7 +157,7 @@ class ScoutReportAdminStore {
                 if (!patch.overrides || Object.keys(patch.overrides).some(key => !allowed.includes(key))) throw new Error('Unsupported source change.');
                 const overrides = { ...decode(source.staff_overrides_json, {}), ...patch.overrides, locked: true };
                 await connection.query(`UPDATE pvp_scout_messages SET staff_overrides_json = ?,
-                    review_status = 'corrected', review_reason = NULL, reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                    review_status = 'corrected', review_reason = NULL, reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                     WHERE message_id = ? AND channel_id = ?`, [JSON.stringify(overrides), String(reviewer), String(sourceId), this.store.channelId]);
                 affected = [source];
             }
@@ -166,7 +166,7 @@ class ScoutReportAdminStore {
                     [String(before.message_id), this.store.channelId]);
                 events.push(await this.event(connection, before, updated[0], reviewer, deleting ? 'not_scout' : 'corrected'));
                 await connection.query(`UPDATE pvp_scout_edit_reviews SET status = 'cancelled', reviewed_by_id = ?,
-                    reviewed_at = CURRENT_TIMESTAMP(3) WHERE message_id = ? AND channel_id = ? AND status = 'pending'`,
+                    reviewed_at = UTC_TIMESTAMP(3) WHERE message_id = ? AND channel_id = ? AND status = 'pending'`,
                 [String(reviewer), String(before.message_id), this.store.channelId]);
             }
             await connection.commit();

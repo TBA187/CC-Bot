@@ -78,8 +78,8 @@ class ScoutSourceAdminStore {
                 const changes = Object.fromEntries(Object.keys(b).filter(key => !sameValue(key, a[key], b[key]))
                     .map(key => [key, { before: a[key] ?? null, after: b[key] ?? null }]));
                 await connection.query(`INSERT INTO pvp_scout_review_events
-                    (message_id, channel_id, action, reviewer_id, before_json, after_json, changes_json)
-                    VALUES (?, ?, 'corrected', ?, ?, ?, ?)`, [b.messageId, this.store.channelId, String(reviewer),
+                    (message_id, channel_id, action, reviewer_id, before_json, after_json, changes_json, created_at)
+                    VALUES (?, ?, 'corrected', ?, ?, ?, ?, UTC_TIMESTAMP(3))`, [b.messageId, this.store.channelId, String(reviewer),
                     JSON.stringify(a), JSON.stringify(b), JSON.stringify(changes)]);
                 events.push({ messageId: b.messageId, before: a, after: b, changes });
             };
@@ -94,8 +94,8 @@ class ScoutSourceAdminStore {
                      source_url, reply_to_id, attachments_json, ocr_json, classification, opponent_ign, ign_normalized,
                      ign_confidence, ign_source, team_text, notes, root_message_id, review_status, reviewed_by_id,
                      reviewed_at, content_hash, staff_overrides_json)
-                    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), ?, '', ?, '[]', '[]', 'scout', ?, ?, 1,
-                        'staff_supplement', ?, ?, ?, 'corrected', ?, CURRENT_TIMESTAMP(3), ?, ?)`,
+                    VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, '', ?, '[]', '[]', 'scout', ?, ?, 1,
+                        'staff_supplement', ?, ?, ?, 'corrected', ?, UTC_TIMESTAMP(3), ?, ?)`,
                 [id, this.store.channelId, this.store.server || target.server || 'gold', target.guild_id, String(reviewer), String(options.username || reviewer).slice(0, 128),
                     text, targetId, target.opponent_ign, target.ign_normalized, split.teamText || null, split.notes || null,
                     targetId, String(reviewer), contentHash({ content: text, attachments: [] }), JSON.stringify(overrides)]);
@@ -138,11 +138,11 @@ class ScoutSourceAdminStore {
                     await connection.query(`UPDATE pvp_scout_messages SET root_message_id = ?, classification = ?,
                         opponent_ign = ?, ign_normalized = ?, ign_confidence = 1, ign_source = 'staff_source_management',
                         rating = ?, team_text = ?, notes = ?, review_status = ?, review_reason = NULL,
-                        staff_overrides_json = ?, is_deleted = ?, reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                        staff_overrides_json = ?, is_deleted = ?, reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                         WHERE message_id = ? AND channel_id = ?`, [rootId, classification, name, normalizeIgn(name), rating,
                         team, notes, status, JSON.stringify(overrides), action === 'source_deleted' ? 1 : 0, String(reviewer), id, this.store.channelId]);
                     await connection.query(`UPDATE pvp_scout_edit_reviews SET status = 'cancelled', reviewed_by_id = ?,
-                        reviewed_at = CURRENT_TIMESTAMP(3) WHERE message_id = ? AND channel_id = ? AND status = 'pending'`,
+                        reviewed_at = UTC_TIMESTAMP(3) WHERE message_id = ? AND channel_id = ? AND status = 'pending'`,
                     [String(reviewer), id, this.store.channelId]);
                     const [updated] = await connection.query('SELECT * FROM pvp_scout_messages WHERE message_id = ? AND channel_id = ?', [id, this.store.channelId]);
                     await event(before, updated[0]);

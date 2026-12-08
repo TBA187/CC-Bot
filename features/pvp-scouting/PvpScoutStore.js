@@ -511,8 +511,6 @@ class PvpScoutStore {
         await this.ensureSchema();
         // Count distinct reports, including pending attempts. Database timestamps
         // retain the rolling window across restarts; exclude this report's retries.
-        // created_at and edited_at hold Discord's UTC times, while requested_at is the
-        // database server's own clock, so each is compared with the matching "now".
         const [rows] = await this.db.query(`
             SELECT COUNT(DISTINCT COALESCE(m.root_message_id, m.message_id)) AS total
             FROM pvp_scout_messages m
@@ -521,7 +519,7 @@ class PvpScoutStore {
                 AND m.created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 7 DAY)
                 AND COALESCE(m.root_message_id, m.message_id) <> ?
                 AND (m.edited_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE)
-                    OR e.requested_at >= DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL 10 MINUTE))
+                    OR e.requested_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE))
         `, [this.channelId, before.authorId, String(previous.root_message_id || before.messageId)]);
         return Number(rows[0]?.total || 0) >= 2;
     }
@@ -559,8 +557,8 @@ class PvpScoutStore {
         await this.db.query(`
             INSERT INTO pvp_scout_edit_reviews
                 (message_id, channel_id, before_json, after_json, proposed_hash,
-                 requested_by_id, requested_by_username)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                 requested_by_id, requested_by_username, requested_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))
             ON DUPLICATE KEY UPDATE
                 before_json = IF(status = 'pending', before_json, VALUES(before_json)),
                 after_json = IF(status = 'pending' AND proposed_hash = VALUES(proposed_hash), after_json, VALUES(after_json)),
@@ -568,7 +566,7 @@ class PvpScoutStore {
                 alerted_revision = IF(status = 'pending', alerted_revision, 0),
                 requested_by_id = VALUES(requested_by_id),
                 requested_by_username = VALUES(requested_by_username),
-                requested_at = CURRENT_TIMESTAMP(3),
+                requested_at = UTC_TIMESTAMP(3),
                 reviewed_by_id = NULL,
                 reviewed_at = NULL,
                 status = 'pending',
@@ -690,7 +688,7 @@ class PvpScoutStore {
                         message_content = ?, source_url = ?, reply_to_id = ?, attachments_json = ?, ocr_json = ?,
                         classification = ?, opponent_ign = ?, ign_normalized = ?, ign_confidence = ?, ign_source = ?,
                         rating = ?, team_text = ?, notes = ?, review_status = ?, review_reason = ?,
-                        reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3), team_layout_status = ?,
+                        reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3), team_layout_status = ?,
                         content_hash = ?, is_deleted = 0
                     WHERE message_id = ? AND channel_id = ?
                 `, [next.guildId, next.authorId, next.authorUsername, new Date(current.created_at),
@@ -710,7 +708,7 @@ class PvpScoutStore {
             }
             await connection.query(`
                 UPDATE pvp_scout_edit_reviews
-                SET status = ?, reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                SET status = ?, reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                 WHERE message_id = ? AND channel_id = ?
             `, [accept ? 'accepted' : 'rejected', String(reviewerId), id, this.channelId]);
             const [publishedRows] = await connection.query('SELECT * FROM pvp_scout_messages WHERE message_id = ? AND channel_id = ?',
@@ -1498,7 +1496,7 @@ class PvpScoutStore {
             if (action === 'confirmed') {
                 await connection.query(`
                     UPDATE pvp_scout_messages SET review_status = 'confirmed', review_reason = NULL,
-                        ign_source = 'human_confirmed', reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                        ign_source = 'human_confirmed', reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                     WHERE message_id = ? AND channel_id = ?
                 `, [reviewer, id, this.channelId]);
             } else if (action === 'corrected') {
@@ -1507,7 +1505,7 @@ class PvpScoutStore {
                         opponent_ign = ?, ign_normalized = ?, ign_confidence = 1,
                         ign_source = 'human_corrected', rating = ?, team_text = ?, notes = ?,
                         review_status = 'corrected', review_reason = NULL,
-                        reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                        reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                     WHERE message_id = ? AND channel_id = ?
                 `, [correction.ign, correction.ignNormalized,
                     correction.rating === null || correction.rating === undefined ? null : Number(correction.rating),
@@ -1516,7 +1514,7 @@ class PvpScoutStore {
                 await connection.query(`
                     UPDATE pvp_scout_messages SET classification = 'ignored',
                         opponent_ign = NULL, ign_normalized = NULL, review_status = 'not_scout',
-                        review_reason = NULL, reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                        review_reason = NULL, reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                     WHERE message_id = ? AND channel_id = ?
                 `, [reviewer, id, this.channelId]);
             } else throw new Error(`Unknown scout review action: ${action}`);
@@ -1535,8 +1533,8 @@ class PvpScoutStore {
                 .map(key => [key, { before: beforeData[key], after: afterData[key] }]));
             await connection.query(`
                 INSERT INTO pvp_scout_review_events
-                    (message_id, channel_id, action, reviewer_id, before_json, after_json, changes_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (message_id, channel_id, action, reviewer_id, before_json, after_json, changes_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))
             `, [id, this.channelId, action, reviewer, json(beforeData, {}),
                 json(afterData, {}), json(changes, {})]);
             await connection.commit();
@@ -1596,7 +1594,7 @@ class PvpScoutStore {
     async claimReviewAlert(messageId) {
         await this.ensureSchema();
         const [result] = await this.db.query(`
-            INSERT IGNORE INTO pvp_scout_review_alerts (message_id, channel_id) VALUES (?, ?)
+            INSERT IGNORE INTO pvp_scout_review_alerts (message_id, channel_id, created_at) VALUES (?, ?, UTC_TIMESTAMP(3))
         `, [String(messageId), this.channelId]);
         return Number(result.affectedRows || 0) === 1;
     }

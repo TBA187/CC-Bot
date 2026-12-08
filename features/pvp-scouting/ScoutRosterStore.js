@@ -164,7 +164,7 @@ class ScoutRosterStore {
             if (!alreadySeeded) {
                 throwIfAborted(signal);
                 await this.db.query(
-                    'INSERT IGNORE INTO pvp_scout_member_seed (guild_id) VALUES (?)',
+                    'INSERT IGNORE INTO pvp_scout_member_seed (guild_id, seeded_at) VALUES (?, UTC_TIMESTAMP(3))',
                     [guildId]
                 );
             }
@@ -181,16 +181,16 @@ class ScoutRosterStore {
         await this.db.query(`
             INSERT INTO guild_members
                 (guild_id, discord_id, username, server_nickname, server_nickname_normalized,
-                 status, role_added_at, former_at, global_name)
-            VALUES (?, ?, ?, ?, ?, ?, IF(? = 'current', CURRENT_TIMESTAMP(3), NULL),
-                    IF(? = 'former', CURRENT_TIMESTAMP(3), NULL), ?)
+                 status, role_added_at, former_at, global_name, first_seen_at)
+            VALUES (?, ?, ?, ?, ?, ?, IF(? = 'current', UTC_TIMESTAMP(3), NULL),
+                    IF(? = 'former', UTC_TIMESTAMP(3), NULL), ?, UTC_TIMESTAMP(3))
             ON DUPLICATE KEY UPDATE
                 username = VALUES(username),
                 global_name = VALUES(global_name),
                 server_nickname = VALUES(server_nickname),
                 server_nickname_normalized = VALUES(server_nickname_normalized),
-                role_added_at = IF(VALUES(status) = 'current' AND status <> 'current', CURRENT_TIMESTAMP(3), role_added_at),
-                former_at = IF(VALUES(status) = 'current', NULL, CURRENT_TIMESTAMP(3)),
+                role_added_at = IF(VALUES(status) = 'current' AND status <> 'current', UTC_TIMESTAMP(3), role_added_at),
+                former_at = IF(VALUES(status) = 'current', NULL, UTC_TIMESTAMP(3)),
                 status = VALUES(status)
         `, [String(guildId), profile.discordId, profile.username, profile.nickname,
             profile.nicknameNormalized, state, state, state, profile.globalName]);
@@ -226,7 +226,7 @@ class ScoutRosterStore {
         await this.db.query(`
             UPDATE guild_members
             SET username = ?, server_nickname = ?, server_nickname_normalized = ?,
-                former_at = IF(status = 'current', CURRENT_TIMESTAMP(3), former_at),
+                former_at = IF(status = 'current', UTC_TIMESTAMP(3), former_at),
                 status = IF(status = 'current', 'former', status)
             WHERE guild_id = ? AND discord_id = ?
         `, [profile.username, profile.nickname, profile.nicknameNormalized, String(guildId), profile.discordId]);
@@ -264,8 +264,8 @@ class ScoutRosterStore {
         const profile = member ? profileFor(member) : null;
         await this.db.query(`
             INSERT INTO pvp_scout_friendly_list
-                (guild_id, ign, ign_normalized, discord_id, username, server_nickname, server_nickname_normalized)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                (guild_id, ign, ign_normalized, discord_id, username, server_nickname, server_nickname_normalized, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))
             ON DUPLICATE KEY UPDATE
                 ign = VALUES(ign),
                 discord_id = COALESCE(VALUES(discord_id), discord_id),
@@ -427,11 +427,12 @@ class ScoutRosterStore {
             // The upsert locks this profile before reading its preference. Repeated
             // clicks and separate panels cannot overwrite a selection mid-save.
             await connection.query(`INSERT INTO guild_members
-                (guild_id, discord_id, username, global_name, server_nickname, server_nickname_normalized, status, role_added_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, IF(? = 'current', CURRENT_TIMESTAMP(3), NULL))
+                (guild_id, discord_id, username, global_name, server_nickname, server_nickname_normalized, status, role_added_at,
+                 first_seen_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, IF(? = 'current', UTC_TIMESTAMP(3), NULL), UTC_TIMESTAMP(3))
                 ON DUPLICATE KEY UPDATE username = VALUES(username), global_name = VALUES(global_name),
                     server_nickname = VALUES(server_nickname), server_nickname_normalized = VALUES(server_nickname_normalized),
-                    role_added_at = IF(VALUES(status) = 'current' AND status <> 'current', CURRENT_TIMESTAMP(3), role_added_at),
+                    role_added_at = IF(VALUES(status) = 'current' AND status <> 'current', UTC_TIMESTAMP(3), role_added_at),
                     former_at = IF(VALUES(status) = 'current', NULL, former_at),
                     status = IF(VALUES(status) = 'current', 'current', status)`,
             [String(guildId), profile.discordId, profile.username, profile.globalName, profile.nickname,

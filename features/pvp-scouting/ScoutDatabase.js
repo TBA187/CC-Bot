@@ -9,6 +9,9 @@ const reportTables = [
 ];
 const rosterTables = ['pvp_scout_friendly_list', 'guild_members', 'pvp_scout_member_seed'];
 const archiveTables = [...reportTables, ...rosterTables];
+// Scouting times are UTC. The MySQL session clock follows the database server's local
+// time zone, so SQL writes use UTC_TIMESTAMP(3) and name every datetime column that
+// would otherwise take its current_timestamp(3) default.
 function publishedScoutDatabase(db) {
     return {
         query(sql, params, retries) {

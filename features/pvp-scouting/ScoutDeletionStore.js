@@ -47,8 +47,8 @@ class ScoutDeletionStore {
         if (!isRoot && !['scout', 'review'].includes(row.classification)
             && !String(row.team_text || '').trim() && !hasImageEvidence(row.attachments)) return null;
         await this.store.db.query(`
-            INSERT IGNORE INTO pvp_scout_deletions (message_id, channel_id, report_id, previous_status, restore_status)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT IGNORE INTO pvp_scout_deletions (message_id, channel_id, report_id, previous_status, restore_status, created_at)
+            VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(3))
         `, [String(row.message_id), this.store.channelId, reportId, row.review_status, row.review_status]);
         return { row, root };
     }
@@ -126,7 +126,7 @@ class ScoutDeletionStore {
                 await connection.query(`
                     UPDATE pvp_scout_messages SET opponent_ign = ?, ign_normalized = ?, rating = ?, team_text = ?, notes = ?,
                         classification = 'scout', ign_confidence = 1, ign_source = 'human_corrected', review_reason = NULL,
-                        reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3), staff_overrides_json = ?
+                        reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3), staff_overrides_json = ?
                     WHERE message_id = ? AND channel_id = ?
                 `, [ign, normalizeIgn(ign), rating, patch.details.teamText || null, patch.details.notes || null, reviewer,
                     JSON.stringify({ ...overrides, locked: true }), id, this.store.channelId]);
@@ -134,7 +134,7 @@ class ScoutDeletionStore {
                 const allowed = ['message_content', 'attachments'];
                 if (!patch.overrides || Object.keys(patch.overrides).some(key => !allowed.includes(key))) throw new Error('Unsupported source change.');
                 await connection.query(`
-                    UPDATE pvp_scout_messages SET staff_overrides_json = ?, reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                    UPDATE pvp_scout_messages SET staff_overrides_json = ?, reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                     WHERE message_id = ? AND channel_id = ?
                 `, [JSON.stringify({ ...overrides, ...patch.overrides, locked: true }), reviewer, id, this.store.channelId]);
             }
@@ -177,7 +177,7 @@ class ScoutDeletionStore {
                     if (confirms) {
                         await connection.query(`
                             UPDATE pvp_scout_messages SET is_deleted = 0, review_status = 'confirmed', review_reason = NULL,
-                                ign_source = 'human_confirmed', reviewed_by_id = ?, reviewed_at = CURRENT_TIMESTAMP(3)
+                                ign_source = 'human_confirmed', reviewed_by_id = ?, reviewed_at = UTC_TIMESTAMP(3)
                             WHERE message_id = ? AND channel_id = ?
                         `, [reviewer, id, this.store.channelId]);
                     } else {

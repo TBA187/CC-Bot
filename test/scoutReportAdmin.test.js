@@ -19,7 +19,7 @@ function raw(id = ROOT) {
 
 function fixture(rows = [raw(), raw(CHILD)], { failCommit = false } = {}) {
     const state = { rows: new Map(rows.map(item => [item.message_id, structuredClone(item)])), events: [], audits: [],
-        calls: [], commits: 0, rollbacks: 0, cancelled: [], windows: new Map() };
+        calls: [], commits: 0, rollbacks: 0, cancelled: [], windows: new Map(), utcNow: '2026-12-08T04:30:00.123Z' };
     let backup;
     async function query(sql, params = []) {
         const q = sql.trim().replace(/\s+/gu, ' '); state.calls.push({ q, params });
@@ -50,10 +50,10 @@ function fixture(rows = [raw(), raw(CHILD)], { failCommit = false } = {}) {
         if (q.startsWith('UPDATE pvp_scout_messages SET')) {
             const target = state.rows.get(params.at(-2)); assert.ok(target, 'source update is addressed by ID');
             const set = q.split(' SET ')[1].split(' WHERE ')[0]; let index = 0;
-            for (const match of set.matchAll(/(\w+)\s*=\s*(\?|'[^']*'|NULL|CURRENT_TIMESTAMP\(3\)|\d+)/gu)) {
+            for (const match of set.matchAll(/(\w+)\s*=\s*(\?|'[^']*'|NULL|UTC_TIMESTAMP\(3\)|\d+)/gu)) {
                 const [, key, value] = match;
                 target[key] = value === '?' ? params[index++] : value === 'NULL' ? null : value.startsWith("'") ? value.slice(1, -1)
-                    : value.startsWith('CURRENT_TIMESTAMP') ? new Date() : Number(value);
+                    : value.startsWith('UTC_TIMESTAMP') ? new Date(state.utcNow) : Number(value);
             }
             assert.equal(index, params.length - 2); return [{ affectedRows: 1 }];
         }

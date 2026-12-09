@@ -180,6 +180,10 @@ Container memory in the memory logs also counts the helper and file cache, so it
 
 The helper uses `MALLOC_ARENA_MAX=2` unless the host sets another value. On Linux, the bot also restarts itself once at startup with the same setting (same process ID; Node.js 22.15 or later) to reduce memory fragmentation in the main bot process. No configuration is needed, and a value in `.env` has no effect. If the container still runs out of memory, Linux ends the OCR helper before the bot. See [Sharp's memory guidance](https://sharp.pixelplumbing.com/performance/).
 
+### Revenant screenshots
+
+Revenant runs on a smaller host, and its OCR can fail on large screenshots. When `revenantScoutingChannelID` is set, this bot creates the `pvp_scout_ocr_handoffs` table at startup and checks it every 30 seconds for screenshots Revenant could not read. It reads them through the same OCR queue, one at a time, and Revenant updates its report with the text. Each screenshot gets one status message in the scout log channel, which is edited as it is read, retried (up to three attempts), returned to Revenant or given up; giving up also sends a tagged warning. Start this bot with the table before Revenant relies on it: until it exists, Revenant only logs its failed screenshots. Rows that Revenant applied or that were given up, with a final status message, are deleted 30 days after Revenant applied them; the cleanup runs at most every six hours.
+
 The measurement script runs five 1080p OCR cycles and reports parent and helper memory without contacting Discord or MySQL. It does not download language data, so `data/tesseract-cache/eng.traineddata` must already exist:
 
 ```sh

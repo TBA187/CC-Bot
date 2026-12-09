@@ -189,3 +189,28 @@ CREATE TABLE IF NOT EXISTS `pvp_scout_deletions` (
   PRIMARY KEY (`message_id`,`channel_id`),
   KEY `idx_scout_deletion_status` (`channel_id`,`status`,`alert_message_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Screenshots that Revenant-Bot's OCR could not read. CC-Bot reads them and stores the OCR result for Revenant to apply.
+CREATE TABLE IF NOT EXISTS `pvp_scout_ocr_handoffs` (
+  `message_id` varchar(32) NOT NULL,
+  `channel_id` varchar(32) NOT NULL,
+  `attachment_id` varchar(32) NOT NULL,
+  `attachment_name` varchar(255) DEFAULT NULL,
+  `image_url` text NOT NULL,
+  `source_url` varchar(255) DEFAULT NULL,
+  `request_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (`request_json` IS NULL OR json_valid(`request_json`)),
+  `requester_error` varchar(500) DEFAULT NULL,
+  `status` enum('pending','reading','done','failed') NOT NULL DEFAULT 'pending',
+  `attempts` tinyint unsigned NOT NULL DEFAULT 0,
+  `error` varchar(500) DEFAULT NULL,
+  `result_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (`result_json` IS NULL OR json_valid(`result_json`)),
+  `alert_message_id` varchar(32) DEFAULT NULL,
+  `alert_final` tinyint(1) NOT NULL DEFAULT 0,
+  `requested_at` datetime(3) NOT NULL,
+  `claimed_at` datetime(3) DEFAULT NULL,
+  `completed_at` datetime(3) DEFAULT NULL,
+  `applied_at` datetime(3) DEFAULT NULL,
+  `apply_status` enum('applied','message_deleted','skipped','failed') DEFAULT NULL,
+  PRIMARY KEY (`message_id`,`channel_id`,`attachment_id`),
+  KEY `idx_scout_ocr_handoff_status` (`channel_id`,`status`,`requested_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

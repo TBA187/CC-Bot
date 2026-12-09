@@ -465,9 +465,7 @@ test('a screenshot that cannot be read is logged with its message and cause, and
         return { attachmentId: attachment.id, name: attachment.name, url: attachment.url, text: null, lines: [],
             teamLayoutStatus: 'uncertain', error };
     } };
-    const alerts = [];
-    const ingestor = new PvpScoutIngestor({ client: { user: { id: 'bot' } }, store, ocr, channelId: '2', server: 'silver', guildId: '1',
-        failureAlert: event => alerts.push(event) });
+    const ingestor = new PvpScoutIngestor({ client: { user: { id: 'bot' } }, store, ocr, channelId: '2', server: 'silver', guildId: '1' });
     const message = { id: '3', channelId: '2', guildId: '1', content: 'Garchomp: Earthquake',
         author: { id: 'member', username: 'member', bot: false }, createdAt: new Date('2026-12-09T00:00:00Z'),
         attachments: new Collection([['a', { id: 'a', name: 'battle.png', contentType: 'image/png', size: 1000,
@@ -478,11 +476,6 @@ test('a screenshot that cannot be read is logged with its message and cause, and
     assert.equal(warnings.mock.callCount(), 1);
     assert.match(warnings.mock.calls[0].arguments[0], /^\[\w+ LOG\] \[PvP Scout\] Silver: Could not read screenshot "battle\.png" of scout message 3 /u);
     assert.match(warnings.mock.calls[0].arguments[0], /\(https:\/\/discord\.com\/channels\/1\/2\/3\): OCR helper exited \(SIGKILL\)\. SIGKILL usually means the host ran out of memory\./u);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(alerts.length, 1);
-    assert.equal(alerts[0].messageId, '3');
-    assert.equal(alerts[0].component, 'PvP scouting');
-    assert.match(alerts[0].message, /^\[PvP Scout\] Silver: Could not read screenshot "battle\.png" of scout message 3 /u);
 
     error = 'Image exceeds the processing size limit.';
     await ingestor.buildRecord(message);
@@ -493,6 +486,4 @@ test('a screenshot that cannot be read is logged with its message and cause, and
     error = 'OCR helper was stopped.';
     await ingestor.buildRecord(message);
     assert.equal(warnings.mock.callCount(), 2);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(alerts.length, 2);
 });

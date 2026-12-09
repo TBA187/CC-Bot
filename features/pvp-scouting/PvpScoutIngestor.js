@@ -7,13 +7,11 @@ const { extractScoutData, extractRating, candidateFromText, canonicalIgn, cleanI
 const { hasKnownTeamDetail, isPokemonDetailNote, matchKnownTermHeading, matchSpeciesHeading, nameKey, recognizedTerms,
     reportContextSpecies, resolveNoteShorthand, sameTeamSpecies, splitScoutText, Z_MOVE } = require('./PokemonTeamParser.js');
 const { setImmediate: yieldToEvents } = require('node:timers/promises');
-const { escapeMarkdown } = require('discord.js');
 const { ScoutMessageFeedback, feedbackOutcome } = require('./ScoutMessageFeedback.js');
 const { contentHash, discordMessageId, overSixAlertKey, scoutVersion } = require('./PvpScoutStore.js');
 const { reportTeam: shownReportTeam } = require('./ScoutReportSources.js');
 const { withForwardedContent } = require('./ScoutForwardedMessages.js');
 const { runtimeActivity } = require('../../utils/runtimeActivity.js');
-const { stripBotLogPrefix } = require('../../utils/logFormat.js');
 const { ScoutDeletionReview } = require('./ScoutDeletionReview.js');
 
 const { canAutoApplyScoutEdit, comparisonParse, hasOfficerDecision, mergeReviewedEdit,
@@ -95,7 +93,7 @@ function discordSourceUrl(message) {
     return `https://discord.com/channels/${guildId}/${message.channelId}/${message.id}`;
 }
 
-// The warning for a screenshot that could not be read. A bot that mirrors warnings to Discord also alerts staff with it.
+// The warning for a screenshot that could not be read. DiscordDiagnosticLogger also posts it to the scout log and tags the owner.
 function screenshotFailureWarning(logPrefix, message, attachment, error) {
     const name = String(attachment?.name || 'image').replace(/\s+/gu, ' ').slice(0, 100);
     const cause = String(error || 'Image could not be processed.').trim();
@@ -399,8 +397,6 @@ class PvpScoutIngestor {
         this.catchupFailureRevision = 0;
         this.failureCount = 0;
         this.diagnostics = options.diagnostics || null;
-        // Posts a failure warning to Discord for a bot that does not mirror its console warnings there.
-        this.failureAlert = options.failureAlert || null;
         this.feedback = options.feedback || new ScoutMessageFeedback({ client: this.client, store: this.store,
             channelId: this.channelId, stopped: () => this.stopped,
             diagnostics: this.diagnostics,
@@ -428,12 +424,7 @@ class PvpScoutIngestor {
     }
 
     reportScreenshotFailure(message, attachment, error) {
-        const warning = screenshotFailureWarning(this.logPrefix, message, attachment, error);
-        console.warn(warning);
-        if (!this.failureAlert) return;
-        Promise.resolve().then(() => this.failureAlert({ level: 'warn', component: 'PvP scouting', messageId: String(message.id),
-            message: escapeMarkdown(stripBotLogPrefix(warning)).slice(0, 3500), timestamp: new Date().toISOString() }))
-            .catch(alertError => console.warn(`${this.logPrefix} Could not post a screenshot warning: ${alertError.message}`));
+        console.warn(screenshotFailureWarning(this.logPrefix, message, attachment, error));
     }
 
     get logPrefix() {

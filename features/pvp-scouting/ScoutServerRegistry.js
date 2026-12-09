@@ -6,6 +6,9 @@ const { PvpScoutStore } = require('./PvpScoutStore.js');
 const { setTermLanguages } = require('./PokemonTeamParser.js');
 const { publishedScoutDatabase } = require('./ScoutDatabase.js');
 const { PvpScoutIngestor } = require('./PvpScoutIngestor.js');
+const { PvpScoutOcr } = require('./PvpScoutOcr.js');
+const { OCR_HANDOFF_TABLE, ScoutOcrHandoffQueue, ScoutOcrHandoffReader } = require('./ScoutOcrHandoffReader.js');
+const { ensureScoutTables } = require('./ScoutSchema.js');
 
 class ScoutServerRegistry {
     constructor(options = {}) {
@@ -55,6 +58,15 @@ class ScoutServerRegistry {
                 },
                 stop: () => maintenance.stop()
             });
+            // Revenant's host has too little memory for some screenshots. CC-Bot reads the ones Revenant hands over,
+            // returns the text, and keeps a status message for each in its scout log channel.
+            this.ocrHandoffReader = new ScoutOcrHandoffReader({
+                store: new ScoutOcrHandoffQueue({ db: options.db, channelId: partner }),
+                ocr: options.handoffOcr || new PvpScoutOcr({ activityLabel: 'PvP Scout Revenant' }),
+                auditLogger: options.auditLogger || null,
+                ensureTable: () => ensureScoutTables(options.db, [OCR_HANDOFF_TABLE]),
+                logPrefix: '[CC LOG] [PvP Scout] Revenant screenshots:', footer: 'CC'
+            });
         }
     }
 
@@ -98,6 +110,7 @@ class ScoutServerRegistry {
     }
 
     async start() {
+        this.ocrHandoffReader?.start();
         for (const context of this.byServer.values()) {
             if (!context.channelId) await context.ingestor.start();
         }
@@ -107,7 +120,8 @@ class ScoutServerRegistry {
 
     async stop() {
         return Promise.allSettled([...this.byServer.values()].map(context => context.ingestor.stop())
-            .concat(this.partner ? [this.partner.stop()] : []));
+            .concat(this.partner ? [this.partner.stop()] : [])
+            .concat(this.ocrHandoffReader ? [this.ocrHandoffReader.stop()] : []));
     }
 }
 

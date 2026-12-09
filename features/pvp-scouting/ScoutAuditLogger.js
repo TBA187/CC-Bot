@@ -232,14 +232,34 @@ class ScoutAuditLogger {
         return this.queuePayload(() => diagnosticPayload(saved, this.ownerId, this.logoPath), 'bot diagnostic log');
     }
 
+    async logChannel() {
+        const channel = this.client.channels.cache.get(this.channelId) || await this.client.channels.fetch(this.channelId);
+        if (!channel?.send || channel.guildId !== this.guildId) throw new Error('Scout log channel is unavailable in this server.');
+        return channel;
+    }
+
+    // Edits the log message posted earlier when it still exists, or posts a new one. Resolves to its message ID.
+    upsert(build, messageId, label) {
+        if (!this.channelId) return Promise.resolve(null);
+        return this.queueSend(async () => {
+            const channel = await this.logChannel();
+            const existing = messageId ? await channel.messages?.fetch?.(String(messageId)).catch(() => null) : null;
+            const message = existing ? await existing.edit(build()) : await channel.send(build());
+            return message?.id ? String(message.id) : null;
+        }, label);
+    }
+
     queuePayload(build, label, replyTo) {
-        const queued = this.pending.then(async () => {
-            const channel = this.client.channels.cache.get(this.channelId) || await this.client.channels.fetch(this.channelId);
-            if (!channel?.send || channel.guildId !== this.guildId) throw new Error('Scout log channel is unavailable in this server.');
+        return this.queueSend(async () => {
+            const channel = await this.logChannel();
             const payload = build();
             if (replyTo) payload.reply = { messageReference: String(replyTo), failIfNotExists: false };
             return channel.send(payload);
-        });
+        }, label);
+    }
+
+    queueSend(send, label) {
+        const queued = this.pending.then(send);
         const result = queued.catch(error => {
             console.warn(`[CC LOG] Could not send ${label}: ${error.message}`);
             return null;

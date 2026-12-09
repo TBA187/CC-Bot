@@ -22,7 +22,7 @@ test('Crow Control staff routes to Revenant storage without starting a second Di
     }
     const queries = [];
     const db = { async query(sql, params) { queries.push({ sql, params }); return [[]]; } };
-    const scouts = new ScoutServerRegistry({ config, db, Ingestor });
+    const scouts = new ScoutServerRegistry({ config, db, Ingestor, handoffOcr: { async close() {} } });
     const external = scouts.get('revenant');
     assert.equal(scouts.forChannel(revenant.pvpScoutingChannelID), null);
     assert.equal(external.store.server, 'silver');
@@ -39,7 +39,9 @@ test('Crow Control staff routes to Revenant storage without starting a second Di
     assert.match(payload.content, /Revenant Silver/u);
     assert.ok(payload.components[0].toJSON().components.some(button => button.custom_id.endsWith(':revenant')));
     assert.strictEqual(settings.reportManager.forServer('revenant').admin.store, external.store);
-    assert.ok(queries.every(({ sql }) => /^\s*SELECT\b/u.test(sql)));
+    // Apart from its screenshot handoff table, Revenant's archive is only read here.
+    await scouts.ocrHandoffReader.poll();
+    assert.ok(queries.every(({ sql }) => /^\s*SELECT\b/u.test(sql) || /\bpvp_scout_ocr_handoffs\b/u.test(sql)));
     assert.ok(queries.filter(({ params }) => params).every(({ params }) => params.includes(revenant.pvpScoutingChannelID)
         && !params.includes(crow.pvpScoutingSilverChannelID)));
     await scouts.stop();

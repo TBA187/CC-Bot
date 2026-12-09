@@ -277,6 +277,25 @@ test('removes known decorative image URLs from the local fallback records', asyn
     ]);
 });
 
+test('a query canceled by shutdown is neither an unexpected error nor a MySQL outage', t => {
+    const errors = t.mock.method(console, 'error', () => {});
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const db = new FakeDb();
+    db.isDatabaseUnavailableError = () => false;
+    const store = new GuildApplicationStore({ db, storageMode: 'auto', dataFile: tempFile(), hasMysqlCredentials: true });
+
+    store.noteMysqlFailure(Object.assign(new Error('canceled'), { code: 'BOT_SHUTTING_DOWN' }));
+    db.isClosed = true;
+    store.noteMysqlFailure(new Error('Pool is closed.'));
+    assert.equal(errors.mock.callCount(), 0);
+    assert.equal(warnings.mock.callCount(), 0);
+    assert.equal(store.mysqlOutage, false);
+
+    db.isClosed = false;
+    store.noteMysqlFailure(new Error('Unknown column'));
+    assert.equal(errors.mock.callCount(), 1);
+});
+
 for (const kind of ['application', 'non_application', 'reminder']) {
     test(`${kind} retry lists discard stale local delivery state after fallback synchronization`, async t => {
         t.mock.method(console, 'warn', () => {});

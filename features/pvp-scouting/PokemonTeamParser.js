@@ -3,6 +3,8 @@
 
 const speciesNames = require('./PokemonSpecies.js');
 const vocabulary = require('./PokemonVocabulary.js');
+const spanishVocabulary = require('./PokemonVocabularySpanish.js');
+const LEARNSETS = require('./PokemonLearnsets.js');
 
 function nameKey(value) {
     return String(value || '')
@@ -75,6 +77,30 @@ for (const species of speciesNames) {
         addName(`${kyurem[1]} Kyurem`, species);
     }
 }
+
+// Spanish form names: "Rotom Lavado", "Landorus Tótem", "Kyurem Negro", "Hoopa Desatado", "Ninetales de Alola".
+for (const species of speciesNames) {
+    const regional = species.match(/^(.+)-(Alola|Galar|Hisui|Paldea)$/u);
+    if (regional) addName(`${regional[1]} de ${regional[2]}`, species);
+    const therian = species.match(/^(.+)-(Therian|Incarnate)$/u);
+    if (therian) {
+        const form = therian[2] === 'Therian' ? 'Tótem' : 'Avatar';
+        addName(`${therian[1]} ${form}`, species);
+        addName(`${therian[1]} Forma ${form}`, species);
+    }
+}
+for (const [phrase, species] of Object.entries({
+    'Kyurem Negro': 'Kyurem-Black', 'Kyurem Blanco': 'Kyurem-White', 'Rotom Lavado': 'Rotom-Wash', 'Rotom Calor': 'Rotom-Heat',
+    'Rotom Corte': 'Rotom-Mow', 'Rotom Frío': 'Rotom-Frost', 'Rotom Ventilador': 'Rotom-Fan', 'Hoopa Desatado': 'Hoopa-Unbound',
+    'Giratina Origen': 'Giratina-Origin', 'Shaymin Cielo': 'Shaymin-Sky', 'Deoxys Ataque': 'Deoxys-Attack',
+    'Deoxys Defensa': 'Deoxys-Defense', 'Deoxys Velocidad': 'Deoxys-Speed', 'Keldeo Brío': 'Keldeo-Resolute',
+    'Meloetta Danza': 'Meloetta-Pirouette', 'Lycanroc Nocturno': 'Lycanroc-Midnight', 'Lycanroc Crepuscular': 'Lycanroc-Dusk',
+    'Necrozma Melena Crepuscular': 'Necrozma-Dusk-Mane', 'Necrozma Alas del Alba': 'Necrozma-Dawn-Wings',
+    'Urshifu Fluido': 'Urshifu-Rapid-Strike', 'Calyrex Jinete Glacial': 'Calyrex-Ice', 'Calyrex Jinete Espectral': 'Calyrex-Shadow',
+    // "Hoopa -un", "Hoopa Unb" and "Hoopa UB" are Hoopa Unbound; a lone "u" after Hoopa is usually U-turn.
+    'Hoopa Un': 'Hoopa-Unbound', 'Hoopa Unb': 'Hoopa-Unbound', 'Hoopa Ub': 'Hoopa-Unbound', 'Hoopa Unbounded': 'Hoopa-Unbound',
+    'Unbound Hoopa': 'Hoopa-Unbound'
+})) addName(phrase, species);
 
 // Many Showdown aliases are also ordinary words ("hands", "moon", "ray").
 // Use these only in a strong team slot, not while scanning arbitrary prose.
@@ -239,28 +265,61 @@ for (const [alias, species] of Object.entries({
     loppunny: 'Lopunny',
     diggs: 'Diggersby',
     zap: 'Zapdos',
-    dnite: 'Dragonite'
+    dnite: 'Dragonite',
+    // Nicknames and misspellings from the scouting channels.
+    toxa: 'Toxapex', toxapest: 'Toxapex', toxapes: 'Toxapex', hoppa: 'Hoopa', volcas: 'Volcarona', ursaputa: 'Ursaluna',
+    azuputamarill: 'Azumarill', haterena: 'Hatterene', haterenna: 'Hatterene', mindibuz: 'Mandibuzz', mawil: 'Mawile',
+    sableshe: 'Sableye', mamos: 'Mamoswine', cincerrede: 'Cinderace', eelktros: 'Eelektross', cloaside: 'Clodsire',
+    heatan: 'Heatran', metragoss: 'Metagross', snea: 'Sneasler', garcho: 'Garchomp', togeki: 'Togekiss', kuyrem: 'Kyurem',
+    kommooh: 'Kommo-o',
+    // Scyther has no Mega form; scouts mean its evolution.
+    megascyther: 'Scizor-Mega'
 })) addName(alias, species);
 addName('Hoopa Unbond', 'Hoopa-Unbound');
 
+// Two rows reused by every comparison: the typo search runs many thousands of comparisons per archive refresh.
+let distanceRows = [new Int32Array(64), new Int32Array(64)];
+
 function editDistanceWithin(a, b, limit) {
     if (Math.abs(a.length - b.length) > limit) return limit + 1;
-    let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+    if (distanceRows[0].length <= b.length) distanceRows = [new Int32Array(b.length * 2 + 2), new Int32Array(b.length * 2 + 2)];
+    let [previous, current] = distanceRows;
+    for (let column = 0; column <= b.length; column++) previous[column] = column;
     for (let row = 1; row <= a.length; row++) {
-        const current = [row];
-        let rowBest = current[0];
+        current[0] = row;
+        let rowBest = row;
+        const letter = a.charCodeAt(row - 1);
         for (let column = 1; column <= b.length; column++) {
-            current[column] = Math.min(
-                previous[column] + 1,
-                current[column - 1] + 1,
-                previous[column - 1] + (a[row - 1] === b[column - 1] ? 0 : 1)
-            );
-            rowBest = Math.min(rowBest, current[column]);
+            const value = Math.min(previous[column] + 1, current[column - 1] + 1,
+                previous[column - 1] + (letter === b.charCodeAt(column - 1) ? 0 : 1));
+            current[column] = value;
+            if (value < rowBest) rowBest = value;
         }
         if (rowBest > limit) return limit + 1;
-        previous = current;
+        [previous, current] = [current, previous];
     }
     return previous[b.length];
+}
+
+// How often each letter and digit occurs in a name key. One edit changes these counts by at most two in total, so a
+// name whose counts differ by more than twice the allowed edits cannot be that close and needs no full comparison.
+function letterCounts(key) {
+    const counts = new Uint8Array(36);
+    for (let index = 0; index < key.length; index++) {
+        const code = key.charCodeAt(index);
+        if (code >= 97 && code <= 122) counts[code - 97] += 1;
+        else if (code >= 48 && code <= 57) counts[code - 22] += 1;
+    }
+    return counts;
+}
+
+function countsWithin(a, b, limit) {
+    let difference = 0;
+    for (let index = 0; index < 36; index++) {
+        difference += Math.abs(a[index] - b[index]);
+        if (difference > limit) return false;
+    }
+    return true;
 }
 
 function adjacentSwap(a, b) {
@@ -339,15 +398,21 @@ function closestSpecies(key, limit, shortKey = false) {
     return best;
 }
 
-// A nickname that two Pokémon share is decided by moves only one of them learns. Without such a move, or with moves
-// of both, the text stays as the scout wrote it.
-const MOVE_DECIDED_NICKNAMES = new Map([['star', [
-    ['Staraptor', ['Brave Bird', 'Close Combat', 'Final Gambit', 'Quick Attack', 'U-turn', 'Roost', 'Defog']],
-    ['Starmie', ['Rapid Spin', 'Hydro Pump', 'Surf', 'Scald', 'Psychic', 'Psyshock', 'Ice Beam', 'Thunderbolt', 'Recover']]
-]], ['toxi', [
-    ['Toxtricity', ['Overdrive', 'Boomburst', 'Shift Gear']],
-    ['Toxapex', ['Baneful Bunker', 'Recover']]
-]]]);
+// A nickname that two Pokémon share is decided by moves only one of them learns (`learnsetFit`). Without such a move,
+// or with moves of both, the text stays as the scout wrote it.
+const MOVE_DECIDED_NICKNAMES = new Map([['star', ['Staraptor', 'Starmie']], ['toxi', ['Toxtricity', 'Toxapex']],
+    ['conejo', ['Cinderace', 'Lopunny']], ['mono', ['Annihilape', 'Rillaboom']], ['chango', ['Annihilape', 'Rillaboom']],
+    ['cango', ['Annihilape', 'Rillaboom']], ['pinguino', ['Eiscue', 'Empoleon']], ['buzz', ['Mandibuzz', 'Buzzwole']]]);
+
+// Nicknames that are also ordinary words or names name a Pokémon only among the team: "venus leech seed" is Venusaur,
+// while "Venus" or "Venuus" posted alone above the team is the opponent's IGN (kind "nickname"). Spanish scouts call
+// Clodsire "sapo" ("sapo negro"), the toad, and "nido", the Spanish word for nest, is Nidoking.
+const TEAM_NICKNAMES = new Map([['venus', 'Venusaur'], ['nine', 'Ninetales'], ['drago', 'Dragonite'], ['draga', 'Dragapult'],
+    ['dito', 'Ditto'], ['zad', 'Zapdos'], ['magne', 'Magnezone'], ['hatte', 'Hatterene'], ['grimms', 'Grimmsnarl'],
+    ['sapo', 'Clodsire'], ['saponegro', 'Clodsire'], ['nido', 'Nidoking']]);
+
+// Short Spanish words that spell a nickname when read together: "me lo comí" is not Meloetta, nor "para su" Paras.
+const SPANISH_LINKING_WORD = /^(?:me|te|se|le|lo|la|el|al|o|y|que|q|en|para|por|con|su|mi|tu|ni|de|es|un|una|los|las|les)$/u;
 
 function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowBroadAlias = false } = {}) {
     const input = String(value || '').trim();
@@ -364,8 +429,21 @@ function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowB
         const key = nameKey(input.slice(0, end));
         const names = namesByKey.get(key);
         if (names) exact = { species: names.size === 1 ? [...names][0] : null, end, ambiguous: names.size > 1, kind: 'exact' };
-        else if (allowBroadAlias && broadSpeciesAliases.get(key)) {
+        // "hoopa u turn" is Hoopa with U-turn: an alias's last word that starts a move with the next word belongs to it.
+        else if (allowBroadAlias && broadSpeciesAliases.get(key)
+            && (count === 1 || !words.slice(0, count).every(item => SPANISH_LINKING_WORD.test(nameKey(item[0]))))
+            && !(count > 1 && words[count] && termsByKey.has(nameKey(`${words[count - 1][0]}${words[count][0]}`)))) {
             exact = { species: broadSpeciesAliases.get(key), end, kind: 'alias' };
+        } else if (allowBroadAlias && TEAM_NICKNAMES.has(key)) {
+            exact = { species: TEAM_NICKNAMES.get(key), end, kind: 'nickname' };
+        }
+    }
+    // A nickname followed by the rest of a move or item name is that term: "Bolt Strike" is Victini's move, not Raging
+    // Bolt.
+    if (exact?.species && ['alias', 'nickname'].includes(exact.kind)) {
+        const aliasWords = words.filter(word => word.index < exact.end).length;
+        for (let count = Math.min(4, words.length); count > aliasWords; count--) {
+            if (termsByKey.has(nameKey(words.slice(0, count).map(word => word[0]).join('')))) return null;
         }
     }
     if (exact?.species) {
@@ -377,9 +455,10 @@ function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowB
     const shared = allowBroadAlias && !exact && words[0] && MOVE_DECIDED_NICKNAMES.get(nameKey(words[0][0]));
     if (shared) {
         const end = words[0].index + words[0][0].replace(/[:;–-]+$/u, '').length;
-        const moves = new Set(recognizedTerms(input.slice(end), { allowTypo: true }).found.map(term => term.name));
-        const fits = shared.filter(([, signature]) => signature.some(move => moves.has(move)));
-        if (fits.length === 1) return { species: fits[0][0], end, kind: 'alias' };
+        const moves = recognizedTerms(input.slice(end), { allowTypo: true, species: null }).found
+            .filter(term => term.kind === 'move').flatMap(term => term.name.split(' or '));
+        const fit = learnsetFit(shared, moves);
+        if (fit) return { species: fit, end, kind: 'alias' };
     }
     // "Mega garde", "M. Garde" and "M - Scizor" name the Mega form.
     const megaPrefix = input.match(/^(?:mega\s*[-.]?|m\s*[-.]|m(?=\s))\s*(?=\p{L})/iu);
@@ -444,6 +523,8 @@ function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowB
         const key = nameKey(input.slice(0, end));
         if (key.length < (preview ? 5 : 6)) continue;
         if (/[,;:!?]/u.test(input.slice(0, end))) continue;
+        // A move or item spelled like a Pokémon is that move: "X Scizor" is X-Scissor, not a misspelt Scizor.
+        if (termsByKey.has(key)) continue;
         // Preview rows already identify a roster, so short OCR slips are safer to repair there.
         const limit = key.length >= (preview ? 7 : 9) ? 2 : 1;
         const close = closestSpecies(key, limit, !preview && key.length < 7);
@@ -476,10 +557,27 @@ for (const [kind, names] of Object.entries({ move: vocabulary.moves, item: vocab
     for (const name of names) {
         const key = nameKey(name);
         if (!termsByKey.has(key)) termsByKey.set(key, []);
-        termsByKey.get(key).push({ kind, name });
+        termsByKey.get(key).push({ kind, name, language: 'en' });
         if (key.length >= 7) {
             if (!fuzzyTermsByLength.has(key.length)) fuzzyTermsByLength.set(key.length, []);
-            fuzzyTermsByLength.get(key.length).push({ key, kind, name });
+            fuzzyTermsByLength.get(key.length).push({ key, kind, name, language: 'en', counts: letterCounts(key) });
+        }
+    }
+}
+// A five- or six-letter name is repaired only for two swapped neighbouring letters, the commonest slip in a short word:
+// "ssasy" is Sassy and "tuant" Taunt. Words that are such a swap of a name ("quite" of Quiet, "roots" of Roost) stay
+// words.
+const SHORT_SWAP_WORDS = new Set(['quite', 'roots']);
+const swappedShortTerms = new Map();
+for (const [key, terms] of termsByKey) {
+    if (key.length < 5 || key.length > 6) continue;
+    for (const term of terms) {
+        for (let index = 0; index < key.length - 1; index++) {
+            if (key[index] === key[index + 1]) continue;
+            const swapped = `${key.slice(0, index)}${key[index + 1]}${key[index]}${key.slice(index + 2)}`;
+            if (termsByKey.has(swapped) || SHORT_SWAP_WORDS.has(swapped)) continue;
+            if (!swappedShortTerms.has(swapped)) swappedShortTerms.set(swapped, []);
+            swappedShortTerms.get(swapped).push({ key, ...term, distance: 1 });
         }
     }
 }
@@ -492,13 +590,30 @@ const REMARK_NICKNAMES = new Map([['tankchomp', 'Garchomp']]);
 // A Z written with a type names its Z-Crystal: "water z", "z ground" and "dragonz" are Waterium Z, Groundium Z and
 // Dragonium Z. Fly and Psychic are also moves, so "move z fly" stays as written in the remark. A Z on its own marks
 // the Z-Move.
-const Z_TYPE = '(?:normal|fire|water|grass|electric|ice|fighting|fight|poison|ground|flying|fly|psychic|psy|bug|rock|ghost|dragon|dark|steel|fairy)';
+// Spanish type names count too: "z agua" is Waterium Z and "z hielo" Icium Z. "Psíquico" is also the move Psychic.
+const Z_TYPE = '(?:normal|fire|water|grass|electric|ice|fighting|fight|poison|ground|flying|fly|psychic|psy|bug|rock|ghost|dragon|dark|steel|fairy'
+    + '|fuego|agua|planta|el[eé]ctrico|hielo|lucha|veneno|tierra|volador|ps[ií]quico|bicho|roca|fantasma|drag[oó]n|siniestro|acero|hada)';
 const Z_CRYSTALS = { normal: 'Normalium Z', fire: 'Firium Z', water: 'Waterium Z', grass: 'Grassium Z', electric: 'Electrium Z',
     ice: 'Icium Z', fighting: 'Fightinium Z', fight: 'Fightinium Z', poison: 'Poisonium Z', ground: 'Groundium Z',
     flying: 'Flyinium Z', bug: 'Buginium Z', rock: 'Rockium Z', ghost: 'Ghostium Z', dragon: 'Dragonium Z', dark: 'Darkinium Z',
-    steel: 'Steelium Z', fairy: 'Fairium Z' };
-const TYPED_Z = new RegExp(`(?:\\bmoves?\\s+)?\\bz[\\s-]*(?:moves?\\s+)?(?:crystals?\\s+)?${Z_TYPE}(?:\\s+(?:type|move|crystal))?(?![\\p{L}\\p{N}])`
-    + `|\\b${Z_TYPE}[\\s-]*z(?:[\\s-]*(?:crystals?|moves?))?(?![\\p{L}\\p{N}])|\\bz[\\s-]*crystals?(?![\\p{L}\\p{N}])`, 'giu');
+    steel: 'Steelium Z', fairy: 'Fairium Z', fuego: 'Firium Z', agua: 'Waterium Z', planta: 'Grassium Z',
+    electrico: 'Electrium Z', 'eléctrico': 'Electrium Z', hielo: 'Icium Z', lucha: 'Fightinium Z', veneno: 'Poisonium Z',
+    tierra: 'Groundium Z', volador: 'Flyinium Z', bicho: 'Buginium Z',
+    roca: 'Rockium Z', fantasma: 'Ghostium Z', 'dragón': 'Dragonium Z', siniestro: 'Darkinium Z', acero: 'Steelium Z',
+    hada: 'Fairium Z' };
+// A hedge or negation, in English or Spanish, that changes the meaning of the detail it is in.
+const UNCERTAIN_DETAIL = /(?<![\p{L}\p{N}])(?:not|no|without|maybe|might|probably|possibly|likely|seems|unsure|unknown|don't\s+know|ni|sin|creo|creer[ií]a|supongo|quiz[aá]s?|posible(?:mente)?|probable(?:mente)?|seguramente|parece|tal\s+vez)(?![\p{L}\p{N}])/iu;
+// Spanish words that join or label details without adding any: "zapdos bold con botas", "Heatran tiene Flash Cannon",
+// "Intimidate hab" (habilidad).
+const SPANISH_FILLER = 'con|y|de|del|el|la|los|las|su|sus|tiene|lleva|usa|un|una|al|en|hab|habilidad|objeto|naturaleza';
+// "ha", "H.A" and "hidden ability" mark a Pokémon's hidden ability.
+const HIDDEN_ABILITY = /(?<![\p{L}\p{N}])(?:h\.?\s?a\.?|hidden\s+ability)(?![\p{L}\p{N}])/giu;
+// "Z move" is also written "Z mov", "zmove" or "z moove".
+const Z_MOVE_WORD = 'm(?:o{1,2})v(?:es?|s)?';
+const Z_MOVE = new RegExp(`\\bz\\s*[- ]?${Z_MOVE_WORD}\\b`, 'iu');
+const Z_MOVES = new RegExp(Z_MOVE.source, 'giu');
+const TYPED_Z = new RegExp(`(?:\\bmoves?\\s+)?\\bz[\\s-]*(?:${Z_MOVE_WORD}\\s+)?(?:crystals?\\s+)?${Z_TYPE}(?:\\s+(?:type|move|crystal))?(?![\\p{L}\\p{N}])`
+    + `|\\b${Z_TYPE}[\\s-]*z(?:[\\s-]*(?:crystals?|${Z_MOVE_WORD}))?(?![\\p{L}\\p{N}])|\\bz[\\s-]*crystals?(?![\\p{L}\\p{N}])`, 'giu');
 const TYPED_Z_TEST = new RegExp(TYPED_Z.source, 'iu');
 const safeShortTermAliases = new Set(['av', 'cb', 'cc', 'cm', 'dd', 'eq', 'lo', 'np', 'qd',
     'sd', 'se', 'sr', 'tr', 'tw', 'wp']);
@@ -510,10 +625,10 @@ for (const [alias, target] of Object.entries(vocabulary.aliases)) {
     for (const [kind, names] of termNames) {
         if (!names.has(target)) continue;
         if (!termsByKey.has(nameKey(alias))) termsByKey.set(nameKey(alias), []);
-        termsByKey.get(nameKey(alias)).push({ kind, name: target });
+        termsByKey.get(nameKey(alias)).push({ kind, name: target, language: 'en' });
     }
 }
-for (const [alias, name] of Object.entries({ rockhelmet: 'Rocky Helmet', rockyhelm: 'Rocky Helmet', scarfed: 'Choice Scarf', vest: 'Assault Vest',
+const TERM_ALIASES = { en: { rockhelmet: 'Rocky Helmet', rockyhelm: 'Rocky Helmet', scarfed: 'Choice Scarf', vest: 'Assault Vest',
     rocks: 'Stealth Rock', srock: 'Stealth Rock', srocks: 'Stealth Rock', strock: 'Stealth Rock',
     banded: 'Choice Band', sitrus: 'Sitrus Berry',
     adam: 'Adamant', mod: 'Modest', tim: 'Timid', joll: 'Jolly', care: 'Careful',
@@ -529,39 +644,209 @@ for (const [alias, name] of Object.entries({ rockhelmet: 'Rocky Helmet', rockyhe
     bunker: 'Baneful Bunker', banker: 'Baneful Bunker', scraff: 'Choice Scarf', magma: 'Magma Storm',
     tele: 'Teleport', tp: 'Teleport', uturm: 'U-turn', steltrock: 'Stealth Rock', templeflare: 'Temper Flare',
     fairydance: 'Fiery Dance', drum: 'Belly Drum', jet: 'Aqua Jet', mysfire: 'Mystical Fire',
-    ddance: 'Dragon Dance', sdance: 'Swords Dance', swordance: 'Swords Dance', qdance: 'Quiver Dance' })) {
-    if (!termsByKey.has(alias)) termsByKey.set(alias, []);
-    termsByKey.get(alias).push({ kind: termNames.get('nature').has(name) ? 'nature'
-        : termNames.get('item').has(name) ? 'item' : 'move', name });
+    ddance: 'Dragon Dance', sdance: 'Swords Dance', swordance: 'Swords Dance', qdance: 'Quiver Dance',
+    swdance: 'Swords Dance', tport: 'Teleport', protec: 'Protect', soft: 'Soft-Boiled', luster: 'Luster Purge',
+    diamon: 'Diamond Storm', aurora: 'Aurora Veil', future: 'Future Sight', body: 'Body Press', belly: 'Belly Drum',
+    focusmiss: 'Focus Blast', healinwish: 'Healing Wish', heallinwish: 'Healing Wish',
+    ejectbuttom: 'Eject Button', ejjectbuttom: 'Eject Button', asaultbest: 'Assault Vest', heallungrush: 'Headlong Rush',
+    bleakinkstorm: 'Bleakwind Storm', breakingstorm: 'Bleakwind Storm', xscizor: 'X-Scissor', xscisor: 'X-Scissor',
+    arialace: 'Aerial Ace', chanchingscales: 'Clanging Scales', kingrocks: 'King\'s Rock',
+    xcisor: 'X-Scissor', ada: 'Adamant', boltswitch: 'Volt Switch', voltswich: 'Volt Switch', voltswicht: 'Volt Switch',
+    flashcanon: 'Flash Cannon', flascanon: 'Flash Cannon', flasgcanon: 'Flash Cannon', chillingreception: 'Chilly Reception',
+    chillinngreception: 'Chilly Reception', chandonball: 'Shadow Ball', whilwhind: 'Whirlwind', whilwind: 'Whirlwind',
+    vscumwave: 'Vacuum Wave', fairedance: 'Fiery Dance', fieredance: 'Fiery Dance', stealrocks: 'Stealth Rock',
+    steathrocks: 'Stealth Rock', sworddamce: 'Swords Dance', zenheadboot: 'Zen Headbutt', meteorsmash: 'Meteor Mash',
+    thuder: 'Thunder', bugbuz: 'Bug Buzz', bugbyzz: 'Bug Buzz', dowloand: 'Download', dowload: 'Download',
+    twave: 'Thunder Wave', thunwave: 'Thunder Wave', outage: 'Outrage', endeveador: 'Endeavor', storepopwer: 'Stored Power',
+    secred: 'Secret Sword', secredsword: 'Secret Sword', left: 'Leftovers', freze: 'Freeze-Dry', frezze: 'Freeze-Dry',
+    frezzy: 'Freeze-Dry', frezeshock: 'Freeze Shock', frezzeshock: 'Freeze Shock', psycut: 'Psycho Cut',
+    intimitiade: 'Intimidate', spiritbreaker: 'Spirit Break',
+    seimistoss: 'Seismic Toss', cealessedge: 'Ceaseless Edge', quickatak: 'Quick Attack', sw: 'Swords Dance',
+    changleroussoul: 'Clangorous Soul', clangleroussoul: 'Clangorous Soul',
+    clangscales: 'Clanging Scales', clanchingscales: 'Clanging Scales', clanchigscales: 'Clanging Scales',
+    changlingscales: 'Clanging Scales', changlinscales: 'Clanging Scales', clangeroussoul: 'Clangorous Soul',
+    clanglerousoul: 'Clangorous Soul', clanglerousssoul: 'Clangorous Soul', changlerousoul: 'Clangorous Soul',
+    changlerousssoul: 'Clangorous Soul', changlinsoul: 'Clangorous Soul', changlinsouls: 'Clangorous Soul',
+    hdb: 'Heavy-Duty Boots', pyro: 'Pyro Ball', veil: 'Aurora Veil', glow: 'Tail Glow', vacuum: 'Vacuum Wave',
+    vacum: 'Vacuum Wave', vaccum: 'Vacuum Wave', diamond: 'Diamond Storm', mysticfire: 'Mystical Fire',
+    clangorous: 'Clangorous Soul', phantom: 'Phantom Force',
+    // Shorthand and misspellings from the CC archives.
+    steam: 'Steam Eruption', toss: 'Seismic Toss', seismic: 'Seismic Toss', softboil: 'Soft-Boiled', vswitch: 'Volt Switch',
+    hw: 'Heat Wave', ww: 'Whirlwind', idef: 'Iron Defense', irond: 'Iron Defense', extrspd: 'Extreme Speed',
+    exspeed: 'Extreme Speed', extspd: 'Extreme Speed', exspd: 'Extreme Speed', dbond: 'Destiny Bond', spixe: 'Spikes',
+    hfurry: 'Hyperspace Fury', hyperfurry: 'Hyperspace Fury', fyperfurry: 'Hyperspace Fury', hyperfury: 'Hyperspace Fury',
+    darkplus: 'Dark Pulse', psyhic: 'Psychic', pshyhic: 'Psychic', pshycic: 'Psychic', drako: 'Draco Meteor',
+    procet: 'Protect', taun: 'Taunt', stearock: 'Stealth Rock', steakrock: 'Stealth Rock', stelthrock: 'Stealth Rock',
+    stelthrocks: 'Stealth Rock', srock: 'Stealth Rock', strock: 'Stealth Rock', earq: 'Earthquake',
+    eartquick: 'Earthquake', earthqt: 'Earthquake', utun: 'U-turn', bulet: 'Bullet Punch', dische: 'Discharge',
+    nuuzzle: 'Nuzzle', dazleinggleam: 'Dazzling Gleam', flamethorwrer: 'Flamethrower', flamethrowerer: 'Flamethrower',
+    solar: 'Solar Beam', endevoar: 'Endeavor', seimisstoss: 'Seismic Toss', semictoss: 'Seismic Toss', boom: 'Explosion',
+    lefty: 'Leftovers', speck: 'Choice Specs', spec: 'Choice Specs', dutyboot: 'Heavy-Duty Boots',
+    dutyboots: 'Heavy-Duty Boots', kommoz: 'Kommonium Z', flyiumz: 'Flyinium Z', rockiniumz: 'Rockium Z',
+    normalinium: 'Normalium Z', waterinium: 'Waterium Z', mentholherb: 'Mental Herb', sandrock: 'Smooth Rock',
+    moldbreak: 'Mold Breaker', tech: 'Technician', roose: 'Roost', couter: 'Counter', guiver: 'Quiver Dance',
+    quiver: 'Quiver Dance', icebem: 'Ice Beam', xscizzor: 'X-Scissor', pursui: 'Pursuit', substiteue: 'Substitute',
+    substite: 'Substitute', fantomforce: 'Phantom Force', dragondrat: 'Dragon Darts', psysoch: 'Psyshock',
+    lunar: 'Lunar Dance', sukerp: 'Sucker Punch', wood: 'Wood Hammer', powerup: 'Power-Up Punch',
+    gasability: 'Neutralizing Gas', liveorb: 'Life Orb', liftorb: 'Life Orb', rockyhemet: 'Rocky Helmet',
+    rockethelmet: 'Rocky Helmet', imp: 'Impish', spor: 'Spore', quickatk: 'Quick Attack', stealrock: 'Stealth Rock',
+    rocksetter: 'Stealth Rock', rockssetter: 'Stealth Rock', srsetter: 'Stealth Rock',
+    normalium: 'Normalium Z', firium: 'Firium Z', waterium: 'Waterium Z', grassium: 'Grassium Z', electrium: 'Electrium Z',
+    icium: 'Icium Z', fightinium: 'Fightinium Z', poisonium: 'Poisonium Z', groundium: 'Groundium Z', flyinium: 'Flyinium Z',
+    buginium: 'Buginium Z', rockium: 'Rockium Z', ghostium: 'Ghostium Z', dragonium: 'Dragonium Z', darkinium: 'Darkinium Z',
+    steelium: 'Steelium Z', fairium: 'Fairium Z' },
+// Spanish words and slang that scouts use besides the official names below.
+es: {
+    rocas: 'Stealth Rock', roquitas: 'Stealth Rock', terremoto: 'Earthquake', teramoto: 'Earthquake',
+    botas: 'Heavy-Duty Boots', bota: 'Heavy-Duty Boots', chaleco: 'Assault Vest',
+    restos: 'Leftovers', leche: 'Leech Seed', lanzallamas: 'Flamethrower', sustituto: 'Substitute',
+    danzaespada: 'Swords Dance', danzadragon: 'Dragon Dance', toxico: 'Toxic', puas: 'Spikes', puastoxicas: 'Toxic Spikes',
+    spora: 'Spore', globo: 'Air Balloon', huracan: 'Hurricane', hidrobomba: 'Hydro Pump', hydrobomba: 'Hydro Pump',
+    hiperrayo: 'Hyper Beam', hyperrayo: 'Hyper Beam', psiquico: 'Psychic', psiquic: 'Psychic', psyquic: 'Psychic',
+    llamaesfera: 'Flame Orb', toxiesfera: 'Toxic Orb', vidasfera: 'Life Orb', bolafoco: 'Focus Sash',
+    enfado: 'Outrage', prostituto: 'Substitute', gemalucha: 'Fighting Gem', pyrobola: 'Pyro Ball', extrema: 'Extreme Speed' } };
+for (const [language, aliases] of Object.entries(TERM_ALIASES)) {
+    for (const [alias, name] of Object.entries(aliases)) {
+        if (!termsByKey.has(alias)) termsByKey.set(alias, []);
+        termsByKey.get(alias).push({ kind: ['nature', 'item', 'ability'].find(kind => termNames.get(kind).has(name)) || 'move',
+            name, language });
+    }
+}
+// The official Spanish names, as "Danza Espada" or "Pañuelo Elección". Scouts may leave out the joining words, as in
+// "ida vuelta" for "Ida y Vuelta".
+for (const [kind, names] of Object.entries({ move: spanishVocabulary.moves, item: spanishVocabulary.items,
+    ability: spanishVocabulary.abilities, nature: spanishVocabulary.natures })) {
+    for (const [spanish, name] of Object.entries(names)) {
+        const keys = new Set([nameKey(spanish), nameKey(spanish.replace(/(?<![\p{L}\p{N}])(?:de|del|y|el|la|los|las)(?![\p{L}\p{N}])/giu, ' '))]);
+        for (const key of keys) {
+            if (!termsByKey.has(key)) termsByKey.set(key, []);
+            termsByKey.get(key).push({ kind, name, language: 'es' });
+            if (key.length < 7) continue;
+            if (!fuzzyTermsByLength.has(key.length)) fuzzyTermsByLength.set(key.length, []);
+            fuzzyTermsByLength.get(key.length).push({ key, kind, name, language: 'es', counts: letterCounts(key) });
+        }
+    }
 }
 
 const closeTermCache = new Map();
 const CLOSE_TERM_CACHE_SIZE = 4096;
+const LEARNSET_MOVE_CODES = new Map(LEARNSETS.moves.map((move, at) => [move, at.toString(36)]));
+const learnsetCache = new Map();
+// The Pokémon whose details formatRow is reading; recognizedTerms uses its learnset when no species is given.
+let rowSpecies = null;
+// Scouts write in English and Spanish, and both are always read. A word that names different terms in the two languages
+// takes the bot's primary language (scoutLanguages in config.json, applied with setTermLanguages).
+const TERM_LANGUAGES = ['en', 'es'];
+let termLanguages = TERM_LANGUAGES;
 
-function closeUniqueTerm(key) {
-    if (key.length < 7) return null;
+function setTermLanguages(languages) {
+    const order = (Array.isArray(languages) ? languages : []).map(language => String(language).toLowerCase());
+    termLanguages = [...new Set([...order.filter(language => TERM_LANGUAGES.includes(language)), ...TERM_LANGUAGES])];
+    closeTermCache.clear();
+}
+
+// The languages in priority order; the first is the language the bot shows remarks in.
+function termLanguageOrder() {
+    return [...termLanguages];
+}
+
+// The distinct terms a word can name, narrowed to the first language in priority order that has any.
+function preferredTerms(entries = []) {
+    const distinct = list => [...new Map(list.map(term => [`${term.kind}:${term.name}`, term])).values()];
+    const terms = distinct(entries);
+    if (terms.length < 2) return terms;
+    for (const language of termLanguages) {
+        const own = distinct(entries.filter(term => term.language === language));
+        if (own.length) return own;
+    }
+    return terms;
+}
+
+// The moves a Pokémon learns in the main-series games (PokéAPI), together with those of its base species, because
+// PokéAPI leaves some moves off a form's own list: Hoopa-Unbound keeps Hoopa's Hyperspace Hole. Null when no learnset
+// is known. PRO follows these learnsets a few generations behind, keeps older moves such as Hidden Power and gives a few
+// Pokémon extra moves, so a learnset only settles a reading the spelling leaves open and never rejects a move.
+function learnset(species) {
+    if (!species) return null;
+    if (learnsetCache.has(species)) return learnsetCache.get(species);
+    const parts = String(species).split('-');
+    let moves = null;
+    for (let count = parts.length; count >= 1; count--) {
+        const own = LEARNSETS.learnsets[parts.slice(0, count).join('-')];
+        if (own) moves = new Set([...(moves || []), ...own.split(' ')]);
+    }
+    learnsetCache.set(species, moves);
+    return moves;
+}
+
+function canLearn(species, move) {
+    const moves = learnset(species);
+    const code = LEARNSET_MOVE_CODES.get(move);
+    return moves && code !== undefined ? moves.has(code) : null;
+}
+
+// Of several moves one written word can name, the only one the Pokémon learns: "sacret sword" on Aegislash is Sacred
+// Sword, while Keldeo learns both Sacred Sword and Secret Sword and the word stays as written.
+function learnableChoice(terms, species) {
+    if (!species || terms.length < 2 || terms.some(term => term.kind !== 'move')) return null;
+    const answers = terms.map(term => canLearn(species, term.name));
+    if (answers.includes(null)) return null;
+    const learnable = terms.filter((term, at) => answers[at]);
+    return learnable.length === 1 ? learnable[0] : null;
+}
+
+// The one Pokémon of a shared nickname that the moves point to: some move only it learns, and none that only another
+// one learns.
+function learnsetFit(candidates, moves) {
+    if (candidates.some(species => !learnset(species))) return null;
+    const pointed = new Set();
+    for (const move of moves) {
+        const learners = candidates.filter(species => canLearn(species, move));
+        if (learners.length === 1) pointed.add(learners[0]);
+    }
+    return pointed.size === 1 ? [...pointed][0] : null;
+}
+
+// The closest names to a misspelling, in the preferred language: one wrong, missing or swapped letter from six letters
+// on, two from ten, and two swapped neighbouring letters in a five- or six-letter name.
+function closeTermChoices(key) {
+    if (key.length < 5) return [];
     if (closeTermCache.has(key)) {
         const cached = closeTermCache.get(key);
         closeTermCache.delete(key);
         closeTermCache.set(key, cached);
         return cached;
     }
-    const matches = [];
-    for (let length = key.length - 1; length <= key.length + 1; length++) {
+    const limit = key.length >= 10 ? 2 : 1;
+    const matches = [...(swappedShortTerms.get(key) || [])];
+    const counts = letterCounts(key);
+    for (let length = key.length < 6 ? Infinity : key.length - limit; length <= key.length + limit; length++) {
         for (const term of fuzzyTermsByLength.get(length) || []) {
-            if (adjacentSwap(key, term.key) || editDistanceWithin(key, term.key, 1) === 1) {
-                matches.push(term);
-            }
+            const swapped = adjacentSwap(key, term.key);
+            if (!swapped && !countsWithin(counts, term.counts, 2 * limit)) continue;
+            const distance = swapped ? 1 : editDistanceWithin(key, term.key, limit);
+            if (distance >= 1 && distance <= limit) matches.push({ kind: term.kind, name: term.name, language: term.language, key: term.key, distance });
         }
     }
-    const unique = [...new Map(matches.map(term => [`${term.kind}:${term.name}`, term])).values()];
-    const result = unique.length === 1 ? unique[0] : null;
+    const closest = Math.min(...matches.map(term => term.distance));
+    const result = preferredTerms(matches.filter(term => term.distance === closest));
     closeTermCache.set(key, result);
     while (closeTermCache.size > CLOSE_TERM_CACHE_SIZE) closeTermCache.delete(closeTermCache.keys().next().value);
     return result;
 }
 
-function recognizedTerms(text, { allowTypo = false } = {}) {
+// Players misspell often: "pursui" is Pursuit, "seimisstoss" Seismic Toss. A misspelling counts only when a single
+// name is closest to it.
+function closeUniqueTerm(key) {
+    const choices = closeTermChoices(key);
+    return choices.length === 1 ? choices[0] : null;
+}
+
+const JOINING_WORD = /^(?:and|the|but|not|also|then|with|con|pero|sin|que)$/iu;
+const CHOICE_WORD = /^(?:or|o)$/iu;
+
+// `species` is the Pokémon whose details are read; its learnset settles a word that names several moves.
+function recognizedTerms(text, { allowTypo = false, species = rowSpecies } = {}) {
     const source = String(text || '');
     // Moves joined by a hyphen, as in "uturn-body press", are read apart unless the joined word is itself a term
     // or a misspelt one, as "U-turn" and "Will-O-Wisp" are.
@@ -590,27 +875,82 @@ function recognizedTerms(text, { allowTypo = false } = {}) {
         const phrase = count => nameKey(words.slice(index, index + count).map(word => word[0]).join(''));
         let match = null;
         for (let count = longest; count >= 1 && !match; count--) {
-            const choices = [...new Map((termsByKey.get(phrase(count)) || [])
-                .map(choice => [`${choice.kind}:${choice.name}`, choice])).values()];
-            if (choices.length === 1) match = { ...choices[0], count };
+            const choices = preferredTerms(termsByKey.get(phrase(count)));
+            const choice = choices.length === 1 ? choices[0] : learnableChoice(choices, species);
+            if (choice) match = { ...choice, count };
         }
         if (allowTypo) {
             // Shorthand can start a misspelt full name: "Zen Headbut" is one move, not Zen Headbutt and Headbutt.
             // A lone Z before a move marks the Z-Move and is never part of its spelling: "z hurricane".
             const shorthand = match && phrase(match.count) !== nameKey(match.name);
             const zMarker = /^z$/iu.test(words[index][0]);
+            // The closest misspelling wins over a longer one: "earthqueke u -turn" is Earthquake and U-turn, not an
+            // Earthquake that swallowed the "u".
+            let typoMatch = null;
             for (let count = Math.min(4, longest); count >= 1 && (!match || shorthand && count > match.count) && !zMarker; count--) {
-                const typo = closeUniqueTerm(phrase(count));
-                if (typo && (!match || typo.name === match.name)) { match = { ...typo, count }; break; }
+                // A short or joining word is its own word and never starts a misspelling: "Waterfall or Liquidation"
+                // keeps its "or".
+                if (count > 1 && (nameKey(words[index][0]).length <= 2 || JOINING_WORD.test(words[index][0]))) continue;
+                const typo = closeUniqueTerm(phrase(count)) || learnableChoice(closeTermChoices(phrase(count)), species);
+                // Two wrong letters across several words need the first word spelled right: "dragon drat" is Dragon
+                // Darts, while "fairy attack move" is not Fury Attack.
+                if (typo && count > 1 && typo.distance > 1
+                    && nameKey(words[index][0]) !== nameKey(typo.name.split(/[\s-]+/u)[0])) continue;
+                if (typo && (!match || typo.name === match.name) && (!typoMatch || typo.distance < typoMatch.distance)) {
+                    typoMatch = { ...typo, count };
+                }
             }
+            if (typoMatch) match = typoMatch;
         }
         if (!match) { index++; continue; }
-        found.push({ kind: match.kind, name: match.name,
+        found.push({ kind: match.kind, name: match.name, start: index, end: index + match.count,
             written: words.slice(index, index + match.count).map(word => word[0]).join(' ') });
         for (let offset = 0; offset < match.count; offset++) consumed.add(index + offset);
         index += match.count;
     }
-    return { found, leftover: words.filter((_, index) => !consumed.has(index)).map(word => word[0]).join(' ') };
+    // Two terms of one kind joined by "or" (Spanish "o") are one choice the scout could not settle: "Waterfall or
+    // Liquidation". A Pokémon holds one item and has one ability and nature, so a slash between two of those is a
+    // choice too ("scarf/specs", "bold/modest"); between moves a slash lists them ("volt/defog/roost").
+    const settled = [];
+    for (const term of found) {
+        const previous = settled.at(-1);
+        const gap = previous && previous.kind === term.kind
+            && source.slice(words[previous.end - 1].index + words[previous.end - 1][0].length, words[term.start].index);
+        const joinedByWord = gap && term.start === previous.end + 1 && CHOICE_WORD.test(words[previous.end][0])
+            && /^\s+\S+\s+$/u.test(gap);
+        const joinedBySlash = gap && term.start === previous.end && term.kind !== 'move' && /^\s*\/\s*$/u.test(gap);
+        if (!joinedByWord && !joinedBySlash) {
+            settled.push({ ...term, gap: previous
+                ? source.slice(words[previous.end - 1].index + words[previous.end - 1][0].length, words[term.start].index) : '' });
+            continue;
+        }
+        if (joinedByWord) consumed.add(previous.end);
+        previous.name = `${previous.name} or ${term.name}`;
+        previous.written = `${previous.written} ${joinedByWord ? words[previous.end][0] : '/'} ${term.written}`;
+        previous.end = term.end;
+    }
+    // A Pokémon knows four moves. With five listed, the one pair joined by a slash is a choice ("dd, waterfall, eq,
+    // taunt/bounce"); when that pair is unclear, the detail is marked so it stays as written.
+    // A move written twice ("sd agility sd facade/ eq") counts once.
+    const moves = new Set(settled.filter(term => term.kind === 'move').map(term => term.name));
+    let unclearMoves = false;
+    if (moves.size > 4) {
+        const pairs = settled.map((term, at) => at > 0 && term.kind === 'move' && settled[at - 1].kind === 'move'
+            && /^\s*\/\s*$/u.test(term.gap) ? at : null).filter(at => at !== null);
+        const chained = pairs.some((at, n) => pairs[n + 1] === at + 1);
+        if (pairs.length === moves.size - 4 && !chained) {
+            for (const at of [...pairs].reverse()) {
+                const [first, second] = [settled[at - 1], settled[at]];
+                first.name = `${first.name} or ${second.name}`;
+                first.written = `${first.written} / ${second.written}`;
+                settled.splice(at, 1);
+            }
+        } else {
+            unclearMoves = true;
+        }
+    }
+    return { found: settled.map(({ start, end, gap, ...term }) => term), unclearMoves,
+        leftover: words.filter((_, index) => !consumed.has(index)).map(word => word[0]).join(' ') };
 }
 
 function matchKnownTermHeading(text) {
@@ -618,8 +958,7 @@ function matchKnownTermHeading(text) {
     if (!words.length || words[0].index !== 0) return null;
     for (let count = words.length; count >= 1; count--) {
         const key = nameKey(words.slice(0, count).map(word => word[0]).join(''));
-        const choices = [...new Map((termsByKey.get(key) || [])
-            .map(choice => [`${choice.kind}:${choice.name}`, choice])).values()];
+        const choices = preferredTerms(termsByKey.get(key));
         if (choices.length === 1) return choices[0];
     }
     return null;
@@ -627,7 +966,7 @@ function matchKnownTermHeading(text) {
 
 function hasKnownTeamDetail(text, { allowTypo = false } = {}) {
     return recognizedTerms(text, { allowTypo }).found.some(term => nameKey(term.written) !== 'wow')
-        || /\bz\s*[- ]?moves?\b/iu.test(String(text || '')) || TYPED_Z_TEST.test(String(text || ''));
+        || Z_MOVE.test(String(text || '')) || TYPED_Z_TEST.test(String(text || ''));
 }
 
 function organizedDetail(detail) {
@@ -636,20 +975,21 @@ function organizedDetail(detail) {
     if (/^[\s(:=-]*z[\s).!?]*$/iu.test(original)) return ' (Z-Move)';
     // A hedge or negation changes the meaning of a term. Preserve the author's
     // exact wording rather than presenting a speculative item as confirmed.
-    if (/\b(?:not|no|without|maybe|might|probably|possibly|likely|seems|unsure|unknown|don't\s+know)\b/iu.test(original)) {
+    if (UNCERTAIN_DETAIL.test(original)) {
         return ` ${original}`;
     }
     const other = [];
     // "z move", or a lone Z in brackets as in "[Kyurem Black Z] Freeze Dry", marks a Z-Move holder.
-    let source = original.replace(/\bz\s*[- ]?moves?\b|[[(]\s*z\s*[\])]/giu, () => { other.push('Z-Move'); return ' '; });
+    let source = original.replace(new RegExp(`${Z_MOVE.source}|[[(]\\s*z\\s*[\\])]`, 'giu'), () => { other.push('Z-Move'); return ' '; });
     source = source.replace(/\+\s*speed\b/giu, () => { other.push('+Speed'); return ' '; });
-    const { found, leftover } = recognizedTerms(source, { allowTypo: true });
-    if (!found.length && !other.length) return ` ${original}`;
+    source = source.replace(HIDDEN_ABILITY, () => { other.push('Hidden Ability'); return ' '; });
+    const { found, leftover, unclearMoves } = recognizedTerms(source, { allowTypo: true });
+    if (!found.length && !other.length || unclearMoves) return ` ${original}`;
     const byKind = { item: [], ability: [], nature: [], move: [] };
     for (const { kind, name } of found) {
         if (!byKind[kind].includes(name)) byKind[kind].push(name);
     }
-    let remainder = leftover.replace(/\b(?:with|and|both|holding|holds|has|using|is|a|the|moves?|sets?|item|ability|nature)\b/giu, ' ')
+    let remainder = leftover.replace(new RegExp(`\\b(?:with|and|both|hold|holding|holds|held|has|using|is|a|the|moves?|movesets?|sets?|item|ability|nature|${SPANISH_FILLER})\\b`, 'giu'), ' ')
         .replace(/\s+/gu, ' ').trim();
     // A Z left beside the moves, as in "( Fly z )", marks the Z-Move holder.
     if (/^(?:z\s*)+$/iu.test(remainder)) {
@@ -664,14 +1004,15 @@ function organizedDetail(detail) {
         byKind.item.length && `Item: ${byKind.item.join(', ')}`,
         byKind.ability.length && `Ability: ${byKind.ability.join(', ')}`,
         byKind.nature.length && `Nature: ${byKind.nature.join(', ')}`,
-        ...new Set(other)
+        // A named Z-Crystal already says the Pokémon has a Z-Move.
+        ...new Set(other.filter(marker => marker !== 'Z-Move' || !byKind.item.some(item => / Z$/u.test(item))))
     ].filter(Boolean);
     return `${attributes.length ? ` (${attributes.join('; ')})` : ''}${byKind.move.length ? `: ${byKind.move.join(', ')}` : ''}`;
 }
 
 // The bracket after a name lists labelled details and markers: "(Item: Choice Band; Nature: Jolly; Z-Move)". Saved
 // officer text and learned corrections can still label the markers "Other: Z-Move".
-const DETAIL_ATTRIBUTE = '(?:(?:Item|Ability|Nature|Other): [^();]*|Z-Move|\\+Speed)';
+const DETAIL_ATTRIBUTE = '(?:(?:Item|Ability|Nature|Other): [^();]*|Z-Move|\\+Speed|Hidden Ability)';
 
 // Markers such as Z-Move show without a label.
 function withoutOtherLabel(text) {
@@ -711,18 +1052,26 @@ function readsInFull(detail) {
     return parts?.[1] === 'X';
 }
 
+// Spanish hedges: "creo q swarm", "no se si timid", "tal vez sash", "posible z".
+const SPANISH_HEDGE = 'creo(?:\\s+q(?:ue)?)?|creer[ií]a|dir[ií]a|supongo|quiz[aá]s?|posible(?:mente)?|probable(?:mente)?|seguramente'
+    + '|parece|parec[ií]a|tal\\s+vez|capaz|no\\s+s[eé](?:\\s+si)?';
+// Spanish words that describe the set or the battle rather than name a detail: "set de siempre", "full hp", "ofensivo".
+const SPANISH_COMMENT = `${SPANISH_HEDGE}|q|que|no|ni|si|es|era|fue|sin|nunca|idea|info|v[ií]|vio|usa|uso|us[oó]|muri[oó]|siempre`
+    + '|habitual|t[ií]pico|b[aá]sico|com[uú]n|standar|random|muy|m[aá]s|menos|mixto|ofensivo|defensivo|r[aá]pido|lento'
+    + '|entrenado|invertido|cuidado|ojo|daño|veloc\\p{L}*|full\\s+(?:hp|atk|spa?t?k|spd|spe|spdef|def|speed)';
 // A hedge belongs to the detail beside it: "scarf maybe", "maybe scarf", "timid ig".
-const HEDGE_START = /^(?:maybe|probably|prob|prolly|possibly|perhaps|likely|might|ig|idk|seems?|looks?|looked|felt|i\s+(?:think|guess|believe)|not\s+sure|unsure)(?![\p{L}\p{N}])/iu;
-const HEDGE_END = /(?:^|[^\p{L}\p{N}])(?:maybe|probably|prob|prolly|possibly|perhaps|likely|might|not|no|seems?)$/iu;
-// Words that describe a Pokémon before its details: "fast sash", "bulky rocky helmet stealth rock", "normal one hp ice".
-const LEADING_DESCRIPTION = /^(?:(?:(?:very|so|really|super|quite)\s+)*(?:fast|faster|slow|slower|tank|tanky|bulky|defensive|offensive|physical|special)|(?:normal|basic|standard|standart|usual|common)\s+(?:one|set)|[-+]?\d+\s*(?:speed|spe|spd))\s+/iu;
+const HEDGE_START = new RegExp(`^(?:maybe|probably|prob|prolly|possibly|perhaps|likely|might|ig|idk|seems?|looks?|looked|felt|i\\s+(?:think|guess|believe)|not\\s+sure|unsure|${SPANISH_HEDGE})(?![\\p{L}\\p{N}])`, 'iu');
+const HEDGE_END = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:maybe|probably|prob|prolly|possibly|perhaps|likely|might|not|no|seems?|${SPANISH_HEDGE})$`, 'iu');
+// Words that describe a Pokémon before its details: "fast sash", "bulky rocky helmet stealth rock", "normal one hp ice",
+// and in Spanish "set de siempre botas", "full hp spd scarf", "ofensivo life orb".
+const LEADING_DESCRIPTION = /^(?:(?:(?:very|so|really|super|quite)\s+)*(?:fast|faster|slow|slower|tank|tanky|bulky|defensive|offensive|physical|special)|(?:normal|basic|standard|standart|usual|common)\s+(?:one|set)|[-+]?\d+\s*(?:speed|spe|spd)|set\s+(?:\p{L}+\s+){0,2}de\s+siempre|set\s+(?:normal|b[aá]sico|t[ií]pico|habitual|com[uú]n|standar[dt]?)|full(?:\s+(?:y\s+)?(?:hp|atk|spa?t?k|spd|spe|spdef|def|speed))+|ofensivo|defensivo|mixto|r[aá]pido|lento)\s+/iu;
 // A remark about the Pokémon rather than a misspelt detail such as "bp" or "u-turm": "felt timid", "no scarf",
 // "basic set", "slower than 243", "my garchomp 241 speed attack first", "unsure on sets".
-const COMMENT_WORD = /(?:^|[^\p{L}\p{N}])(?:i|he|she|they|we|it|his|her|their|my|our|me|was|were|is|are|been|felt|feels?|seems?|seemed|looks?|looked|believe|think|guess|know|knew|saw|didn'?t|doesn'?t|don'?t|never|had|has|got|outsp\p{L}*|survived?|killed|rotating|leads?|leading|maybe|probably|prob|prolly|possibly|perhaps|likely|might|ig|idk|not|no|unsure|unknown|sure|idea|fast|faster|slow|slower|tank|tanky|bulky|bulk|defensive|offensive|attackers?|sweeper|wall|staller|pivot|support|than|very|so|really|(?:normal|basic|standard|standart|usual|common)\s+(?:one|set)|(?:low|high|max|min)\s+(?:speed|spd))(?![\p{L}\p{N}])|⚠|\d+\s*(?:speed|spe|spd|hp|evs?)(?!\p{L})/iu;
+const COMMENT_WORD = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:i|he|she|they|we|it|his|her|their|my|our|me|was|were|is|are|been|felt|feels?|seems?|seemed|looks?|looked|believe|think|guess|know|knew|saw|didn'?t|doesn'?t|don'?t|never|had|has|got|outsp\\p{L}*|survived?|killed|rotating|leads?|leading|maybe|probably|prob|prolly|possibly|perhaps|likely|might|ig|idk|not|no|unsure|unknown|sure|idea|fast|faster|slow|slower|tank|tanky|bulky|bulk|defensive|offensive|mixed|shiny|spdef|setter|cleric|spam|max-?speed|attackers?|sweeper|wall|staller|pivot|support|than|very|so|really|(?:normal|basic|standard|standart|usual|common)\\s+(?:one|set)|(?:low|high|max|min)\\s+(?:speed|spd)|${SPANISH_COMMENT})(?![\\p{L}\\p{N}])|⚠|\\d+\\s*(?:speed|spe|spd|hp|evs?)(?!\\p{L})`, 'iu');
 // "asusual headlong rush set" and "standard sd set" put the details inside the set they describe.
 const SET_AROUND_DETAILS = /^(?:as\s*)?(normal|basic|standard|standart|usual|common)\s+(.+)\s+set$/iu;
-// A hedge or an alternative after a detail can be about that detail: "HP ghost or ground or fire unsure".
-const HEDGE_OR_CHOICE = /(?:^|[^\p{L}\p{N}])(?:maybe|probably|prob|prolly|possibly|perhaps|likely|might|ig|idk|seems?|unsure|not\s+sure|i\s+(?:think|guess|believe)|or|nor)(?![\p{L}\p{N}])/iu;
+// A hedge or an alternative after a detail can be about that detail: "HP ghost or ground or fire unsure", "scarf o band".
+const HEDGE_OR_CHOICE = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:maybe|probably|prob|prolly|possibly|perhaps|likely|might|ig|idk|seems?|unsure|not\\s+sure|i\\s+(?:think|guess|believe)|or|nor|o|ni|${SPANISH_HEDGE})(?![\\p{L}\\p{N}])`, 'iu');
 
 // "my lando", "slower than bold pelipper" and "faster that mimikyu 31 speed" name a Pokémon to compare with, never
 // one of the opponent's.
@@ -782,7 +1131,7 @@ function segmentParts(segment) {
         const tail = segment.slice(words[index].index);
         if (HEDGE_OR_CHOICE.test(tail) || HEDGE_END.test(head) || !COMMENT_WORD.test(tail)) continue;
         const joined = `${words[index - 1][0]} ${words[index][0]}`;
-        if (/\bz\s*[- ]?moves?\b/iu.test(joined) || termsByKey.has(nameKey(joined)) || closeUniqueTerm(nameKey(joined))) continue;
+        if (Z_MOVE.test(joined) || termsByKey.has(nameKey(joined)) || closeUniqueTerm(nameKey(joined))) continue;
         if (certain(head)) return { detail: head, comment: tail };
     }
     const lead = segment.match(LEADING_DESCRIPTION);
@@ -815,7 +1164,133 @@ function commentedDetail(detail) {
     return { detail: read, comment: written.replace(/^(?:[\s,;:–—]|-(?!\d))+|[\s,;:–—.-]+$/gu, '').replace(/\s+/gu, ' ') };
 }
 
+// Spanish set descriptions are shown in the bot's words: "set de siempre", "lo típico" and "como siempre" are the usual
+// set, "set normal" and "lo básico" the standard set, and "ni idea" means no information. "lo" in these phrases is never
+// Life Orb.
+const SET_PHRASES = [
+    [/(?<![\p{L}\p{N}])(?:(?:(?:el|su|un)\s+)?(?:mismo\s+)?set\s+(?:\p{L}+\s+){0,2}de\s+siempre|(?:lo|el|la)\s+de\s+siempre|de\s+siempre|como\s+siempre|(?:el\s+|su\s+)?mismo\s+set|lo\s+(?:mismo|t[ií]pico|normal|usual|habitual)|set\s+(?:t[ií]pico|habitual|com[uú]n|usual))(?![\p{L}\p{N}])/giu, 'usual set'],
+    [/(?<![\p{L}\p{N}])(?:lo\s+b[aá]sico|set\s+(?:b[aá]sico|normal|est[aá]ndar|standar[dt]?)|(?:b[aá]sico|est[aá]ndar|standar)\s+set)(?![\p{L}\p{N}])/giu, 'standard set'],
+    [/(?<![\p{L}\p{N}])(?:ni\s+(?:puta\s+)?(?:idea|diea)|no\s+lo\s+s[eé])(?![\p{L}\p{N}])/giu, 'no info'],
+    [/(?<![\p{L}\p{N}])no\s+(?:le\s+)?vi\s+(?:sus?\s+)?(?:moves?|moveset|movimientos|ataques|set)(?![\p{L}\p{N}])/giu, 'moves not seen']
+];
+// A detail of one word that only describes the set.
+const SET_WORDS = [[/^(?:t[ií]pico|habitual|com[uú]n|siempre)$/iu, 'usual set'], [/^(?:est[aá]ndar|standar[dt]?|b[aá]sico)$/iu, 'standard set'],
+    [/^(?:no\s+s[eé]|sin\s+info|n\/?a)$/iu, 'no info'], [/^mixto$/iu, 'mixed'], [/^ofensivo$/iu, 'offensive'], [/^defensivo$/iu, 'defensive']];
+
+// Moves named in a Spanish remark, as "surf" in "solo me usó surf"; null when anything else is written there.
+function remarkMoves(text) {
+    const { found, leftover } = recognizedTerms(text, { allowTypo: true });
+    return found.length && found.every(term => term.kind === 'move') && !nameKey(leftover.replace(/\b(?:y|and|o|or)\b/giu, ''))
+        ? found.map(term => term.name) : null;
+}
+
+// "solo me usó surf" and "solo pegó con scald" list the only moves seen; "murió de un earthquake" and "se fue de un
+// rayo hielo" name the move that knocked the Pokémon out, and a "?" before it means its set was not seen. Words after
+// the move about who used it ("de mi garchomp", "del Mega Diancie") are left out. A speed such as "con más de
+// 241spd" is a remark about the Pokémon. Returns the detail without these phrases and the remarks they make.
+const BATTLE_REMARKS = [
+    [/(?:^|\s)(\?\s*)?(?:muri[oó]|se\s+fue)\s+de\s+un\s+(?:golpe|putazo)(?![\p{L}\p{N}]).*$/iu, () => ({ remarks: ["KO'd in one hit"] }), false],
+    [/(?<![\p{L}\p{N}])s[oó]lo\s+(?:me\s+|nos\s+)?(?:us[oó]|peg[oó]|atac[oó]|tir[oó])(?:\s+con)?\s+(.+?)\s*$/iu, moves => ({
+        moves: moves.join(', '), remarks: [moves.length > 1 ? 'only moves used' : 'only move used'] })],
+    [/(?:^|\s)(\?\s*)?(?:muri[oó]|se\s+fue)\s+(?:de|con)\s+(?:un\s+|una\s+)?(.+?)(?:\s+(?:de\s+(?:mi|su|un|una|el|la)|del|con\s+(?:el|la|mi|su))\s+.*)?\s*$/iu,
+        (moves, unseen) => ({ remarks: [unseen ? 'no info' : null, `KO'd with ${moves.join(' or ')}`].filter(Boolean) })]
+];
+const SPEED_REMARK = /(?:^|\s)(?:con\s+)?(m[aá]s|menos)\s+de\s+(\d{3})\s*(?:spd|spe|speed|de\s+velocidad)(?![\p{L}\p{N}])/iu;
+
+function battleRemarks(detail) {
+    let text = String(detail || '');
+    const remarks = [];
+    for (const [pattern, write, needsMoves = true] of BATTLE_REMARKS) {
+        const match = text.match(pattern);
+        if (!match) continue;
+        const moves = needsMoves ? remarkMoves(match[match.length - 1] || '') : [];
+        if (!moves) continue;
+        const written = write(moves, match[1]);
+        text = `${text.slice(0, match.index)} ${written.moves || ''}`.trim();
+        remarks.push(...written.remarks);
+    }
+    const speed = text.match(SPEED_REMARK);
+    if (speed) {
+        text = `${text.slice(0, speed.index)} ${text.slice(speed.index + speed[0].length)}`.trim();
+        remarks.push(`${/^m[aá]s$/iu.test(speed[1]) ? 'more' : 'less'} than ${speed[2]} Speed`);
+    }
+    return { text, remarks };
+}
+
+// A formatted row with more remarks after its own, in one bracket: "- Zapdos (defensive; more than 241 Speed)".
+function withRemarks(row, remarks) {
+    if (!remarks.length) return row;
+    const own = row.match(/^(.*) \(([^()]+)\)$/u);
+    const attributes = own && new RegExp(`^${DETAIL_ATTRIBUTE}(?:; ${DETAIL_ATTRIBUTE})*$`, 'u').test(own[2]);
+    return own && !attributes ? `${own[1]} (${own[2]}; ${remarks.join('; ')})` : `${row} (${remarks.join('; ')})`;
+}
+
+function standardRemarks(detail) {
+    // A phrase is replaced where it starts the detail or ends a part of it, never inside a sentence: "hacía lo mismo era
+    // la única forma" keeps its words.
+    const text = SET_PHRASES.reduce((value, [pattern, phrase]) => value.replace(pattern, (match, offset, input) =>
+        !input.slice(0, offset).trim() || /^\s*(?:$|[,;/|()[\].!?]|[-–—])/u.test(input.slice(offset + match.length))
+            ? phrase : match), String(detail || ''));
+    const bare = text.trim().replace(/^[-:;,\s]+|[\s.!]+$/gu, '');
+    const word = SET_WORDS.find(([pattern]) => pattern.test(bare));
+    return word ? text.replace(bare, word[1]) : text;
+}
+
+// "sacred" is Sacred Fire for Ho-Oh and Entei, the only Pokémon that learn it, and Sacred Sword for any other.
+const SACRED_FIRE_SPECIES = new Set(['Ho-Oh', 'Entei']);
+// Two-letter shorthand whose meaning depends on the Pokémon: "ss" is Aegislash's Sacred Sword, "bp" is Scizor's Bullet
+// Punch but Corviknight's Body Press, "bb" Greninja's Battle Bond and "sb" Chansey's Soft-Boiled. Keldeo learns both
+// Sacred Sword and Secret Sword, so its "ss" stays as written, as do the letters on any other Pokémon.
+const SPECIES_SHORTHAND = new Map([
+    ['ss', [[/^(?:Aegislash|Gallade|Cobalion|Terrakion|Virizion)/u, 'Sacred Sword']]],
+    ['bp', [[/^(?:Scizor|Metagross|Lucario|Mawile)/u, 'Bullet Punch'],
+        [/^(?:Corviknight|Skarmory|Ferrothorn|Registeel|Cobalion|Zamazenta|Avalugg)/u, 'Body Press']]],
+    ['bb', [[/^Greninja/u, 'Battle Bond']]],
+    ['sb', [[/^(?:Chansey|Blissey)/u, 'Soft-Boiled']]]
+]);
+
+function speciesMoves(species, text) {
+    return text.replace(/(?<![\p{L}\p{N}])sacred(?!\s*(?:fire|sword))(?![\p{L}\p{N}])/giu,
+        SACRED_FIRE_SPECIES.has(species) ? 'Sacred Fire' : 'Sacred Sword')
+        .replace(/(?<![\p{L}\p{N}])(?:ss|bp|bb|sb)(?![\p{L}\p{N}])/giu, word =>
+            SPECIES_SHORTHAND.get(word.toLowerCase()).find(([pattern]) => pattern.test(species))?.[1] || word);
+}
+
+// A row the parser read in full: a Pokémon, then its labelled details, moves and a remark.
+function readRow(row) {
+    const parts = String(row || '').match(/^- ([^():;]+?)(?: \(([^()]*\p{L}[^()]*)\))?(?:: ([^():;]+))?(?: \(([^()]*\p{L}[^()]*)\))?$/u);
+    const label = parts?.[1]?.trim();
+    const heading = label && matchSpeciesHeading(label, { allowBroadAlias: true });
+    const moves = parts?.[3] ? parts[3].split(', ') : [];
+    // A bracket before the moves or before a remark holds labelled details; only a lone bracket may be a remark.
+    const labelled = !parts?.[2] || !parts[3] && !parts[4]
+        || new RegExp(`^${DETAIL_ATTRIBUTE}(?:; ${DETAIL_ATTRIBUTE})*$`, 'u').test(parts[2]);
+    return Boolean(heading?.species && heading.end === label.length) && labelled
+        && moves.every(move => move.split(' or ').every(name => termNames.get('move').has(name)));
+}
+
+// The set phrases, "sacred" and unseen move slots are tidied only when that lets the whole line be read; free text
+// stays exactly as the scout wrote it.
 function formatEntry(species, remainder) {
+    const written = String(remainder || '');
+    const battle = battleRemarks(written);
+    const tidy = speciesMoves(species, standardRemarks(battle.text))
+        // A "?" in a slot of the move list stands for a move the scout did not see: "volt switch - roost - ? - ?",
+        // and a bracket of such slots, "( ? - ? - ? - ? )", says nothing was seen.
+        .replace(/[([]\s*(?:\?+\s*[-–—/,]?\s*)+[)\]]/gu, ' ')
+        .replace(/(?:^\s*|\s*[-–—/,|:]\s*)\?+(?=\s*(?:[-–—/,|]|$))/gu, '');
+    const row = withRemarks(formatRow(species, tidy), battle.remarks);
+    if (readRow(row)) return row;
+    // A short remark without any detail, as "not sure" or "unknown movesets, unknown held item", is shown as a remark.
+    const remark = written.trim().replace(/^[-–—:;,\s]+/u, '');
+    if (remark && !/[:()[\]\n?]/u.test(remark) && remark.split(/\s+/u).length <= 8 && COMMENT_WORD.test(remark)
+        && !recognizedTerms(remark, { allowTypo: true }).found.length) {
+        return `- ${displaySpecies(species)} (${remark})`;
+    }
+    return tidy === written ? row : formatRow(species, written);
+}
+
+function formatRow(species, remainder) {
     let detail = String(remainder || '');
     const regional = detail.match(/^\s*\/?\s*((?:choice\s+)?(?:scarf|scraff))?\s*[-/;,]*\s*(Hisui|Alola|Galar|Paldea)(?:i?an|n)?\b\s*[-/;,]?/iu);
     if (regional) {
@@ -852,25 +1327,31 @@ function formatEntry(species, remainder) {
             detail = detail.slice(mega[0].length);
         }
     }
-    const typedZ = [];
-    const rest = detail.replace(TYPED_Z, written => {
-        const crystal = Z_CRYSTALS[written.match(new RegExp(Z_TYPE, 'iu'))?.[0].toLowerCase()];
-        if (crystal) return ` ${crystal} `;
-        typedZ.push(written.trim());
-        return ' ';
-    }).replace(/\(\s*\)|\[\s*\]/gu, ' ');
-    const comment = commentedDetail(rest);
-    const readable = Boolean(comment) || readsInFull(rest);
-    // When the rest cannot be read, or a crystal name would land inside a remark, the Z words stay as written.
-    const crystalInRemark = comment && Object.values(Z_CRYSTALS).some(name => comment.comment.includes(name) && !detail.includes(name));
-    if (rest !== detail && (!readable || crystalInRemark)) {
-        const written = commentedDetail(detail);
-        return `- ${displaySpecies(species)}${organizedDetail(written ? written.detail : detail)}${written ? ` (${written.comment})` : ''}`;
+    const outer = rowSpecies;
+    rowSpecies = species;
+    try {
+        const typedZ = [];
+        const rest = detail.replace(TYPED_Z, written => {
+            const crystal = Z_CRYSTALS[written.match(new RegExp(Z_TYPE, 'iu'))?.[0].toLowerCase()];
+            if (crystal) return ` ${crystal} `;
+            typedZ.push(written.trim());
+            return ' ';
+        }).replace(/\(\s*\)|\[\s*\]/gu, ' ');
+        const comment = commentedDetail(rest);
+        const readable = Boolean(comment) || readsInFull(rest);
+        // When the rest cannot be read, or a crystal name would land inside a remark, the Z words stay as written.
+        const crystalInRemark = comment && Object.values(Z_CRYSTALS).some(name => comment.comment.includes(name) && !detail.includes(name));
+        if (rest !== detail && (!readable || crystalInRemark)) {
+            const written = commentedDetail(detail);
+            return `- ${displaySpecies(species)}${organizedDetail(written ? written.detail : detail)}${written ? ` (${written.comment})` : ''}`;
+        }
+        // Remarks keep the order the scout wrote them in.
+        const position = text => { const at = detail.toLowerCase().indexOf(text.split(', ')[0].toLowerCase()); return at < 0 ? Infinity : at; };
+        const remarks = [...(comment ? [comment.comment] : []), ...typedZ].sort((a, b) => position(a) - position(b));
+        return `- ${displaySpecies(species)}${organizedDetail(comment ? comment.detail : rest)}${remarks.length ? ` (${remarks.join(', ')})` : ''}`;
+    } finally {
+        rowSpecies = outer;
     }
-    // Remarks keep the order the scout wrote them in.
-    const position = text => { const at = detail.toLowerCase().indexOf(text.split(', ')[0].toLowerCase()); return at < 0 ? Infinity : at; };
-    const remarks = [...(comment ? [comment.comment] : []), ...typedZ].sort((a, b) => position(a) - position(b));
-    return `- ${displaySpecies(species)}${organizedDetail(comment ? comment.detail : rest)}${remarks.length ? ` (${remarks.join(', ')})` : ''}`;
 }
 
 function bracketEntries(line) {
@@ -918,16 +1399,26 @@ function partOfKnownTerm(line, start, end) {
     return found.length === 1 && !nameKey(leftover) && /\s/u.test(found[0].written);
 }
 
-// "my landorus jolly was faster" and "killed my diance and latios" name the scout's own Pokémon, never the
-// opponent's.
-function reporterPokemon(line, start) {
-    return /(?:^|[^\p{L}\p{N}])(?:my|our)\s+(?:own\s+)?(?:[\p{L}\p{N}'’-]+\s*(?:,|\band\b|&)\s*){0,3}$/iu.test(line.slice(0, start));
+// "my landorus jolly was faster", "killed my diance and latios", "mi garchomp" and "el magnezone mío" name the scout's
+// own Pokémon, never the opponent's.
+function reporterPokemon(line, start, end = null) {
+    return /(?:^|[^\p{L}\p{N}])(?:my|our|mis?|nuestr[oa]s?)\s+(?:own\s+)?(?:[\p{L}\p{N}'’-]+\s*(?:,|\band\b|&|\by\b)\s*){0,3}$/iu.test(line.slice(0, start))
+        || end !== null && /^\s+m[ií][oa]s?(?![\p{L}\p{N}])/iu.test(line.slice(end));
+}
+
+// "murió de un power gem del Mega Diancie", "killed by a Garchomp" and "lo maté con el venu" name the Pokémon that
+// used a move, not another team member.
+function attackerPokemon(line, start) {
+    return /(?:^|[^\p{L}\p{N}])(?:del|de\s+(?:un|una|el|la|mi|su)|by|from|con\s+(?:el|la|mi|su)|vs\.?|contra|against)\s+(?:mega\s+)?$/iu
+        .test(line.slice(0, start));
 }
 
 // Whether a Pokémon read inside a clause rather than at its start is a real team member.
 function teamMention(line, start, match) {
-    return Boolean(match?.species) && !reporterPokemon(line, start)
-        && (match.kind === 'exact' || !partOfKnownTerm(line, start, start + match.end));
+    // A lone Z before a name marks its Z-Move, as in "Z mew", which the move dictionary also lists as Genesis Supernova.
+    const zBefore = /(?:^|[^\p{L}\p{N}])z\s+$/iu.test(line.slice(0, start));
+    return Boolean(match?.species) && !reporterPokemon(line, start, start + match.end) && !attackerPokemon(line, start)
+        && (match.kind === 'exact' ? zBefore || !endsKnownTerm(line, start, start + match.end) : !partOfKnownTerm(line, start, start + match.end));
 }
 
 // "hypno" names Hypno and is also shorthand for Hypnosis. After another Pokémon on the same line, as in
@@ -936,6 +1427,11 @@ function moveNamedLikeSpecies(text) {
     const { found, leftover } = recognizedTerms(text);
     return found.length === 1 && found[0].kind === 'move' && !nameKey(leftover);
 }
+
+// "bolt" in a list of a Pokémon's details is its Bolt move, as in "victini band / v / bolt" and "kyurem z / bolt / sub",
+// not Raging Bolt.
+const BOLT_MOVES = new Map([['Victini', 'Bolt Strike'], ['Zekrom', 'Bolt Strike'], ['Kyurem', 'Fusion Bolt'],
+    ['Kyurem-Black', 'Fusion Bolt'], ['Dracozolt', 'Bolt Beak'], ['Arctozolt', 'Bolt Beak']]);
 
 function inlineSeparatedEntries(line) {
     const headings = [];
@@ -1112,10 +1608,10 @@ function modifierFirstEntries(line) {
 }
 
 // Words that join details without adding one, as in "scarf with flip turn".
-const DETAIL_FILLER = /\b(?:with|and|holding|holds|has|have|using|is|a|the|moves?|item|ability|nature|prob(?:ably)?|maybe|might)\b/giu;
+const DETAIL_FILLER = new RegExp(`\\b(?:with|and|holding|holds|has|have|using|is|a|the|moves?|item|ability|nature|prob(?:ably)?|maybe|might|${SPANISH_FILLER})\\b`, 'giu');
 
 function onlyKnownDetails(text) {
-    const source = String(text || '').replace(/\bz\s*[- ]?moves?\b/giu, ' ').replace(/\+\s*speed\b/giu, ' ');
+    const source = String(text || '').replace(Z_MOVES, ' ').replace(/\+\s*speed\b/giu, ' ');
     const { found, leftover } = recognizedTerms(source, { allowTypo: true });
     return found.length > 0 && !nameKey(leftover.replace(DETAIL_FILLER, ' '));
 }
@@ -1172,6 +1668,24 @@ function splitAtPokemonAfterParenthesis(clause) {
     return parts;
 }
 
+// "magne zone and nido ???" and "zapdos y heatran ni idea" name two Pokémon; a "?" or "ni idea" after both applies to
+// both of them.
+function pairedEntries(line) {
+    const first = matchSpeciesHeading(line, { allowTypo: true, allowBroadAlias: true });
+    const join = first?.species && line.slice(first.end).match(/^\s+(?:and|y|&|\+)\s+/iu);
+    if (!join) return null;
+    const rest = line.slice(first.end + join[0].length);
+    const second = matchSpeciesHeading(rest, { allowTypo: true, allowBroadAlias: true });
+    if (!second?.species || second.species === first.species) return null;
+    const tail = rest.slice(second.end).trim();
+    const unseen = /^[?¿\s]*$/u.test(tail);
+    if (!unseen && standardRemarks(tail).trim().replace(/[?.!\s]+$/u, '') !== 'no info') return null;
+    const detail = unseen ? '' : 'no info';
+    const uncertainNames = [[first, line], [second, rest]].filter(([match]) => match.kind === 'typo' && match.distance > 2)
+        .map(([match, text]) => `${text.slice(0, match.end)} → ${match.species}`);
+    return { entries: [formatEntry(first.species, detail), formatEntry(second.species, detail)], uncertainNames };
+}
+
 function detailClauseEntries(line) {
     // Sentences and a spaced slash also separate Pokémon: "azelf taunt / pinsir adamant / breloom spore".
     const clauses = splitTopLevelClauses(line).flatMap(clause => clause.split(/\.+\s+(?=\S)|\s+\/\s+/u))
@@ -1184,6 +1698,11 @@ function detailClauseEntries(line) {
     // Details after an unrecognised clause, as in "gall life orb, psycho cut", belong to it rather than the Pokémon before.
     let afterNote = false;
     for (const clause of clauses) {
+        const bolt = rows.length && nameKey(clause) === 'bolt' && BOLT_MOVES.get(rows.at(-1).species);
+        if (bolt) {
+            rows.at(-1).details.push(bolt);
+            continue;
+        }
         let lead = matchSpeciesHeading(clause);
         if (rows.length && lead?.species && lead.end === clause.length && moveNamedLikeSpecies(clause)) lead = null;
         if (!lead?.species && onlyKnownDetails(clause)) {
@@ -1295,6 +1814,15 @@ function isSeparatorLine(line) {
     return /^[\s\-_=~*#+|.·•—–─━═]{3,}$/u.test(String(line || ''));
 }
 
+// Scouts number an opponent's teams after the name: "Giini T2", "karvelas team 2", "Caauu (Team 2)", "GDarch (2)",
+// "Tgbnamish [2]". A single digit in brackets is that number, never a rating.
+const TEAM_NUMBER_SUFFIX = /\s+(?:\(?(?:team|t)\s*(\d{1,2})\)?|[([](\d)[)\]])$/iu;
+
+function teamNumberNote(text) {
+    const match = ` ${String(text || '').trim()}`.match(TEAM_NUMBER_SUFFIX);
+    return match && match.index === 0 ? `Team ${Number(match[1] || match[2])}` : null;
+}
+
 function noteWithoutIgnHeading(value, ign) {
     const original = String(value || '').trim();
     if (!ign) return original;
@@ -1305,7 +1833,11 @@ function noteWithoutIgnHeading(value, ign) {
         && /^\(\s*\d{1,4}\s*(?:(?:pvp\s*)?(?:rating|rtg|rt))?\s*\)$/iu.test(heading[2].trim());
     if (!heading || nameKey(heading[1]) !== nameKey(ign) && !near) return original;
 
-    let detail = heading[2].trim();
+    let detail = heading[2].trim().replace(/^\*+|\*+$/gu, '').trim();
+    const teamNote = teamNumberNote(detail);
+    if (teamNote) return teamNote;
+    // "Name [391]" gives the rating in square brackets.
+    if (/^\[\s*\d{2,4}\s*(?:(?:pvp\s*)?(?:rating|rtg|rt|elo))?\s*\]$/iu.test(detail)) return '';
     const parenthetical = detail.match(/^\(([^)\n]{1,80})\)\s*([\s\S]*)$/u);
     if (parenthetical) {
         const inside = parenthetical[1].trim();
@@ -1536,6 +2068,12 @@ function splitScoutText(text, ign = null, { allowContextualDetails = false, cont
 
         const body = ign && firstWord && nameKey(firstWord[1]) === nameKey(ign)
             ? rosterLine.replace(/^\s*(?:\(\s*\d{1,4}\s*\)\s*)?(?:-->|->|=>|:)?\s*/u, '') : rosterLine;
+        const paired = pairedEntries(body);
+        if (paired) {
+            team.push(...paired.entries);
+            uncertainNames.push(...paired.uncertainNames);
+            continue;
+        }
         const detailClauses = detailClauseEntries(body);
         if (detailClauses) {
             team.push(...detailClauses.entries);
@@ -1651,9 +2189,18 @@ function teamLineSpecies(line) {
     return match?.species || null;
 }
 
-// The screenshot's team preview adds the Pokémon a message left out. When both together name more than six, they
-// disagree on a name, as when a scout writes "Porygon" for the Porygon2 on screen: the message's team stays as
-// written and the preview rows that do not fit are returned in leftOut.
+// A Pokémon the bot read from a screenshot rather than from a scout's words carries this remark until a person
+// confirms the report or another message of the report names it (`withoutScreenshotMark`).
+const SEEN_IN_SCREENSHOT = 'seen in screenshot';
+const SCREENSHOT_MARK = / \(seen in screenshot\)|; seen in screenshot(?=\))/gu;
+
+function withoutScreenshotMark(text) {
+    return String(text ?? '').replace(SCREENSHOT_MARK, '');
+}
+
+// The screenshot's team preview adds the Pokémon a message left out, marked as seen in the screenshot. When both
+// together name more than six, they disagree on a name, as when a scout writes "Porygon" for the Porygon2 on screen:
+// the message's team stays as written and the preview rows that do not fit are returned in leftOut.
 function mergePreviewTeam(teamText, previewText) {
     const rows = String(teamText || '').split(/\n/u).map(line => line.trim()).filter(Boolean);
     const missing = [];
@@ -1663,13 +2210,14 @@ function mergePreviewTeam(teamText, previewText) {
         if (!rows.includes(line) && !missing.includes(line)) missing.push(line);
     }
     const fits = rows.length + missing.length <= 6;
-    return { teamText: [...rows, ...(fits ? missing : [])].join('\n') || null, leftOut: fits ? [] : missing };
+    const seen = missing.map(line => withRemarks(line, [SEEN_IN_SCREENSHOT]));
+    return { teamText: [...rows, ...(fits ? seen : [])].join('\n') || null, leftOut: fits ? [] : missing };
 }
 
 module.exports = {
     IGN_LABEL, IGN_LABEL_SEPARATOR, isSeparatorLine, adjacentSwap, editDistanceWithin,
     commaRosterEntries, hasKnownTeamDetail, inlineSeparatedEntries, isPokemonDetailNote,
     matchKnownTermHeading, matchSpeciesHeading, mergePreviewTeam, nameKey, paddedLineBreaks, reportContextSpecies,
-    recognizedTerms, resolveNoteShorthand, sameTeamSpecies, soundKey, splitScoutText, teamFromPreview, teamLineSpecies,
-    withoutOtherLabel
+    recognizedTerms, resolveNoteShorthand, sameTeamSpecies, setTermLanguages, soundKey, termLanguageOrder, SPANISH_FILLER, splitScoutText, TEAM_NUMBER_SUFFIX, teamFromPreview,
+    teamLineSpecies, teamNumberNote, UNCERTAIN_DETAIL, withoutOtherLabel, withoutScreenshotMark, Z_MOVE
 };

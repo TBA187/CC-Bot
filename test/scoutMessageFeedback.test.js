@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ScoutMessageFeedback, completeSingleMessage, feedbackOutcome, reviewFeedbackText } = require('../features/pvp-scouting/ScoutMessageFeedback.js');
 const { PvpScoutIngestor, canArchiveMessage, buildGroupLinks } = require('../features/pvp-scouting/PvpScoutIngestor.js');
-const { PvpScoutStore, MISSING_TEAM_REASON } = require('../features/pvp-scouting/PvpScoutStore.js');
+const { PvpScoutStore, MISSING_TEAM_REASON, UNIDENTIFIED_POKEMON_REASON } = require('../features/pvp-scouting/PvpScoutStore.js');
 const { extractScoutData } = require('../features/pvp-scouting/PvpScoutParser.js');
 
 const ID = '1554691886654955681';
@@ -641,6 +641,58 @@ test('feedback job writes scope the author and report, and stale completions can
     assert.match(calls[6].sql, /AND revision = \? AND publication_notified = 0/u);
 });
 
+test('a report with an unidentified Pokémon goes to an officer only while no decision protects it', async () => {
+    const calls = [];
+    let affectedRows = 1;
+    const store = new PvpScoutStore({ channelId: CHANNEL, db: { async query(sql, params) {
+        calls.push({ sql, params }); return [{ affectedRows }];
+    } } });
+    store.schemaReady = true;
+    assert.equal(await store.markUnidentifiedPokemon(ROOT, 'chango chaos mismo set'), true);
+    affectedRows = 0;
+    assert.equal(await store.markUnidentifiedPokemon(ROOT, 'chango chaos mismo set'), false);
+    assert.deepEqual(calls[0].params, [`${UNIDENTIFIED_POKEMON_REASON}: "chango chaos mismo set". Check the original message.`, ROOT, CHANNEL]);
+    for (const guard of [/review_status = 'not_required'/u, /reviewed_by_id IS NULL/u, /\$\.locked/u, /is_deleted = 0/u, /opponent_ign IS NOT NULL/u]) {
+        assert.match(calls[0].sql, guard);
+    }
+});
+
+test('startup gives every saved report of an opponent the spelling the game shows, capitals included', async () => {
+    const calls = [];
+    const store = new PvpScoutStore({ channelId: CHANNEL, db: { async query(sql, params) {
+        calls.push({ sql, params });
+        return sql.includes('SELECT m.*') ? [[]] : [{ affectedRows: 0 }];
+    } } });
+    store.schemaReady = true;
+    store.knownIgnEvidence = async () => [];
+    store.staffReviewLearning = async () => null;
+    await store.refreshAutomaticRecords();
+    const update = calls.find(call => /SET opponent_ign = \?/u.test(call.sql) && call.params[2] === 'gdarch');
+    assert.deepEqual(update.params, ['Gdarch', CHANNEL, 'gdarch', 'Gdarch']);
+    assert.match(update.sql, /opponent_ign COLLATE utf8mb4_bin <> \?/u, 'a name that differs only in capitals is updated');
+});
+
+test('startup keeps an officer check for an unidentified Pokémon until an officer resolves it', async () => {
+    const reason = `${UNIDENTIFIED_POKEMON_REASON}: "chango chaos mismo set". Check the original message.`;
+    const raw = scout({ message_content: 'Opponent IGN: Blacku\nGliscor toxic', attachments_json: '[]', ocr_json: '[]',
+        review_status: 'pending', review_reason: reason, content_hash: 'report', ign_confidence: 0.99, ign_source: 'text_label' });
+    let reads = 0;
+    const updates = [];
+    const store = new PvpScoutStore({ channelId: CHANNEL, db: { async query(sql, params) {
+        if (sql.includes('SELECT m.*')) return [reads++ ? [] : [raw]];
+        if (sql.includes('SET classification')) updates.push({ sql, params });
+        return [{ affectedRows: 1 }];
+    } } });
+    store.schemaReady = true;
+    store.knownIgnEvidence = async () => [];
+    store.staffReviewLearning = async () => null;
+    await store.refreshAutomaticRecords();
+    for (const update of updates) {
+        assert.equal(update.params[8], 'pending');
+        assert.equal(update.params[9], reason);
+    }
+});
+
 test('startup keeps an unfinished IGN-only live report in review rather than publishing its header', async () => {
     const raw = scout({ message_content: 'Opponent IGN: Blacku', attachments_json: '[]',
         ocr_json: '[]', team_text: null, review_status: 'pending', review_reason: MISSING_TEAM_REASON,
@@ -660,6 +712,45 @@ test('startup keeps an unfinished IGN-only live report in review rather than pub
     for (const update of updates) {
         assert.equal(update.params[8], 'pending');
         assert.equal(update.params[9], MISSING_TEAM_REASON);
+    }
+});
+
+test('a name posted alone is saved as the report heading only when no officer or member decision protects it', async () => {
+    const calls = [];
+    let affectedRows = 1;
+    const store = new PvpScoutStore({ channelId: CHANNEL, db: { async query(sql, params) {
+        calls.push({ sql, params }); return [{ affectedRows }];
+    } } });
+    store.schemaReady = true;
+    assert.equal(await store.promoteNameHeader(ROOT, 'SHINYCHANSEY', 'Team 2'), true);
+    affectedRows = 0;
+    assert.equal(await store.promoteNameHeader(ROOT, 'SHINYCHANSEY', 'Team 2'), false, 'a protected message is left unchanged');
+    assert.deepEqual(calls[0].params, ['SHINYCHANSEY', 'shinychansey', 'Team 2', ROOT, CHANNEL]);
+    assert.match(calls[0].sql, /ign_source = 'name_header'/u);
+    for (const guard of [/ign_normalized IS NULL/u, /classification = 'ignored'/u, /reviewed_by_id IS NULL/u, /\$\.locked/u, /is_deleted = 0/u]) {
+        assert.match(calls[0].sql, guard);
+    }
+});
+
+test('startup keeps a name heading while its report has other messages and returns a lone one to chat', async () => {
+    for (const hasMembers of [true, false]) {
+        const raw = scout({ message_id: ROOT, root_message_id: ROOT, message_content: '-YKHTSU', attachments_json: '[]',
+            ocr_json: '[]', team_text: null, notes: null, opponent_ign: 'YKHTSU', ign_normalized: 'ykhtsu',
+            ign_confidence: 0.86, ign_source: 'name_header', content_hash: 'header' });
+        let reads = 0;
+        const updates = [];
+        const store = new PvpScoutStore({ channelId: CHANNEL, db: { async query(sql, params) {
+            if (sql.includes('SELECT m.*')) return [reads++ ? [] : [raw]];
+            if (sql.includes('SELECT 1 FROM pvp_scout_messages')) return [hasMembers ? [{ 1: 1 }] : []];
+            if (sql.includes('SET classification')) updates.push({ sql, params });
+            return [[]];
+        } } });
+        store.schemaReady = true;
+        store.knownIgnEvidence = async () => [];
+        store.staffReviewLearning = async () => null;
+        await store.refreshAutomaticRecords();
+        assert.equal(updates.length, hasMembers ? 0 : 1);
+        if (!hasMembers) assert.equal(updates[0].params[0], 'ignored');
     }
 });
 

@@ -2,7 +2,8 @@
 'use strict';
 
 const { IGN_LABEL, IGN_LABEL_SEPARATOR, commaRosterEntries, hasKnownTeamDetail, inlineSeparatedEntries, isSeparatorLine, matchKnownTermHeading,
-    matchSpeciesHeading, mergePreviewTeam, paddedLineBreaks, splitScoutText, teamFromPreview, withoutOtherLabel } = require('./PokemonTeamParser.js');
+    matchSpeciesHeading, mergePreviewTeam, paddedLineBreaks, splitScoutText, TEAM_NUMBER_SUFFIX, teamFromPreview,
+    teamNumberNote, withoutOtherLabel } = require('./PokemonTeamParser.js');
 const { reviewedTextKey, reviewPatternKey } = require('./ScoutReviewLearning.js');
 
 const IGN_PATTERN = '[\\p{L}\\p{N}_.-]{2,32}';
@@ -16,12 +17,32 @@ const PLACEHOLDER_IGN = /^(?:unknown|unsure|idk|none|forgot|n\.?a)$/iu;
 // Words members use as sub-headings inside one report; they never start another opponent's report.
 const REPORT_SECTION_WORD = /^(?:teams?|notes?|scouts?|opponent|pokemon|pok[eé]mon|ign|rating|pvp|ranked|moves?|movesets?|items?|info|details|leads?|sweepers?|walls?|tanks?|core|bench|backup|backline|others?|rest|pivots?|support|hazards|setup|offen[cs]e|defen[cs]e|stall|megas?|also|and|or|vs)$/iu;
 // Keep names whose spelling has confirmed consistent across reports.
+// The spelling an opponent's name has in the game, where scouts type it in different capitals. Screenshots show it:
+// "Gdarch" in the battle header, although scouts write GDarch, gdarch and GDARCH.
 const IGN_DISPLAY_NAMES = new Map([
-    ['90skid', '90skid'],
-    ['goldenp1kachu', 'Goldenp1kachu'],
-    ['gesb', 'gesb'],
-    ['justbillionare', 'Justbillionare'],
-    ['gal1leo', 'Gal1leo']
+    ['90skid', '90skid'], ['goldenp1kachu', 'Goldenp1kachu'], ['gesb', 'gesb'], ['justbillionare', 'Justbillionare'],
+    ['gal1leo', 'Gal1leo'], ['8rulos7', '8rulos7'], ['akilles', 'Akilles'], ['alderan19', 'Alderan19'],
+    ['alexanbangz', 'Alexanbangz'], ['andrehehe', 'Andrehehe'], ['anithebee', 'Anithebee'], ['anonym0use', 'Anonym0use'],
+    ['antani1', 'Antani1'], ['aryanash2', 'Aryanash2'], ['bagadzilla', 'Bagadzilla'], ['bluefire7', 'Bluefire7'],
+    ['charank358', 'Charank358'], ['chihirac', 'Chihirac'], ['chillaui', 'Chillaui'], ['delzy', 'Delzy'],
+    ['diablo502', 'Diablo502'], ['dund66', 'Dund66'], ['ekel1717', 'Ekel1717'], ['elcapi77', 'Elcapi77'],
+    ['fabion', 'Fabion'], ['facecutter', 'Facecutter'], ['furiousbliss', 'Furiousbliss'], ['gdarch', 'Gdarch'],
+    ['gh0st2602', 'Gh0st2602'], ['h3h3h3', 'H3h3h3'], ['he1mao2', 'He1mao2'], ['itssoham', 'Itssoham'],
+    ['jkarrrrr', 'Jkarrrrr'], ['jonaleen', 'Jonaleen'], ['jorogumo', 'Jorogumo'], ['joshuacampita17', 'Joshuacampita17'],
+    ['justingwapo', 'Justingwapo'], ['karvelas', 'Karvelas'], ['lamola', 'Lamola'], ['lasthope4', 'Lasthope4'],
+    ['leo1019', 'Leo1019'], ['leoreece', 'Leoreece'], ['loczerinho', 'Loczerinho'], ['lufey', 'Lufey'],
+    ['madhavxdark', 'Madhavxdark'], ['magikarpsh', 'Magikarpsh'], ['malltesers', 'Malltesers'], ['mattegray', 'Mattegray'],
+    ['maxtrainerbr', 'Maxtrainerbr'], ['minhypro', 'Minhypro'], ['monica2303', 'Monica2303'], ['mrsecretz', 'Mrsecretz'],
+    ['n1ka', 'N1ka'], ['neopokemon2x', 'Neopokemon2x'], ['ngiannas', 'Ngiannas'], ['nikolo13', 'Nikolo13'],
+    ['nimn1m', 'Nimn1m'], ['norex', 'Norex'], ['nottanyaa', 'Nottanyaa'], ['pmt', 'Pmt'], ['pokemon9x', 'Pokemon9x'],
+    ['poppachav', 'Poppachav'], ['rachelgardner', 'Rachelgardner'], ['raghav1234', 'Raghav1234'], ['rigi', 'Rigi'],
+    ['rogue005', 'Rogue005'], ['sakayanagi', 'Sakayanagi'], ['scream60', 'Scream60'], ['scrubdoodle', 'Scrubdoodle'],
+    ['shadow2054', 'Shadow2054'], ['shadowgon', 'Shadowgon'], ['shinychansey', 'Shinychansey'], ['shravu', 'Shravu'],
+    ['soares1', 'Soares1'], ['tcjp', 'Tcjp'], ['tgbnamish', 'Tgbnamish'], ['thenikifreak', 'Thenikifreak'],
+    ['turboo', 'Turboo'], ['unbannedme', 'Unbannedme'], ['unfrosted', 'Unfrosted'], ['urgod', 'Urgod'],
+    ['uxxelmon', 'Uxxelmon'], ['vegeta111', 'Vegeta111'], ['venuus', 'Venuus'], ['vexdark', 'Vexdark'],
+    ['wyloria', 'Wyloria'], ['xihoi22222', 'Xihoi22222'], ['xmonts', 'Xmonts'], ['ykhtsu', 'Ykhtsu'],
+    ['zedkiller', 'Zedkiller']
 ]);
 
 const normalizedIgns = new Map();
@@ -157,8 +178,8 @@ function extractRating(text, ign = null, { fromOcr = false } = {}) {
         new RegExp(`ranked\\s+opponent\\s+found\\s*:\\s*${name || '[^\\s(]{2,32}'}\\s*\\(\\s*(\\d{1,4})\\s*\\)`, 'iu'),
         /\bopponent\s+(?:pvp\s+)?rating\s*[:=]?\s*(?![+-])(\d{1,4})/iu,
         // Bold markers may sit between a heading's name and its rating: "**Name** (312)", "Name (241rt)",
-        // "Name (275 rt now)".
-        name ? new RegExp(`${name}\\*{0,2}\\s*\\(\\s*(\\d{1,4})\\s*(?:(?:pvp\\s*)?(?:rating|rtg|rt)(?:\\s+(?:now|atm|rn|currently))?)?\\s*\\)`, 'iu') : null
+        // "Name (275 rt now)". A single digit, as in "Name (2)", is a team number.
+        name ? new RegExp(`${name}\\*{0,2}\\s*\\(\\s*(\\d{2,4})\\s*(?:(?:pvp\\s*)?(?:rating|rtg|rt)(?:\\s+(?:now|atm|rn|currently))?)?\\s*\\)`, 'iu') : null
     ].filter(Boolean);
     // Result screens show Rating:+16 for the scout's rating change, not the opponent's rating.
     if (!fromOcr) {
@@ -473,6 +494,8 @@ function candidateFromText(text, { fieldLabels = true, knownNames = null } = {})
     if (lines.length >= 2) {
         const first = lines[0]
             .replace(/^(?:>+|[-*•+\s])+/, '')
+            .replace(/\*+$/u, '').trim()
+            .replace(TEAM_NUMBER_SUFFIX, '')
             .replace(/\s+\[[^\]]+\]$/, '')
             .replace(/\s+\([^)]{1,80}\)$/, '')
             .trim();
@@ -498,8 +521,14 @@ function candidateFromText(text, { fieldLabels = true, knownNames = null } = {})
     return null;
 }
 
+// The result card's outcome is printed on the same line as the opponent's name; lines below it belong to the battle
+// history list, whose rows (often cut off at the edge of a screenshot) name other battles' opponents.
+const CARD_OUTCOME = /(?:^|[^\p{L}\p{N}])(?:K\.?\s*[O0]\.?|surrendered|disconnected|victory|defeat|forfeit)(?=[^\p{L}\p{N}]|$)/iu;
+
 function nameFromResultLine(line) {
-    const value = String(line || '').trim().replace(/^[^\p{L}\p{N}_.-]+/u, '');
+    const value = String(line || '').trim().replace(/^[^\p{L}\p{N}_.-]+/u, '')
+        // The card's border is often read as "I", "l" or "Il" before the name: "Il Alexanbangz K.O.".
+        .replace(/^[Il|!1]{1,2}\s+(?=[\p{L}\p{N}_.-]{3,}\s+\S)/u, '');
     const match = value.match(new RegExp(`^(${IGN_PATTERN})(?=$|[^\\p{L}\\p{N}_.-])`, 'iu'));
     const ign = cleanIgn(match?.[1])?.normalize('NFKD').replace(/[\u0300-\u036f]/gu, '');
     if (!ign || genericInferredIgn(ign) || !/\p{L}/u.test(ign)
@@ -551,12 +580,16 @@ function candidateFromResultCard(source, ocrLines, imageInfo = {}) {
         const bandEnd = lowerRosterY === null ? height
             : Math.min(height, lowerRosterY + Math.max(height * 0.04, rowGap * 1.2));
         const anchored = rowWidth && rowWidth > width * 0.12;
+        const outcomeLine = positioned.filter(line => line.box.y0 >= height * 0.4 && CARD_OUTCOME.test(line.text))
+            .sort((a, b) => a.box.y0 - b.box.y0)[0];
+        const nameStart = outcomeLine ? Math.min(bandStart, outcomeLine.box.y0) : bandStart;
+        const historyStart = outcomeLine ? outcomeLine.box.y1 : Infinity;
         const lowerLeft = positioned
             .filter(line => {
                 const atLeft = anchored
                     ? line.box.x0 >= rowLeft - rowWidth * 0.15 && line.box.x0 <= rowLeft + rowWidth * 0.25
                     : line.box.x0 <= width * 0.35;
-                return atLeft && line.box.y0 >= bandStart && line.box.y0 <= bandEnd;
+                return atLeft && line.box.y0 >= nameStart && line.box.y0 <= bandEnd && line.box.y0 < historyStart;
             })
             .sort((a, b) => b.box.y0 - a.box.y0 || a.box.x0 - b.box.x0);
         const names = [...new Set(lowerLeft.map(line => nameFromUnlabelledOcr(line.text)).filter(Boolean))];
@@ -570,6 +603,8 @@ function candidateFromResultCard(source, ocrLines, imageInfo = {}) {
     }
 
     const bottomText = source.split(/\n+/).map(line => line.trim()).filter(Boolean).slice(-4);
+    const outcomeIndex = bottomText.findIndex(line => CARD_OUTCOME.test(line));
+    if (outcomeIndex >= 0) bottomText.splice(outcomeIndex + 1);
     const names = bottomText.reverse().map(line => ({ line, ign: nameFromUnlabelledOcr(line) }))
         .filter(item => item.ign);
     const distinctNames = [...new Set(names.map(item => item.ign))];
@@ -705,6 +740,12 @@ function anchoredResultCardName(result, candidate) {
     });
     if (!bottomName) return false;
     const box = bottomName.bbox || bottomName.boundingBox;
+    const belowOutcome = lines.some(line => {
+        const lineBox = line?.bbox || line?.boundingBox;
+        return line !== bottomName && lineBox && lineBox.y0 >= height * 0.4 && lineBox.y1 <= box.y0 + 1
+            && CARD_OUTCOME.test(line.text);
+    });
+    if (belowOutcome) return false;
     const topText = lines.filter(line => line?.bbox?.y0 <= height * 0.35)
         .map(line => line.text).join(' ');
     const hasRating = /\brating\s*[:;=]\s*[+-]\s*\d{1,4}\b/iu.test(topText);
@@ -784,8 +825,24 @@ function sectionIgn(value) {
     const ign = cleanIgn(value);
     if (!ign || genericInferredIgn(ign) || IGN_LABEL_WORD.test(ign) || REPORT_SECTION_WORD.test(ign) || PLACEHOLDER_IGN.test(ign)) return null;
     const pokemon = matchSpeciesHeading(ign, { allowTypo: true, allowBroadAlias: true });
-    if (pokemon?.species && pokemon.end === ign.length || matchKnownTermHeading(ign) || joinedSpeciesDetail(ign)) return null;
+    if (pokemon?.species && pokemon.end === ign.length && pokemon.kind !== 'nickname' || matchKnownTermHeading(ign)
+        || joinedSpeciesDetail(ign)) return null;
     return ign;
+}
+
+// A message that holds only an opponent's name, as in "-YKHTSU" or "karvelas team 2". Some scouts post it before
+// one message per Pokémon; the grouping rules decide from those messages whether it heads a report. A team number
+// after the name is returned as the note "Team 2".
+function nameOnlyHeader(text) {
+    const line = String(text || '').trim();
+    if (!line || /\n/u.test(line) || isClearlyOffTopicText(line)) return null;
+    let value = line.replace(/\*\*|__/gu, '').replace(/^(?:>+\s*)?(?:[-*•+]\s*)?/u, '').trim();
+    const team = value.match(TEAM_NUMBER_SUFFIX);
+    if (team) value = value.slice(0, team.index).trim();
+    // A battle score such as "6x0" or "3-1" is not a name.
+    if (!new RegExp(`^${IGN_PATTERN}$`, 'u').test(value) || /^\d{1,2}\s*[x:-]\s*\d{1,2}$/iu.test(value)) return null;
+    const ign = sectionIgn(value);
+    return ign ? { ign, note: team ? teamNumberNote(team[0]) : null } : null;
 }
 
 // Returns the opponent a line introduces and how many Pokémon must follow it, or null.
@@ -803,10 +860,11 @@ function sectionHeader(line, afterBreak) {
         const rows = ign ? splitScoutText(inline[2], ign).teamText?.split('\n').filter(Boolean).length || 0 : 0;
         return rows >= 2 || rows === 1 && hasKnownTeamDetail(inline[2]) ? { ign, minRows: 1 } : null;
     }
-    const bare = text.match(new RegExp(`^(\\*{0,2})(${IGN_PATTERN})\\*{0,2}\\s*(\\(\\s*\\d{1,4}\\s*\\))?\\s*(:?)\\s*\\**$`, 'u'));
+    // A team number after the name, as in "**Wyloria T3**", marks a heading like bold text does.
+    const bare = text.match(new RegExp(`^(\\*{0,2})(${IGN_PATTERN})((?:\\s+(?:\\(?(?:team|t)\\s*\\d{1,2}\\)?|[([]\\d[)\\]]))?)\\*{0,2}\\s*(\\(\\s*\\d{1,4}\\s*\\))?\\s*(:?)\\s*\\**$`, 'iu'));
     const ign = bare && sectionIgn(bare[2]);
     if (!ign) return null;
-    if (bare[1] || bare[3] || bare[4] || /[\d_.]/u.test(ign)) return { ign, minRows: 1 };
+    if (bare[1] || bare[3] || bare[4] || bare[5] || /[\d_.]/u.test(ign)) return { ign, minRows: 1 };
     return afterBreak ? { ign, minRows: 2 } : null;
 }
 
@@ -820,7 +878,13 @@ function splitScoutSections(text) {
     for (const [index, line] of lines.entries()) {
         if (blank(line)) { afterBreak = true; continue; }
         if (firstContent < 0) firstContent = index;
-        const header = sectionHeader(line.trim(), afterBreak);
+        // "**2nd team**" or "Team 2" below a report starts another team of the same opponent.
+        const teamNumber = candidates.length && line.trim().replace(/^>+\s*/u, '').replace(/\*\*|__/gu, '').trim()
+            .match(/^(?:(\d)\s*(?:st|nd|rd|th)|(second|third|fourth))\s+team$|^team\s*(\d)$/iu);
+        const number = teamNumber && Number(teamNumber[1] || teamNumber[3]
+            || { second: 2, third: 3, fourth: 4 }[teamNumber[2]?.toLowerCase()]);
+        const header = number ? { ign: candidates.at(-1).ign, minRows: 1, heading: `**${candidates.at(-1).ign}** Team ${number}` }
+            : sectionHeader(line.trim(), afterBreak);
         if (header) candidates.push({ index, ...header });
         afterBreak = false;
     }
@@ -838,6 +902,7 @@ function splitScoutSections(text) {
     return headers.map((header, position) => {
         const section = lines.slice(header.index, headers[position + 1]?.index ?? lines.length);
         while (section.length && blank(section.at(-1))) section.pop();
+        if (header.heading) section[0] = header.heading;
         return section.join('\n');
     });
 }
@@ -1391,6 +1456,7 @@ module.exports = {
     isClearlySpamTeam,
     isLikelyScoutText,
     nameFromResultLine,
+    nameOnlyHeader,
     normalizeIgn,
     obviousIgnTypo,
     ocrMisreadOf,

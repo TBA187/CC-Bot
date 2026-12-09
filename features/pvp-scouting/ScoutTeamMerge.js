@@ -1,14 +1,15 @@
 // Combine observations of one battle without repeating Pokémon or losing source text.
 'use strict';
 
-const { matchSpeciesHeading, nameKey, recognizedTerms, sameTeamSpecies, withoutOtherLabel } = require('./PokemonTeamParser.js');
+const { matchSpeciesHeading, nameKey, recognizedTerms, sameTeamSpecies, SPANISH_FILLER, UNCERTAIN_DETAIL, withoutOtherLabel,
+    withoutScreenshotMark, Z_MOVE } = require('./PokemonTeamParser.js');
 
 function detailParts(detail) {
     let raw = String(detail || '').trim().replace(/^[:;–—\s-]+/u, '');
     const attributes = { item: [], ability: [], nature: [], other: [] };
     const moves = [], remarks = [];
     // A remark in brackets after the details stays a remark: ": Stealth Rock (defensive set)".
-    for (let group = raw.match(/\s*\(([^()]*)\)\s*$/u); group && !/^\s*(?:(?:Item|Ability|Nature|Other)\s*:|Z-Move|\+Speed)/iu.test(group[1]);
+    for (let group = raw.match(/\s*\(([^()]*)\)\s*$/u); group && !/^\s*(?:(?:Item|Ability|Nature|Other)\s*:|Z-Move|\+Speed|Hidden Ability)/iu.test(group[1]);
         group = raw.match(/\s*\(([^()]*)\)\s*$/u)) {
         if (group[1].trim()) remarks.unshift(group[1].trim());
         raw = raw.slice(0, group.index).trim();
@@ -16,14 +17,15 @@ function detailParts(detail) {
     // "Serperior ???" says the scout did not see its set.
     if (!raw || /^[-–—]+$/u.test(raw) || /^\?+$/u.test(raw)) return { attributes, moves, remarks, extra: '' };
     // Do not turn speculation, negation or prose into confirmed observations.
-    if (/\b(?:not|no|without|maybe|might|probably|possibly|likely|seems|unsure|unknown|before|don't)\b/iu.test(raw)) {
+    if (/\b(?:not|no|without|maybe|might|probably|possibly|likely|seems|unsure|unknown|before|don't)\b/iu.test(raw) || UNCERTAIN_DETAIL.test(raw)) {
         return { attributes, moves, remarks, extra: raw };
     }
     const text = raw.replace(/\b(?:Item|Ability|Nature|Other)\s*:/giu, '')
-        .replace(/\bz[- ]?moves?\b/giu, () => { attributes.other.push('Z-Move'); return ' '; })
-        .replace(/\+\s*speed\b/giu, () => { attributes.other.push('+Speed'); return ' '; });
+        .replace(new RegExp(Z_MOVE.source, 'giu'), () => { attributes.other.push('Z-Move'); return ' '; })
+        .replace(/\+\s*speed\b/giu, () => { attributes.other.push('+Speed'); return ' '; })
+        .replace(/\bHidden Ability\b/gu, () => { attributes.other.push('Hidden Ability'); return ' '; });
     const { found, leftover } = recognizedTerms(text, { allowTypo: true });
-    const remaining = leftover.replace(/\b(?:item|ability|nature|other|with|and|holding|holds|has|using|is|a|the|moves?)\b/giu, '').trim();
+    const remaining = leftover.replace(new RegExp(`\\b(?:item|ability|nature|other|with|and|holding|holds|has|using|is|a|the|moves?|${SPANISH_FILLER})\\b`, 'giu'), '').trim();
     if (remaining) return { attributes: { item: [], ability: [], nature: [], other: [] }, moves, remarks, extra: raw };
     for (const term of found) {
         const values = term.kind === 'move' ? moves : attributes[term.kind];
@@ -74,6 +76,16 @@ function mergeTeamLines(lines) {
         if (!entry.lines.some(observation => observation.line === line)) {
             entry.lines.push({ line, detail: body.slice(heading.end) });
         }
+    }
+    // A Pokémon another message of the report names is no longer only seen in the screenshot.
+    for (const entry of entries) {
+        if (!entry.lines.some(observation => withoutScreenshotMark(observation.line) === observation.line)) continue;
+        const lines = [];
+        for (const observation of entry.lines) {
+            const line = withoutScreenshotMark(observation.line);
+            if (!lines.some(kept => kept.line === line)) lines.push({ line, detail: withoutScreenshotMark(observation.detail) });
+        }
+        entry.lines = lines;
     }
     return { teamText: entries.slice(0, 6).map(mergedLine).join('\n'),
         overflow: entries.slice(6).map(mergedLine), unassigned };

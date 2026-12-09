@@ -108,7 +108,10 @@ function buildReviewLearning(events, { channelId = null } = {}) {
         const firstWord = normalizeIgn(key.split(/\s/u)[0].replace(/[:;]+$/u, ''));
         const explicitlyNamed = name && (firstWord === name
             || new RegExp(`^(?:ign|opponent)\\s*[:=]\\s*${name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?:\\s|$)`, 'iu').test(key));
-        if (explicitlyNamed && outcomes.every(item => item.action === 'corrected'
+        // A message holding only a name, such as "karvelas" or "-ykhtsu team 2", has no team of its own: the team
+        // corrected on its report came from the messages after it, so the name posted again must not inherit it.
+        const onlyName = /^[-*•>\s]*[\p{L}\p{N}_.-]+(?:\s+(?:\(?(?:team|t)\s*\d{1,2}\)?|[([]\d[)\]]))?[*\s]*$/iu.test(key);
+        if (explicitlyNamed && !onlyName && outcomes.every(item => item.action === 'corrected'
             && fields(item.after) === fields(outcomes[0].after))) {
             exactCorrections.set(key, outcomes[0].after);
         }

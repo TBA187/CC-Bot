@@ -136,18 +136,16 @@ test('Fusion Bolt remains a move, and a misspelled Hisuian Samurott becomes the 
     assert.match(result.teamText, /Samurott-Hisui.*Choice Scarf.*Flip Turn/u);
 });
 
-test('known legacy parsing defects are repaired for display while OCR slots and officer team corrections survive', () => {
+test('a saved team is shown as saved, a message without one is read for display, and officer corrections stay', () => {
     const content = 'Minglil - 260 rank\nGliscor: Toxic\nFerrothorn: Leech Seed\nEiscue: Freeze-Dry\n'
         + 'Kyurem Black / z move - freezy dry, fusion bolt\nHeatran -\nSammorut / scraff- Hisui - flip turn,';
-    const legacy = source('1000', '- Gliscor: Toxic\n- Ferrothorn: Leech Seed\n- Eiscue: Freeze-Dry\n'
-        + '- Kyurem-Black: Freeze-Dry\n- Raging Bolt fusion\n- Heatran',
-    { message_content: content, review_status: 'confirmed' });
-    const repaired = buildScoutEmbed(legacy, [legacy], 0, 1).embed.toJSON();
-    assert.match(repaired.description, /Samurott-Hisui.*Choice Scarf.*Flip Turn/u);
-    assert.match(repaired.description, /Kyurem-Black.*Fusion Bolt/u);
-    assert.doesNotMatch(repaired.description, /Raging Bolt/u);
-    assert.match(repaired.title, /260/u);
-    const corrected = { ...legacy, team_text: '- Pikachu: Thunderbolt', review_status: 'corrected' };
+    const unparsed = source('1000', null, { message_content: content, notes: content, review_status: 'confirmed' });
+    const read = buildScoutEmbed(unparsed, [unparsed], 0, 1).embed.toJSON();
+    assert.match(read.description, /Samurott-Hisui.*Choice Scarf.*Flip Turn/u);
+    assert.match(read.description, /Kyurem-Black.*Fusion Bolt/u);
+    assert.doesNotMatch(read.description, /Raging Bolt|Sammorut/u);
+    assert.match(read.title, /260/u);
+    const corrected = { ...unparsed, team_text: '- Pikachu: Thunderbolt', review_status: 'corrected' };
     assert.match(buildScoutEmbed(corrected, [corrected], 0, 1).embed.toJSON().description, /Pikachu/u);
     const partial = source('1000', team, { message_content: 'Minglil\nClodsire: Toxic\nKeldeo: Calm Mind\n'
         + 'Victini: U-turn\nTyranitar: Earthquake' });

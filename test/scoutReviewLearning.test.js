@@ -97,3 +97,15 @@ test('moving or adding a response does not teach an OCR correction or rejection'
     assert.equal(learning.aliases.size, 0); assert.equal(learning.exactCorrections.size, 0);
     assert.equal(learning.sourceStats.size, 0);
 });
+
+test('a corrected report headed by a name alone does not teach its team to the next message with that name', () => {
+    const event = (id, content, teamText) => ({ event_id: id, message_id: `15472820443740981${id}`, reviewer_id: 'officer', action: 'corrected',
+        before_json: { ...version(null), messageContent: content, teamText: null, ignSource: null },
+        after_json: { ...version('Karvelas', 'corrected'), messageContent: content, teamText } });
+    for (const content of ['karvelas', '-karvelas', 'karvelas team 2']) {
+        const learning = buildReviewLearning([event('1', content, '- Metagross: Meteor Mash\n- Hoopa (Item: Choice Band)')]);
+        assert.equal(learning.exactCorrections.has(reviewedTextKey(content)), false, content);
+    }
+    const named = buildReviewLearning([event('2', 'Karvelas\nZapdos: Roost', '- Zapdos: Roost')]);
+    assert.equal(named.exactCorrections.has(reviewedTextKey('Karvelas\nZapdos: Roost')), true);
+});

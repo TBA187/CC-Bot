@@ -1,6 +1,8 @@
 // Reuse signed Discord attachment URLs while they remain valid.
 'use strict';
 
+const { withForwardedContent } = require('./ScoutForwardedMessages.js');
+
 const recent = new Map();
 const refreshing = new Map();
 const CACHE_MS = 5 * 60 * 1000;
@@ -98,6 +100,7 @@ const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', w
 // Discord leaves a file shown as an embed image (attachment://name) out of the message's attachments
 // and gives only its link in the embed, so those files are read from the embed links.
 function messageFiles(message) {
+    message = withForwardedContent(message);
     const files = [...(message?.attachments?.values?.() || [])].map(item => ({
         id: String(item.id), name: item.name, url: item.url, proxyURL: item.proxyURL,
         contentType: item.contentType, size: item.size, width: item.width, height: item.height

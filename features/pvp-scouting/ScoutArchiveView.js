@@ -50,7 +50,7 @@ function sortReports(reports, sort = 'newest') {
 class ScoutArchiveView {
     constructor(registry, contexts = registry.contexts()) {
         this.contexts = contexts;
-        this.channelIds = this.contexts.map(context => context.channelId);
+        this.channelIds = this.contexts.map(context => context.channelId).filter(Boolean);
         this.server = 'cross';
         this.dirty = new Set();
         this.ingestor = {
@@ -78,10 +78,10 @@ class ScoutArchiveView {
     }
 
     async pendingReviews(limit, offset) {
-        return this.contexts[0].store.pendingReviews(limit, offset, this.channelIds);
+        return this.contexts[0]?.store.pendingReviews(limit, offset, this.channelIds) || [];
     }
-    async pendingReviewCount() { return this.contexts[0].store.pendingReviewCount(this.channelIds); }
-    async exportPendingReviews() { return this.contexts[0].store.exportPendingReviews(this.channelIds); }
+    async pendingReviewCount() { return this.contexts[0]?.store.pendingReviewCount(this.channelIds) || 0; }
+    async exportPendingReviews() { return this.contexts[0]?.store.exportPendingReviews(this.channelIds) || []; }
     async sourcesForRoots(ids) {
         const batches = await Promise.all(this.contexts.map(context => context.store.sourcesForRoots(ids, context.channelId)));
         return batches.flat();

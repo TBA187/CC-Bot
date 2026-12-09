@@ -3,13 +3,14 @@
 
 const { PvpScoutOcr, SCAN_VERSION } = require('./PvpScoutOcr.js');
 const { extractScoutData, extractRating, candidateFromText, canonicalIgn, cleanIgn, isClearlySpamTeam, normalizeIgn, hasImageEvidence,
-    isClearlyOffTopicText } = require('./PvpScoutParser.js');
-const { hasKnownTeamDetail, isPokemonDetailNote, matchKnownTermHeading, matchSpeciesHeading,
-    reportContextSpecies, resolveNoteShorthand, sameTeamSpecies, splitScoutText } = require('./PokemonTeamParser.js');
+    isClearlyOffTopicText, nameOnlyHeader } = require('./PvpScoutParser.js');
+const { hasKnownTeamDetail, isPokemonDetailNote, matchKnownTermHeading, matchSpeciesHeading, nameKey, recognizedTerms,
+    reportContextSpecies, resolveNoteShorthand, sameTeamSpecies, splitScoutText, Z_MOVE } = require('./PokemonTeamParser.js');
 const { setImmediate: yieldToEvents } = require('node:timers/promises');
 const { ScoutMessageFeedback, feedbackOutcome } = require('./ScoutMessageFeedback.js');
 const { contentHash, discordMessageId, overSixAlertKey, scoutVersion } = require('./PvpScoutStore.js');
 const { reportTeam: shownReportTeam } = require('./ScoutReportSources.js');
+const { withForwardedContent } = require('./ScoutForwardedMessages.js');
 const { runtimeActivity } = require('../../utils/runtimeActivity.js');
 const { ScoutDeletionReview } = require('./ScoutDeletionReview.js');
 
@@ -21,6 +22,7 @@ const HISTORY_PAGE_SIZE = 100;
 const CATCHUP_PROGRESS_INTERVAL_MS = 30_000;
 const FOLLOW_UP_WINDOW_MS = 15 * 60 * 1000;
 const IMMEDIATE_FOLLOW_UP_WINDOW_MS = 2 * 60 * 1000;
+const NAME_HEADER_WINDOW_MS = 5 * 60 * 1000;
 
 function submittedScoutEmbed(message, botId) {
     if (!botId || String(message.author?.id) !== String(botId)) return null;
@@ -113,7 +115,7 @@ function rowHasScoutEvidence(row, contextual = false, contextSpecies = []) {
     const observation = contextual && /^(?:he|it|the\s+opponent)\s+(?:has|had|got|holds|used|uses|runs)\b/iu.test(heading)
         && hasKnownTeamDetail(heading, { allowTypo: true });
     if (!pokemon?.species && !observation
-        && !matchKnownTermHeading(heading) && !/^z[- ]?moves?\b/iu.test(heading)) return false;
+        && !matchKnownTermHeading(heading) && heading.search(Z_MOVE) !== 0) return false;
     // A nameless move/item fragment can belong to an established scout.
     // Merely mentioning a Pokémon in conversation is insufficient.
     const team = teamSpecies(row, contextual, contextSpecies);
@@ -122,7 +124,7 @@ function rowHasScoutEvidence(row, contextual = false, contextSpecies = []) {
     const zMove = pokemon?.species && /^[\s:(=-]*z[\s).!?]*$/iu.test(heading.slice(pokemon.end));
     return team.size > 0 && (zMove || contextual && isPokemonDetailNote(heading)
         || hasKnownTeamDetail(heading, { allowTypo: true }) || /[:=()]/u.test(text)
-        || /\((?:Item|Ability|Nature|Other):|\((?:Z-Move|\+Speed)[;)]|:\s*\S/iu.test(parsedDetails));
+        || /\((?:Item|Ability|Nature|Other):|\((?:Z-Move|\+Speed|Hidden Ability)[;)]|:\s*\S/iu.test(parsedDetails));
 }
 
 function mayJoinReport(row, root, previous, explicitReply, windowMs = FOLLOW_UP_WINDOW_MS) {
@@ -134,7 +136,10 @@ function mayJoinReport(row, root, previous, explicitReply, windowMs = FOLLOW_UP_
         && row?.author_id && String(row.author_id) === String(previous?.author_id || '');
     const contextual = (sameAuthor || continuingReply || explicitReply) && ['scout', 'review'].includes(root?.classification);
     const contextSpecies = contextual ? reportContextSpecies(root) : [];
-    if (!rowHasScoutEvidence(row, contextual, contextSpecies) || !rowHasScoutEvidence(root)) return false;
+    // A line of the author's own run that names a Pokémon the parser cannot identify stays in the report, so an
+    // officer can read it there and the Pokémon after it still join.
+    const unidentified = contextual && !explicitReply && (sameAuthor || continuingReply) && unidentifiedPokemon(row);
+    if (!rowHasScoutEvidence(row, contextual, contextSpecies) && !unidentified || !rowHasScoutEvidence(root)) return false;
     const name = String(row.ign_normalized || '').toLowerCase();
     const rootName = String(root.ign_normalized || '').toLowerCase();
     if (name && rootName && name !== rootName) return false;
@@ -163,7 +168,7 @@ function mayJoinReport(row, root, previous, explicitReply, windowMs = FOLLOW_UP_
     if (statedName && statedName === name && rootName && species.size && rootSpecies.size) return false;
     if (name && rootName) return true;
     return elapsed <= IMMEDIATE_FOLLOW_UP_WINDOW_MS || shared >= 3
-        || !hasImageEvidence(row.attachments) && !name && species.size > 0;
+        || !hasImageEvidence(row.attachments) && !name && (species.size > 0 || unidentified);
 }
 
 function groupLink(row, rootId, root) {
@@ -228,6 +233,22 @@ function separateSupplement(row, run, report, baseSpecies, previous, windowMs = 
     return combinedTeam(baseSpecies, species, rowSpecies).length > 6 ? supplement : null;
 }
 
+// The report that a message holding only a name, such as "-YKHTSU", heads when the same member's next message,
+// posted within a few minutes, describes a Pokémon. Returns the header row as a named report, or null.
+function nameHeaderReport(row, header, headerRoot, windowMs = NAME_HEADER_WINDOW_MS) {
+    if (!headerRoot || String(headerRoot.message_id) !== String(header.message_id) || headerRoot.ign_normalized
+        || header.classification !== 'ignored' || header.review_status !== 'not_required' || header.reviewed_by_id
+        || header.staffOverrides?.locked || header.staffOverrides?.hidden || hasImageEvidence(header.attachments)) return null;
+    const elapsed = messageTimestamp(row.created_at) - messageTimestamp(header.created_at);
+    if (elapsed < 0 || elapsed > windowMs) return null;
+    const named = nameOnlyHeader(header.message_content);
+    if (!named) return null;
+    const report = { ...headerRoot, classification: 'scout', opponent_ign: named.ign, ign_normalized: normalizeIgn(named.ign),
+        headerNote: named.note };
+    if (row.ign_normalized && row.ign_normalized !== report.ign_normalized) return null;
+    return mayJoinReport(row, report, header, false, windowMs) ? report : null;
+}
+
 // Moves a supplement out of the report it answered into its own report rooted at the reply.
 function moveSupplement(supplement, report, state, links, promotions, moved) {
     const { roots, messageRoots } = state;
@@ -259,6 +280,7 @@ function moveSupplement(supplement, report, state, links, promotions, moved) {
 function groupRows(rows, state, followUpWindowMs = FOLLOW_UP_WINDOW_MS) {
     const links = [];
     const promotions = [];
+    const headers = [];
     const moved = [];
     const { roots, messageRoots } = state;
     for (const row of rows) {
@@ -283,13 +305,26 @@ function groupRows(rows, state, followUpWindowMs = FOLLOW_UP_WINDOW_MS) {
             const preserveContinuation = savedRootId && savedContinuation(row, roots.get(savedRootId));
             const parentRoot = roots.get(parentRootId);
             if (manualRootId) rootId = String(manualRootId);
-            else if (preserveContinuation) rootId = savedRootId;
-            else if (parentRoot && mayJoinReport(row, parentRoot, parentRoot, true, followUpWindowMs)) rootId = parentRootId;
+            else if (preserveContinuation) {
+                rootId = savedRootId;
+                // A report already saved under a name posted alone keeps that name as its heading.
+                const savedRoot = roots.get(savedRootId);
+                const headed = !savedRoot.ign_normalized && nameHeaderReport(row, savedRoot, savedRoot);
+                if (headed) {
+                    roots.set(savedRootId, headed);
+                    headers.push({ rootMessageId: savedRootId, ign: headed.opponent_ign, note: headed.headerNote });
+                }
+            } else if (parentRoot && mayJoinReport(row, parentRoot, parentRoot, true, followUpWindowMs)) rootId = parentRootId;
             if (!manualRootId && !preserveContinuation && !row.reply_to_id && rootId === id && state.previous
                 && row.author_id && String(state.previous.author_id || '') === String(row.author_id)) {
                 const priorRootId = messageRoots.get(String(state.previous.message_id));
                 const priorRoot = roots.get(priorRootId);
-                if (priorRoot && mayJoinReport(row, priorRoot, state.previous, false, followUpWindowMs)) rootId = priorRootId;
+                const headed = !priorRoot?.ign_normalized && nameHeaderReport(row, state.previous, priorRoot);
+                if (headed) {
+                    roots.set(priorRootId, headed);
+                    headers.push({ rootMessageId: priorRootId, ign: headed.opponent_ign, note: headed.headerNote });
+                    rootId = priorRootId;
+                } else if (priorRoot && mayJoinReport(row, priorRoot, state.previous, false, followUpWindowMs)) rootId = priorRootId;
             }
         }
         messageRoots.set(id, rootId);
@@ -312,11 +347,24 @@ function groupRows(rows, state, followUpWindowMs = FOLLOW_UP_WINDOW_MS) {
         }
         state.previous = row;
     }
-    return { links, promotions, messageRoots, roots, moved };
+    return { links, promotions, headers, messageRoots, roots, moved };
 }
 
 function buildGroupLinks(rows, followUpWindowMs = FOLLOW_UP_WINDOW_MS) {
     return groupRows(rows, { roots: new Map(), messageRoots: new Map(), previous: null, supplement: null }, followUpWindowMs);
+}
+
+// A short message in its author's report that reads like one of the team's Pokémon but names none the parser knows, as
+// "chango chaos mismo set" or "conejo botas": it holds a known detail or describes a set, never a Pokémon. Shorthand
+// of two or three letters is not enough, since Spanish chat is full of "lo" (Life Orb) and "se".
+function unidentifiedPokemon(row) {
+    const text = String(row?.message_content || '').trim();
+    if (!text || row.is_deleted || row.classification !== 'ignored' || row.review_status === 'not_scout' || row.team_text
+        || /\n/u.test(text) || text.split(/\s+/u).length > 8 || isClearlyOffTopicText(text)) return false;
+    const words = [...text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu)];
+    if (words.some(word => matchSpeciesHeading(text.slice(word.index), { allowTypo: true, allowBroadAlias: true })?.species)) return false;
+    return recognizedTerms(text, { allowTypo: true }).found.some(term => nameKey(term.written).length >= 4)
+        || /(?<![\p{L}\p{N}])(?:set|ni\s+idea|no\s+info)(?![\p{L}\p{N}])/iu.test(text);
 }
 
 class PvpScoutIngestor {
@@ -454,6 +502,7 @@ class PvpScoutIngestor {
     }
 
     async buildRecord(message) {
+        message = withForwardedContent(message);
         // Keep Discord's attachment URLs as the image source; only the OCR text is saved locally.
         const attachments = [...(message.attachments?.values?.() || [])].map(attachmentRecord);
         // Reports submitted through /scout are posted by the bot with the member credited in the embed.
@@ -617,11 +666,30 @@ class PvpScoutIngestor {
                     reportTeam(priorRoot, priorRoot.members.filter(member => !run.includes(member))), previous);
                 if (supplement) root = await this.detachSupplement(run, supplement);
                 else if (priorRoot && mayJoinReport(saved, priorRoot, previous, false)) root = priorRoot;
+                else if (!priorRoot) root = await this.headReport(saved, previous);
             }
         }
         if (root && String(root.message_id) !== String(saved.message_id)) {
             if (!root.ign_normalized && saved.ign_normalized) await this.store.promoteRootIgn(root.message_id, saved.message_id);
             await this.store.setRootLinks([groupLink(saved, root.message_id, root)], this.channelId);
+            await this.flagUnidentifiedPokemon([saved.message_id]);
+        }
+    }
+
+    // New messages that name a Pokémon the parser cannot identify send their author's report to officer review
+    // instead of leaving the words as a note. Archived messages are not rechecked.
+    async flagUnidentifiedPokemon(messageIds) {
+        if (!this.store.markUnidentifiedPokemon) return;
+        for (const messageId of messageIds) {
+            const row = await this.store.getMessage(messageId);
+            const rootId = row?.root_message_id;
+            if (!rootId || String(rootId) === String(row.message_id) || !unidentifiedPokemon(row)) continue;
+            const root = await this.store.getMessage(rootId);
+            if (!root || String(root.author_id || '') !== String(row.author_id || '')) continue;
+            if (!await this.store.markUnidentifiedPokemon(rootId, row.message_content)) continue;
+            await this.notifyNewReview(root).catch(error => {
+                console.warn(`${this.logPrefix} Review alert failed for ${rootId}: ${error.message}`);
+            });
         }
     }
 
@@ -636,7 +704,18 @@ class PvpScoutIngestor {
         return root;
     }
 
+    // Saves a name posted alone as the heading of the report that its author's next message starts, by the same rule
+    // as groupRows. Returns that report, or null.
+    async headReport(saved, header) {
+        if (header.root_message_id && String(header.root_message_id) !== String(header.message_id)) return null;
+        const report = nameHeaderReport(saved, header,
+            { ...header, species: teamSpecies(header), imageAuthors: screenshotAuthors([header]) });
+        if (!report || !await this.store.promoteNameHeader(header.message_id, report.opponent_ign, report.headerNote)) return null;
+        return report;
+    }
+
     async handleCreate(message) {
+        message = withForwardedContent(message);
         const saved = await this.enqueueMessage(message, async () => {
             let row;
             try {
@@ -804,6 +883,7 @@ class PvpScoutIngestor {
             }
             return;
         }
+        message = withForwardedContent(message);
         const attachments = [...(message.attachments?.values?.() || [])].map(attachmentRecord);
         const savedHash = contentHash({ content: row.archive_message_content ?? row.message_content,
             attachments: row.archive_attachments ?? row.attachments });
@@ -857,10 +937,10 @@ class PvpScoutIngestor {
 
     async handleUpdate(message) {
         const receivedAt = Date.now();
-        message = this.editSnapshot(message);
+        message = this.editSnapshot(withForwardedContent(message));
         const result = await this.enqueueMessage(message, async () => {
             let current = message;
-            if (current?.partial) current = this.editSnapshot(await current.fetch().catch(() => null));
+            if (current?.partial) current = this.editSnapshot(withForwardedContent(await current.fetch().catch(() => null)));
             if (!current || !canArchiveMessage(current, this.client.user?.id)) return null;
             const previous = await this.store.getMessage(current.id);
             const previousEdit = previous ? await this.store.getEditReview(current.id) : null;
@@ -980,6 +1060,7 @@ class PvpScoutIngestor {
         let count = 0;
         const state = { roots: new Map(), messageRoots: new Map(), previous: null, supplement: null };
         const promotions = [];
+        const headers = [];
         const links = new Map();
         // Recompute with the live rules, preserving manual overrides. Update
         // only changed links; never reset the entire archive between pages.
@@ -1002,6 +1083,7 @@ class PvpScoutIngestor {
                     } else links.delete(id);
                 }
                 promotions.push(...result.promotions);
+                headers.push(...result.headers);
             }
             // A supplement that continues on the next page can still move into its own report.
             const open = new Set((state.supplement?.rows || []).map(row => String(row.message_id)));
@@ -1012,6 +1094,7 @@ class PvpScoutIngestor {
             if (rows.length < 500) break;
         }
         await this.store.setRootLinks([...links.values()], this.channelId);
+        for (const header of headers) await this.store.promoteNameHeader(header.rootMessageId, header.ign, header.note);
         for (const promotion of promotions) await this.store.promoteRootIgn(promotion.rootMessageId, promotion.sourceMessageId);
         return count;
     }
@@ -1046,6 +1129,7 @@ class PvpScoutIngestor {
         let lastProgressAt = startedAt;
         if (!cursor) console.log(`${this.logPrefix} Catch-up started (full history; no checkpoint).`);
         let before, newestId, count = 0, checked = 0, pages = 0;
+        const savedIds = [];
         const reportProgress = () => {
             const now = Date.now();
             if (this.stopped || now - lastProgressAt < CATCHUP_PROGRESS_INTERVAL_MS) return;
@@ -1073,7 +1157,10 @@ class PvpScoutIngestor {
                         return this.saveMessage(message, { regroup: true,
                             deferReview: Date.now() - messageTimestamp(message.createdAt || message.createdTimestamp) <= EDIT_REVIEW_WINDOW_MS });
                     });
-                    if (saved) count++;
+                    if (saved) {
+                        count++;
+                        savedIds.push(String(saved.message_id));
+                    }
                     reportProgress();
                 }
                 reportProgress();
@@ -1084,7 +1171,12 @@ class PvpScoutIngestor {
             }
         } finally {
             // Keep already saved portions grouped even if a later page fails.
-            if (count) await this.enqueue(() => this.rebuildGroups());
+            if (count) {
+                await this.enqueue(async () => {
+                    await this.rebuildGroups();
+                    await this.flagUnidentifiedPokemon(savedIds);
+                });
+            }
         }
         if (this.stopped) return;
         await this.enqueue(async () => {

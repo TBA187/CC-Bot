@@ -33,7 +33,7 @@ test('the same opponent can appear again with a different team, while an exact r
 
 test('labels, dividers, bold headings with ratings and one-line reports are all split', () => {
     const labelled = extractScoutData({ content: 'name : mattegray\n- Garchomp: outrage\n- Zapdos: roost\n------\nname : rellique\n- Scizor: roost\n------', attachments: [] });
-    assert.deepEqual(reports(labelled), [['mattegray', 2], ['rellique', 1]]);
+    assert.deepEqual(reports(labelled), [['Mattegray', 2], ['rellique', 1]]);
     assert.doesNotMatch(labelled.extraSections[0].content, /---/u);
     const bold = extractScoutData({ content: '**Mattegray** (312):\n- Garchomp: outrage\n**Rellique** (280):\n- Scizor: roost', attachments: [] });
     assert.deepEqual([bold.ign, bold.rating, bold.extraSections[0].ign, bold.extraSections[0].rating], ['Mattegray', 312, 'Rellique', 280]);

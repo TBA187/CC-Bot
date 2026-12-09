@@ -54,6 +54,7 @@
   "pvpScoutingGoldChannelID": "1180559470435246132",
   "pvpScoutingSilverChannelID": "1553366937654788236",
   "revenantScoutingChannelID": "1577683672327524442",
+  "scoutLanguages": ["en", "es"],
   "historyThreadID": "1470671708422668341",
   "historySilverThreadID": "1557480419530768404",
   "pvpDrawListChannelID": "1373940670309597314",

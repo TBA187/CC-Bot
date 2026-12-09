@@ -248,7 +248,7 @@ test('a rebuild moves a reply and its screenshot on different pages without a te
 // A Discord channel in memory: messages go through the real ingestor, parser and grouping with a fake OCR result.
 function liveScoutChannel(server, channelId) {
     const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
-    const rows = new Map(), links = [], promotions = [], ocrHints = [], observed = [];
+    const rows = new Map(), links = [], promotions = [], ocrHints = [], observed = [], flagged = [];
     const ordered = () => [...rows.values()].sort((a, b) => (BigInt(a.message_id) < BigInt(b.message_id) ? -1 : 1));
     const store = {
         async knownIgnEvidence() { return []; },
@@ -276,7 +276,21 @@ function liveScoutChannel(server, channelId) {
                 rows.get(link.messageId).root_message_id = link.rootMessageId;
             }
         },
-        async promoteRootIgn(rootId, sourceId) { promotions.push([rootId, sourceId]); }
+        async promoteRootIgn(rootId, sourceId) { promotions.push([rootId, sourceId]); },
+        async promoteNameHeader(rootId, ign, note) {
+            const row = rows.get(String(rootId));
+            if (!row || row.ign_normalized || row.classification !== 'ignored' || row.review_status !== 'not_required') return false;
+            Object.assign(row, { classification: 'scout', opponent_ign: ign, ign_normalized: ign.toLowerCase(),
+                ign_source: 'name_header', notes: note });
+            return true;
+        },
+        async markUnidentifiedPokemon(rootId, written) {
+            flagged.push([String(rootId), written]);
+            const row = rows.get(String(rootId));
+            if (!row || row.review_status !== 'not_required') return false;
+            row.review_status = 'pending';
+            return true;
+        }
     };
     const ocr = { async analyzeAttachment(attachment, _messageId, typedIgn) {
         ocrHints.push(typedIgn);
@@ -287,14 +301,20 @@ function liveScoutChannel(server, channelId) {
     const feedback = { async observeMessage(message) { observed.push(message.id); } };
     const ingestor = new PvpScoutIngestor({ client: { user: { id: 'bot' } }, store, ocr, feedback, channelId, server, guildId: 'guild' });
     const at = seconds => new Date(Date.parse('2026-11-22T15:02:37Z') + seconds * 1000);
-    const post = (id, seconds, content, { image = false, author = 'member' } = {}) => ingestor.handleCreate({
+    const { Collection } = require('discord.js');
+    const files = image => new Collection(image ? [['shot', { id: 'shot', name: 'battle.png', contentType: 'image/png', size: 1000,
+        width: 750, height: 512, url: 'https://cdn.discordapp.com/attachments/1/2/battle.png' }]] : []);
+    // A forward carries the original message's text and files in a snapshot and references that message.
+    const post = (id, seconds, content, { image = false, author = 'member', forwarded = null } = {}) => ingestor.handleCreate({
         id, channelId, guildId: 'guild', content, author: { id: author, username: author, bot: false },
-        createdAt: at(seconds), createdTimestamp: at(seconds).getTime(), reference: null,
+        createdAt: at(seconds), createdTimestamp: at(seconds).getTime(),
+        reference: forwarded ? { type: 1, messageId: '1500000000000000000' } : null,
+        messageSnapshots: forwarded ? new Collection([['1500000000000000000',
+            { content: forwarded.content || '', attachments: files(forwarded.image), embeds: [] }]]) : undefined,
         url: `https://discord.com/channels/guild/${channelId}/${id}`,
-        attachments: new Map(image ? [['shot', { id: 'shot', name: 'battle.png', contentType: 'image/png', size: 1000,
-            width: 750, height: 512, url: 'https://cdn.discordapp.com/attachments/1/2/battle.png' }]] : [])
+        attachments: files(image)
     });
-    return { rows, links, promotions, ocrHints, observed, post };
+    return { rows, links, promotions, ocrHints, observed, flagged, post };
 }
 
 const followUpTeam = 'dragaput u-turn, will-o-wisp, dragon dart, hoopa choice band, gardevoir timid spd 31,';
@@ -393,7 +413,7 @@ test('a "name :" field names the opponent and divider rows are not scout details
         '---------------------------------------------------------------------------------'
     ].join('\n'), attachments: [] });
 
-    assert.equal(parsed.ign, 'magikarpsh');
+    assert.equal(parsed.ign, 'Magikarpsh');
     assert.equal(parsed.ignSource, 'labelled_text');
     assert.equal(parsed.classification, 'scout');
     assert.equal(parsed.reviewStatus, 'not_required');
@@ -502,4 +522,152 @@ test('the archive refresh retries a storage failure with a warning, a shutdown s
     assert.equal(attempts, 3);
     assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]),
         ['[CC LOG] [PvP Scout] Gold: Storage unavailable (connection lost); retrying in 1s.']);
+});
+
+// Rows as the archive saves them: a name posted alone, then one parsed message per Pokémon.
+function headerRows(header, lines, { author = 'scout-a', start = Date.parse('2025-09-09T14:58:00Z'), step = 40_000 } = {}) {
+    const row = (index, content) => {
+        const parsed = extractScoutData({ content, attachments: [] });
+        return { message_id: String(5000 + index), channel_id: 'c', author_id: author, created_at: new Date(start + index * step),
+            message_content: content, attachments: [], classification: parsed.classification, review_status: parsed.reviewStatus,
+            review_reason: parsed.reviewReason, opponent_ign: parsed.ign, ign_normalized: parsed.ignNormalized,
+            team_text: parsed.teamText, notes: parsed.notes, reply_to_id: null, is_deleted: false };
+    };
+    return [row(0, header), ...lines.map((line, index) => row(index + 1, line))];
+}
+
+test('a name posted alone heads the Pokémon messages its author posts right after it', () => {
+    const rows = headerRows('-YKHTSU', ['1.Ninetales alola freze dry encore aurora', '2.Volcarona timid leftovers subs quiver dance',
+        '3. Annihilape careful leftovers taunt rage fist bulk up']);
+    assert.equal(rows[0].classification, 'ignored');
+    const result = buildGroupLinks(rows);
+    assert.deepEqual(result.headers, [{ rootMessageId: '5000', ign: 'Ykhtsu', note: null }]);
+    assert.deepEqual(result.links.map(link => link.rootMessageId), ['5000', '5000', '5000']);
+
+    const spanish = headerRows('bagadzilla', ['clodsire toxic rocas terremoto recover', 'latios specs trick luster draco']);
+    assert.equal(spanish[1].classification, 'ignored');
+    assert.deepEqual(buildGroupLinks(spanish).headers.map(header => header.ign), ['Bagadzilla']);
+});
+
+test('a team number after a name posted alone becomes the note "Team 2"', () => {
+    for (const header of ['-SHINYCHANSEY TEAM 2', 'SHINYCHANSEY team 2', '**SHINYCHANSEY T2**', 'SHINYCHANSEY (team 2)']) {
+        const result = buildGroupLinks(headerRows(header, ['1. Latias scarf psiquic healing wish', '2. Rotom z hydro thunder wave defog']));
+        assert.deepEqual(result.headers, [{ rootMessageId: '5000', ign: 'Shinychansey', note: 'Team 2' }], header);
+    }
+});
+
+test('a lone word heads nothing without a Pokémon message from the same member right after it', () => {
+    // Chat, a battle score, or a Pokémon or move name is never a name header.
+    for (const header of ['Woah', '6x0', 'gg', 'clodsire', 'Protect', '<:samusz:719370013412294677>']) {
+        const rows = headerRows(header, ['Same team as mcnutt']);
+        assert.deepEqual(buildGroupLinks(rows).headers, [], header);
+    }
+    for (const header of ['6x0', 'clodsire', 'Protect']) {
+        assert.deepEqual(buildGroupLinks(headerRows(header, ['latios scarf trick luster draco'])).headers, [], header);
+    }
+    const otherAuthor = headerRows('Nikolo13', ['1. Diancie mega diamon protect earth power moonblast']);
+    otherAuthor[1].author_id = 'scout-b';
+    assert.deepEqual(buildGroupLinks(otherAuthor).headers, []);
+    const late = headerRows('Nikolo13', ['1. Diancie mega diamon protect earth power moonblast'], { step: 6 * 60_000 });
+    assert.deepEqual(buildGroupLinks(late).headers, []);
+    const screenshot = headerRows('Nikolo13', ['1. Diancie mega diamon protect earth power moonblast']);
+    screenshot[0].attachments = [{ contentType: 'image/png', url: 'https://cdn.discordapp.com/a.png' }];
+    assert.deepEqual(buildGroupLinks(screenshot).headers, []);
+    const reviewed = headerRows('Nikolo13', ['1. Diancie mega diamon protect earth power moonblast']);
+    reviewed[0].reviewed_by_id = 'officer';
+    assert.deepEqual(buildGroupLinks(reviewed).headers, []);
+});
+
+test('a heading with a team number names the opponent and keeps "Team 2" as the note', () => {
+    const team = '> 1. Metagross M: Power up punch, Meteor Smash, Bullet\n> 2. Azumarill JOLLY Sitrus: Belly drum, Aqua jet\n'
+        + '> 3. Bisharp EVIOLITE\n> 4. Garchomp IMPISH, Rocky Helmet: Toxic';
+    for (const heading of ['**Giini T2**', '**Giini** Team 2', 'Giini team 2', 'Giini (Team 2)', '**Giini (2)**', '**Giini [2]**']) {
+        const parsed = extractScoutData({ content: `${heading}\n${team}`, attachments: [] });
+        assert.equal(parsed.ign, 'Giini', heading);
+        assert.equal(parsed.notes, 'Team 2', heading);
+        assert.equal(parsed.rating, null, heading);
+        assert.equal(parsed.reviewStatus, 'not_required', heading);
+    }
+    // A rating has more than one digit, in round or square brackets.
+    for (const heading of ['**Giini (280)**', 'Giini [280]']) {
+        const parsed = extractScoutData({ content: `${heading}\n${team}`, attachments: [] });
+        assert.deepEqual([parsed.ign, parsed.rating, parsed.notes], ['Giini', 280, null], heading);
+    }
+});
+
+test('a message with several numbered teams saves each team as its own report with its team number as the note', () => {
+    const team = '> 1. Magnezone (Choice Scarf): Volt Switch, Flash Cannon\n> 2. Tornadus: Bleakwind Storm, Taunt, U-turn\n> 3. Slowking: Scald';
+    const named = extractScoutData({ content: `**Vantienhero200**\n${team}\n\n**1Vall1an T2**\n${team}\n\n**Wyloria T3**\n${team}`, attachments: [] });
+    assert.equal(named.ign, 'Vantienhero200');
+    assert.deepEqual(named.extraSections.map(section => [section.ign, section.notes]), [['1Vall1an', 'Team 2'], ['Wyloria', 'Team 3']]);
+    const second = extractScoutData({ content: `**Lordnaitikus47**\n${team}\n\n**2nd team**\n\n> 1. Ferrothorn: Spikes\n> 2. Hatterene: Calm mind`, attachments: [] });
+    assert.equal(second.ign, 'Lordnaitikus47');
+    assert.deepEqual(second.extraSections.map(section => [section.ign, section.notes, section.teamText]),
+        [['Lordnaitikus47', 'Team 2', '- Ferrothorn: Spikes\n- Hatterene: Calm Mind']]);
+});
+
+test('a name posted alone names the report its Pokémon messages were already saved under', () => {
+    const rows = headerRows('karvelas', ['zapdos timid z', 'hoopa banded', 'lando impish rocky']);
+    for (const row of rows.slice(1)) row.root_message_id = '5000';
+    const result = buildGroupLinks(rows);
+    assert.deepEqual(result.headers, [{ rootMessageId: '5000', ign: 'Karvelas', note: null }]);
+    assert.deepEqual([...result.messageRoots.values()], ['5000', '5000', '5000', '5000']);
+});
+
+test('a forwarded screenshot and text are read as the member\'s own message, never as a reply', async () => {
+    const channel = liveScoutChannel('silver', '1553366937654788236');
+    await channel.post('1574092751882944562', 0, '', { forwarded: { content: 'zapdos bold, heat wave', image: true } });
+    const row = channel.rows.get('1574092751882944562');
+    assert.equal(row.reply_to_id, null);
+    assert.equal(row.opponent_ign, 'Mavywavy');
+    assert.match(row.message_content, /zapdos bold/u);
+    assert.equal(row.attachments.length, 1);
+});
+
+test('a new message that names a Pokémon the bot cannot identify sends its report to an officer', async () => {
+    const ids = ['1574092751882944562', '1574092974806016031', '1574093195000000000', '1574093402000000000', '1574093600000000000'];
+    const channel = liveScoutChannel('silver', '1553366937654788236');
+    await channel.post(ids[0], 0, 'Rivalname');
+    await channel.post(ids[1], 20, 'mangezone / sub thunder');
+    await channel.post(ids[2], 40, 'chango chaos mismo set');
+    await channel.post(ids[3], 60, 'cincerrede / u turn');
+    await channel.post(ids[4], 80, 'gg');
+    assert.deepEqual(ids.slice(1, 4).map(id => channel.rows.get(id).root_message_id), [ids[0], ids[0], ids[0]]);
+    assert.equal(channel.rows.get(ids[4]).root_message_id, ids[4], 'chat is not part of the report');
+    assert.deepEqual(channel.flagged, [[ids[0], 'chango chaos mismo set']]);
+    assert.equal(channel.rows.get(ids[0]).review_status, 'pending');
+    // The startup regroup joins the same messages, without flagging archived ones.
+    const saved = ids.map(id => ({ ...channel.rows.get(id), root_message_id: id }));
+    Object.assign(saved[0], { classification: 'ignored', opponent_ign: null, ign_normalized: null, ign_source: null, notes: null,
+        review_status: 'not_required' });
+    const regrouped = buildGroupLinks(saved);
+    assert.deepEqual(ids.map(id => regrouped.messageRoots.get(id)), [ids[0], ids[0], ids[0], ids[0], ids[4]]);
+});
+
+test('a name posted alone heads the Pokémon messages posted after it live, as the startup regroup does', async () => {
+    const ids = ['1574092751882944562', '1574092974806016031', '1574093195000000000', '1574093402000000000'];
+    const lines = ['1.Ninetales alola freze dry encore aurora', '2.Volcarona timid leftovers subs quiver dance',
+        '3. Annihilape careful leftovers taunt rage fist bulk up'];
+    const channel = liveScoutChannel('silver', '1553366937654788236');
+    await channel.post(ids[0], 0, '-YKHTSU team 2');
+    for (const [index, line] of lines.entries()) await channel.post(ids[index + 1], 40 * (index + 1), line);
+    const header = channel.rows.get(ids[0]);
+    assert.deepEqual([header.classification, header.opponent_ign, header.notes, header.ign_source, header.review_status],
+        ['scout', 'Ykhtsu', 'Team 2', 'name_header', 'not_required']);
+    assert.deepEqual(ids.slice(1).map(id => channel.rows.get(id).root_message_id), [ids[0], ids[0], ids[0]]);
+    assert.deepEqual(channel.observed, ids);
+    const saved = ids.map(id => ({ ...channel.rows.get(id), root_message_id: id }));
+    Object.assign(saved[0], { classification: 'ignored', opponent_ign: null, ign_normalized: null, ign_source: null, notes: null });
+    const regrouped = buildGroupLinks(saved);
+    assert.deepEqual(ids.map(id => regrouped.messageRoots.get(id)), ids.map(() => ids[0]));
+    assert.deepEqual(regrouped.headers, [{ rootMessageId: ids[0], ign: 'Ykhtsu', note: 'Team 2' }]);
+
+    const late = liveScoutChannel('silver', '1553366937654788236');
+    await late.post(ids[0], 0, '-YKHTSU');
+    await late.post(ids[1], 6 * 60, lines[0]);
+    assert.deepEqual([late.rows.get(ids[0]).classification, late.rows.get(ids[1]).root_message_id], ['ignored', ids[1]]);
+    const other = liveScoutChannel('silver', '1553366937654788236');
+    await other.post(ids[0], 0, '-YKHTSU');
+    await other.post(ids[1], 40, lines[0], { author: 'another-member' });
+    assert.deepEqual([other.rows.get(ids[0]).classification, other.links], ['ignored', []]);
 });

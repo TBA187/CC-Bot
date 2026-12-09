@@ -2,7 +2,7 @@
 'use strict';
 
 const { hasImageEvidence, isClearlyOffTopicText, splitScoutText } = require('./PvpScoutParser.js');
-const { reportContextSpecies } = require('./PokemonTeamParser.js');
+const { reportContextSpecies, withoutScreenshotMark } = require('./PokemonTeamParser.js');
 const { mergeTeamLines, teamMergeNotice } = require('./ScoutTeamMerge.js');
 
 // Formatting is pure, so revisiting unchanged reports can reuse the result.
@@ -66,21 +66,18 @@ function partitionReportSources(row, sources = []) {
 
 function reportSourceDetails(source, ign, root = source) {
     const protectedDetails = source.review_status === 'corrected' || source.staffOverrides?.locked;
-    const legacyFields = !protectedDetails && source.team_text
-        && source.team_text === source.message_content && source.notes === source.message_content;
-    const parserRepair = /\bfusion\s+bolt\b/iu.test(source.message_content || '') && /Raging Bolt/iu.test(source.team_text || '')
-        || /\bsammorut\b/iu.test(source.message_content || '') && !/Samurott/iu.test(source.team_text || '');
     const grouped = source.root_message_id && String(source.root_message_id) !== String(source.message_id);
-    const parsed = !protectedDetails && (legacyFields || !source.team_text || parserRepair)
+    // A message saved without a team is read again with its report's Pokémon, which can explain a detail it gives alone.
+    const parsed = !protectedDetails && !source.team_text
         ? splitScoutText(source.message_content, ign, {
             allowContextualDetails: Boolean(grouped), contextSpecies: reportContextSpecies(root)
         }) : null;
-    // Repair these known parsing defects from a complete source roster, while
-    // retaining saved OCR roster slots and all human corrections elsewhere.
-    const freshRoster = parserRepair && (parsed?.teamText?.split('\n').filter(Boolean).length || 0) >= 4;
+    const teamText = source.team_text || parsed?.teamText || null;
+    // A person who confirmed the report has checked what the bot read from its screenshots.
+    const confirmed = source.review_status === 'confirmed' || root?.review_status === 'confirmed';
     return {
-        teamText: legacyFields || freshRoster ? parsed?.teamText || null : source.team_text || parsed?.teamText || null,
-        notes: freshRoster || parsed?.teamText && source.notes === source.message_content ? parsed.notes : source.notes ?? parsed?.notes ?? null
+        teamText: confirmed && teamText ? withoutScreenshotMark(teamText) : teamText,
+        notes: parsed?.teamText && source.notes === source.message_content ? parsed.notes : source.notes ?? parsed?.notes ?? null
     };
 }
 

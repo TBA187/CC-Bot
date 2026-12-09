@@ -31,8 +31,28 @@ test('unlabelled result-card OCR ignores species names and retains real opponent
             { text: name, bbox: { x0: 10, x1: 120, y0: 450, y1: 470 } }
         ], { width: 900, height: 500 }), null);
     }
-    assert.equal(candidateFromOcr('Rating: +15\nGDarch').ign, 'GDarch');
+    // A known opponent takes the spelling the game shows (IGN_DISPLAY_NAMES).
+    assert.equal(candidateFromOcr('Rating: +15\nGDarch').ign, 'Gdarch');
     assert.equal(candidateFromOcr('Dianciefan', ['Dianciefan']).ign, 'Dianciefan');
+});
+
+test('a result card names the opponent on its result line, not a battle-history row below it', () => {
+    const lines = [
+        { text: '— Scoutname ¥ Rating: +13', bbox: { x0: 0, y0: 0, x1: 344, y1: 24 } },
+        { text: 'Que 100 Fgre100 100 W100 W100 100', bbox: { x0: 54, y0: 106, x1: 339, y1: 119 } },
+        { text: 'Il Rivalname K.O.', bbox: { x0: 40, y0: 130, x1: 344, y1: 144 } },
+        { text: ': on Fis Rivalname Win Pv, Rant', bbox: { x0: 0, y0: 148, x1: 353, y1: 172 } },
+        { text: ': otherbattle', bbox: { x0: 0, y0: 170, x1: 87, y1: 180 } }
+    ];
+    const text = lines.map(line => line.text).join('\n');
+    const info = { width: 353, height: 180, cardRect: { left: 0, top: 7, width: 353, height: 180 } };
+    assert.deepEqual(candidateFromOcr(text, lines, info), { ign: 'Rivalname', confidence: 0.86, source: 'result_card_ocr' });
+    assert.equal(candidateFromOcr(text).ign, 'Rivalname');
+    assert.equal(nameFromResultLine('Il Rivalname K.O.'), 'Rivalname');
+    const parsed = extractScoutData({ content: '', attachments: [{ ...image, width: 462, height: 187 }] }, {
+        ocrResults: [{ attachmentId: image.id, text, lines, ocrWidth: 353, ocrHeight: 180, cardRect: info.cardRect }]
+    });
+    assert.equal(parsed.ign, 'Rivalname');
 });
 
 test('species-named players remain valid in explicit fields, focused reads and stored-name validation', () => {
@@ -319,8 +339,8 @@ test('junk names from the last screenshot line become Not detected unless scouts
         assert.deepEqual([parsed.ign, parsed.reviewStatus], [null, 'pending'], junk);
         assert.match(parsed.reviewReason, /Could not identify the opponent IGN/u);
     }
-    assert.equal(read('venuus').ign, 'venuus', 'an ordinary name still reaches review');
-    assert.equal(read('GDarch').ign, 'GDarch');
+    assert.equal(read('venuus').ign, 'Venuus', 'an ordinary name still reaches review');
+    assert.equal(read('GDarch').ign, 'Gdarch');
     assert.equal(read('Ren', [{ ign: 'Ren', authorIds: ['scout-a'] }]).ign, 'Ren', 'a short name a scout reported stays');
 });
 

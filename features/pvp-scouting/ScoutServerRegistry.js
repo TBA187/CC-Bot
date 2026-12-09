@@ -3,12 +3,15 @@
 
 const path = require('node:path');
 const { PvpScoutStore } = require('./PvpScoutStore.js');
+const { setTermLanguages } = require('./PokemonTeamParser.js');
 const { publishedScoutDatabase } = require('./ScoutDatabase.js');
 const { PvpScoutIngestor } = require('./PvpScoutIngestor.js');
 
 class ScoutServerRegistry {
     constructor(options = {}) {
         const config = options.config || {};
+        // The shared parser reads English and Spanish; this bot's primary language decides between them.
+        setTermLanguages(config.scoutLanguages);
         const channels = { gold: config.pvpScoutingGoldChannelID, silver: config.pvpScoutingSilverChannelID };
         const learningChannelIds = Object.values(channels).filter(Boolean).map(String);
         const partner = String(config.revenantScoutingChannelID || '');

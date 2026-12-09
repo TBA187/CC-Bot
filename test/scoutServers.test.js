@@ -850,7 +850,7 @@ test('search modal has optional IGN and Pokémon fields and rejects a completely
     assert.equal(labels[1].label, "Enter opponent's IGN");
     assert.equal(labels[1].component.value, 'SameOpponent');
     assert.equal(labels[1].component.min_length, undefined);
-    assert.equal(labels[1].component.placeholder, 'Enter a players IGN from Pokémon Revoluion Online');
+    assert.equal(labels[1].component.placeholder, 'Enter a player’s IGN from Pokémon Revolution Online');
     const submit = interaction({ customId: modal.custom_id }); await f.command.handleModal(submit);
     assert.match(submit.calls[0][1].content, /Enter an IGN, a Pokémon, or move/u);
     assert.equal(submit.calls[0][1].flags, MessageFlags.Ephemeral);

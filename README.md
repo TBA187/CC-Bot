@@ -30,7 +30,7 @@ A Discord bot for the Crow Control guild, built with Node.js and discord.js. It 
    STORAGE_MODE=auto
    ```
 
-3. Update [config.json](config.json) with the guild, role and channel IDs for your server. Configure the forum topics and notification destinations for any monitors you enable.
+3. Update [config.json](config.json) with the guild, role and channel IDs for your server. Configure the forum topics and notification destinations for any monitors you enable. `scoutLanguages` lists the languages scouts write in, primary first (`["en", "es"]`): both are read, the first decides when an English and a Spanish word name different things, and `/scout` shows known scout remarks in the first language.
 4. Apply the feature schemas in [sql/](sql/) to the configured database.
 5. Start the bot:
 
@@ -79,3 +79,5 @@ Application wiring and lifecycle live in [app/](app/), command modules in [comma
 ## Attribution
 
 The bundled Pokémon species data is derived from [Pokémon Showdown's Pokédex](https://github.com/smogon/pokemon-showdown/blob/a5df8274e85b0889bf2a9b3422a08b39732374fc/data/pokedex.ts). Its [license notice](features/pvp-scouting/POKEMON_SHOWDOWN_LICENSE.txt) is included in the repository.
+
+The Spanish move, item, ability and nature names and the Pokémon learnsets are derived from [PokéAPI's data](https://github.com/PokeAPI/pokeapi/tree/5787c890a4d0650e4c624bf1d17e5e7286b4500c/data/v2/csv) (BSD-3-Clause). Its [license notice](features/pvp-scouting/POKEAPI_LICENSE.txt) is included in the repository.

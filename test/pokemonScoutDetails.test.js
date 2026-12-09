@@ -3,8 +3,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { matchSpeciesHeading, mergePreviewTeam, splitScoutText, teamFromPreview } = require('../features/pvp-scouting/PokemonTeamParser.js');
-const { extractScoutData } = require('../features/pvp-scouting/PvpScoutParser.js');
+const { matchSpeciesHeading, mergePreviewTeam, recognizedTerms, setTermLanguages, splitScoutText, teamFromPreview }
+    = require('../features/pvp-scouting/PokemonTeamParser.js');
+const { extractScoutData, nameOnlyHeader } = require('../features/pvp-scouting/PvpScoutParser.js');
 
 test('repeated misspellings keep their own tolerance and never share a result object', () => {
     // Two wrong letters are repaired in a team preview only.
@@ -159,7 +160,7 @@ test('period bullets, lone misspelt rows and shorthand moves and items are read 
     const bullets = splitScoutText(' . uxie ( focus sash ) : stealth rock - trick room\n . mawille : play rough - sword dance');
     assert.equal(bullets.teamText, '- Uxie (Item: Focus Sash): Stealth Rock, Trick Room\n- Mawile: Play Rough, Swords Dance');
     const list = splitScoutText('N0che\nvictini v create\ncressela ?\ntorkal ?', 'N0che');
-    assert.deepEqual(list.teamText.split('\n'), ['- Victini: V-create', '- Cresselia ?', '- Torkoal ?']);
+    assert.deepEqual(list.teamText.split('\n'), ['- Victini: V-create', '- Cresselia', '- Torkoal']);
     assert.equal(splitScoutText('Rotom (wilowisp, defog, hydro, volt), aegislash (subs, king shield)').teamText,
         '- Rotom: Will-O-Wisp, Defog, Hydro Pump, Volt Switch\n- Aegislash: Substitute, King\'s Shield');
     assert.equal(splitScoutText('Gliscor - toxic spike, SR, defog\nSkarmory: spike, whirwind').teamText,
@@ -274,10 +275,13 @@ test('a remark about a Pokémon follows its details in parentheses, as written',
 });
 
 test('a row whose words may be a misspelt detail or a choice stays as written', () => {
-    for (const written of ['Scizor - sd,roost, u-turn, bp', 'Annihilape [Chesto Berry] Bulk Up, Rest, Drain Punch, Rage First',
+    for (const written of ['Togekiss - nasty plot, bp', 'Annihilape [Chesto Berry] Bulk Up, Rest, Drain Punch, Rage First',
         'Clefable magic gaurd / unaware - with wish i think', 'Weavile - normal banded']) {
         assert.equal(splitScoutText(written).teamText, `- ${written}`, written);
     }
+    // "bp" is decided by the Pokémon: Scizor's Bullet Punch, Corviknight's Body Press.
+    assert.equal(splitScoutText('Scizor - sd,roost, u-turn, bp').teamText, '- Scizor: Swords Dance, Roost, U-turn, Bullet Punch');
+    assert.equal(splitScoutText('Corviknight - roost, bp').teamText, '- Corviknight: Roost, Body Press');
     assert.equal(splitScoutText('Aegislash Sub set').teamText, '- Aegislash: Substitute');
 });
 
@@ -323,8 +327,10 @@ test('a team preview ignores marks beside the names and never pushes a written t
     // The scout wrote "Porygon" for the Porygon2 on screen: the written team stays and the extra name is returned.
     assert.deepEqual(mergePreviewTeam('- Bronzong\n- Volcanion\n- Marowak-Alola\n- Cresselia\n- Mawile\n- Porygon', preview.teamText),
         { teamText: '- Bronzong\n- Volcanion\n- Marowak-Alola\n- Cresselia\n- Mawile\n- Porygon', leftOut: ['- Porygon2'] });
-    assert.deepEqual(mergePreviewTeam('- Bronzong\n- Volcanion', preview.teamText),
-        { teamText: preview.teamText, leftOut: [] });
+    // Pokémon only the screenshot names are marked as seen in it.
+    assert.deepEqual(mergePreviewTeam('- Bronzong\n- Volcanion', preview.teamText), { teamText: '- Bronzong\n- Volcanion'
+        + '\n- Marowak-Alola (seen in screenshot)\n- Cresselia (seen in screenshot)\n- Mawile (seen in screenshot)\n- Porygon2 (seen in screenshot)',
+    leftOut: [] });
 });
 
 test('"mega" after a name is the Mega form unless it starts a move, and a label is no unread Pokémon', () => {
@@ -352,7 +358,7 @@ test('a written Z-Crystal is the held item, and a Z-Move type before a Pokémon 
     assert.equal(team('Garchomp - dragonz no stealth rock... Eq + outrage + substitute+ swords dance'),
         '- Garchomp (Item: Dragonium Z): Earthquake, Outrage, Substitute, Swords Dance (no stealth rock)');
     assert.equal(team('zapdos: roost\nz ground heatran, magma storm'), '- Zapdos: Roost\n- Heatran (Item: Groundium Z): Magma Storm');
-    assert.equal(team('Charizard mega Y, fire blast , solar'), '- Mega Charizard Y fire blast , solar');
+    assert.equal(team('Charizard mega Y, fire blast , solar'), '- Mega Charizard Y: Fire Blast, Solar Beam');
 });
 
 test('a lone Z marks the Z-Move without a label, a typed Z-Crystal is the item, and a Z that may name a move stays as written', () => {
@@ -367,8 +373,9 @@ test('a lone Z marks the Z-Move without a label, a typed Z-Crystal is the item, 
     assert.equal(team('Tornadus T ( Fly z )- Bleakwind Storm , Heat wave, U-turn'),
         '- Tornadus-Therian: Bleakwind Storm, Heat Wave, U-turn (Fly z)');
     assert.equal(team('Kommo-o z crystal clanging scales'), '- Kommo-o: Clanging Scales (z crystal)');
+    assert.equal(team('Tinkaton h.a Z steel | knock off SD'), '- Tinkaton (Item: Steelium Z; Hidden Ability): Knock Off, Swords Dance');
     // When the rest cannot be read, the whole detail stays as written.
-    assert.equal(team('Tinkaton h.a Z steel | knock off SD'), '- Tinkaton h.a Z steel | knock off SD');
+    assert.equal(team('Tinkaton gigantamax Z steel | knock off SD'), '- Tinkaton gigantamax Z steel | knock off SD');
 });
 
 test('details, a description or a Z before a Pokémon, and a Pokémon named after its moves, are read', () => {
@@ -382,7 +389,7 @@ test('details, a description or a Z before a Pokémon, and a Pokémon named afte
     assert.equal(row('M - Scizor - Roost , Bullet Punch, U-Turn'), '- Mega Scizor: Roost, Bullet Punch, U-turn');
     assert.equal(row('1. M. Garde: Hyper voice, Mystical fire'), '- Mega Gardevoir: Hyper Voice, Mystical Fire');
     assert.equal(row('Power whip , leech seed, protect and spikse  ferro'), '- Ferrothorn: Power Whip, Leech Seed, Protect, Spikes');
-    assert.equal(row('toxi (specs/scarf) overdrive'), '- Toxtricity (specs/scarf) overdrive', 'two items are a choice kept as written');
+    assert.equal(row('toxi (specs/scarf) overdrive'), '- Toxtricity (Item: Choice Specs or Choice Scarf): Overdrive', 'two items are one choice');
 });
 
 test('numbered rows chained to their details, ability initials and nicknames that describe the set are read', () => {
@@ -398,7 +405,7 @@ test('numbered rows chained to their details, ability initials and nicknames tha
     assert.equal(team('Clefable magic coat, moonblast'), '- Clefable: Magic Coat, Moonblast');
     assert.equal(team('tankchomp stealthrock earthquake'), '- Garchomp: Stealth Rock, Earthquake (tankchomp)');
     assert.equal(team('Ferrothorn\nLandorus\nClefable\nGreninja\nSlowking\nGard'), '- Ferrothorn\n- Landorus\n- Clefable\n- Greninja\n- Slowking\n- Gardevoir');
-    assert.equal(team('Zapdos ?\nswam ?'), '- Zapdos ?\n- Swampert ?');
+    assert.equal(team('Zapdos ?\nswam ?'), '- Zapdos\n- Swampert');
     assert.equal(team('Slowbro ( tele - scald )'), '- Slowbro: Teleport, Scald');
     assert.equal(team('Greninja protean scarf: u-turm, dark pulse, icea beam'),
         '- Greninja (Item: Choice Scarf; Ability: Protean): U-turn, Dark Pulse, Ice Beam');
@@ -415,7 +422,7 @@ test('a long run of spaces separates lines like a line break, and "mys fire" is 
         + `Mega Gyarados: Dragon Dance / Waterfall.${pad}Serperior ???${pad}Blacephalon Scarf or Specs.` });
     assert.equal(parsed.ign, 'Ruokz');
     assert.equal(parsed.teamText, ['- Gardevoir (Item: Choice Scarf): Moonblast, Healing Wish', '- Mega Gyarados: Dragon Dance, Waterfall',
-        '- Serperior ???', '- Blacephalon Scarf or Specs.'].join('\n'));
+        '- Serperior', '- Blacephalon (Item: Choice Scarf or Choice Specs)'].join('\n'));
     const team = text => splitScoutText(text).teamText;
     assert.equal(team('Zapdos: Hurricane,         Roost'), '- Zapdos: Hurricane, Roost');
     assert.equal(team('Gardevoir(scarf) : moonblast, mys fire, healing wish'),
@@ -431,4 +438,238 @@ test('dance shorthand names its move, and the details inside "as usual … set" 
     assert.equal(team('gallade : psycho cut - shadow sneak - swor dance'), '- Gallade: Psycho Cut, Shadow Sneak, Swords Dance');
     assert.equal(team('Ursaluna asusual headlong rush set'), '- Ursaluna: Headlong Rush (usual set)');
     assert.equal(team('Garchomp standard sd set'), '- Garchomp: Swords Dance (standard set)');
+});
+
+test('Spanish moves, items, Z-Crystals and remarks from Revenant scouts are read', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('clodsire toxic rocas terremoto recover'), '- Clodsire: Toxic, Stealth Rock, Earthquake, Recover');
+    assert.equal(team('ferro leftovers knock off power whip spikes leche'),
+        '- Ferrothorn (Item: Leftovers): Knock Off, Power Whip, Spikes, Leech Seed');
+    assert.equal(team('muk alola adamant chaleco fire punch pursuit knock off gunk shot'),
+        '- Muk-Alola (Item: Assault Vest; Nature: Adamant): Fire Punch, Pursuit, Knock Off, Gunk Shot');
+    assert.equal(team('zapdos bold con botas hurricane'), '- Zapdos (Item: Heavy-Duty Boots; Nature: Bold): Hurricane');
+    assert.equal(team('Heatran Tiene Flash cannon'), '- Heatran: Flash Cannon');
+    assert.equal(team('Rotom bold z agua pain split volt swithc'), '- Rotom (Item: Waterium Z; Nature: Bold): Pain Split, Volt Switch');
+    assert.equal(team('Azumarill Z mov: Belly drum, Aqua jet'), '- Azumarill (Z-Move): Belly Drum, Aqua Jet');
+    // Uncertain words stay with the scout's wording as a remark instead of hiding the details beside them.
+    assert.equal(team('2.Volcarona timid (creo q swarm) leftovers subs quiver dance bugg buzz'),
+        '- Volcarona (Item: Leftovers; Nature: Timid): Substitute, Quiver Dance, Bug Buzz (creo q swarm)');
+    assert.equal(team('slowking set cancerigeno de siempre botas'), '- Slowking (Item: Heavy-Duty Boots) (usual set)');
+    assert.equal(team('Heatran botas (creo q timid), magma earth power toxic taunt'),
+        '- Heatran (Item: Heavy-Duty Boots): Magma Storm, Earth Power, Toxic, Taunt (creo q timid)');
+});
+
+test('a hidden ability marker, misspelt moves and a move named like a Pokémon are read', () => {
+    const team = text => splitScoutText(text).teamText;
+    assert.equal(team('Clefa BOLD, H.A: Wish, protect'), '- Clefable (Nature: Bold; Hidden Ability): Wish, Protect');
+    assert.equal(team('clefa ha wish'), '- Clefable (Hidden Ability): Wish');
+    assert.equal(team('Torkoal Ejject buttom'), '- Torkoal (Item: Eject Button)');
+    assert.equal(team('kommo changlin souls z move clang scales drain punch flash canon'),
+        '- Kommo-o (Z-Move): Clangorous Soul, Clanging Scales, Drain Punch, Flash Cannon');
+    // "X Scizor" is the move X-Scissor and "bolt switch" Volt Switch, never another Pokémon.
+    assert.equal(team('Kleavor BAND: Night slash, Stone axe, X Scizor'), '- Kleavor (Item: Choice Band): Night Slash, Stone Axe, X-Scissor');
+    assert.equal(team('Rotom: hydro pump, bolt switch'), '- Rotom: Hydro Pump, Volt Switch');
+    assert.equal(team('Kleavor sash: trailblaze, stone axe, scizor, sword dance'),
+        '- Kleavor (Item: Focus Sash): Trailblaze, Stone Axe\n- Scizor: Swords Dance');
+});
+
+test('a Z before a Pokémon stays its Z-Move marker, and a named Z-Crystal needs no marker', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    // The move dictionary also lists "Z mew" as Genesis Supernova.
+    assert.equal(team('Z mew genesis supernova'), '- Mew (Z-Move): Genesis Supernova');
+    assert.equal(team('Kyurem-Black Z mov Icium'), '- Kyurem-Black (Item: Icium Z)');
+});
+
+test('everyday-word nicknames name a Pokémon only among the team, so opponents called Venus or Drago keep their IGN', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    for (const ign of ['Venuus', 'Venus', 'Nine', 'Drago', 'Mono', 'Sapo', 'Conejo']) {
+        assert.deepEqual(nameOnlyHeader(ign), { ign, note: null }, ign);
+        const heading = matchSpeciesHeading(ign, { allowTypo: true });
+        assert.equal(Boolean(heading?.species && heading.end === ign.length), false, ign);
+    }
+    const headed = extractScoutData({ content: 'Venus\nscizor scarf\nlatios scarf', attachments: [] });
+    assert.equal(headed.ign, 'Venus');
+    assert.equal(headed.teamText, '- Scizor (Item: Choice Scarf)\n- Latios (Item: Choice Scarf)');
+    assert.equal(team('zad volt/defog/roost'), '- Zapdos: Volt Switch, Defog, Roost');
+    assert.equal(team('nine alola veil'), '- Ninetales-Alola: Aurora Veil');
+    // Spanish scouts call Clodsire "sapo" (toad). "conejo" (rabbit) and "mono" (monkey) fit two Pokémon each, so a
+    // move decides, and without one the text stays as written.
+    assert.equal(team('sapo negro / toxic'), '- Clodsire: Toxic');
+    assert.equal(team('sapo / rocas y toxic'), '- Clodsire: Stealth Rock, Toxic');
+    assert.equal(team('conejo libero / court change'), '- Cinderace (Ability: Libero): Court Change');
+    assert.equal(team('mono careful drain punch rage fist'), '- Annihilape (Nature: Careful): Drain Punch, Rage Fist');
+    assert.equal(team('conejo botas'), null);
+    // Spanish words read together can spell a nickname: "me lo" is not Meloetta, while "melo" still is.
+    assert.equal(team('me lo comi'), null);
+    assert.doesNotMatch(team('hoopa no se q es, me lo culee d una'), /Meloetta/u);
+    assert.equal(team('melo scarf'), '- Meloetta (Item: Choice Scarf)');
+    // "bolt" among Victini's or Kyurem's details is its move; in a list of Pokémon it is Raging Bolt.
+    assert.equal(team('victini band / bolt / zapdos defog'), '- Victini (Item: Choice Band): Bolt Strike\n- Zapdos: Defog');
+    assert.equal(team('kyurem z / bolt / sub, latios scarf'), '- Kyurem (Z-Move): Fusion Bolt, Substitute\n- Latios (Item: Choice Scarf)');
+    assert.doesNotMatch(team('victini band / v / bolt / u y zen'), /Raging Bolt/u);
+    assert.equal(team('garchomp / bolt / gholdengo'), '- Garchomp\n- Raging Bolt\n- Gholdengo');
+    // A nickname followed by the rest of a move name is that move, also before a remark.
+    assert.equal(team('- Victini: U-turn, Bolt Strike (possibly Choice Scarf)'), '- Victini: U-turn, Bolt Strike (possibly Choice Scarf)');
+    assert.doesNotMatch(team('samurot scarf- arial ace atk fly'), /Cinderace/u);
+    assert.equal(team('Kommo Oh Z: Clanching scales'), '- Kommo-o (Z-Move): Clanging Scales');
+    assert.equal(team('Kommo o: Chanching scales, Clangerous soul'), '- Kommo-o: Clanging Scales, Clangorous Soul');
+    // Psíquico, like Psychic, is also a move, so a Z beside it stays as written.
+    assert.equal(team('mew z psiquico'), '- Mew (z psiquico)');
+    // "mi lando" and "el magnezone mío" are the scout's own Pokémon.
+    assert.equal(team('Al Karvelas el magnezone mio le hizo todo el equipo'), null);
+    assert.doesNotMatch(team('zapdos bold, mi lando y garchomp lo mataron'), /^- (?:Landorus|Garchomp)/mu);
+});
+
+test('a misspelt ability is read as the ability, and Spanish item names and labels are read', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('Porygon2 eviolite dowloand: ice beam'), '- Porygon2 (Item: Eviolite; Ability: Download): Ice Beam');
+    assert.equal(team('Gyarados intimitiade: waterfall'), '- Gyarados (Ability: Intimidate): Waterfall');
+    assert.equal(team('Mega Mawile (Intimitate hab): Sucker punch, Play rought'), '- Mega Mawile (Ability: Intimidate): Sucker Punch, Play Rough');
+    assert.equal(team('Sneasler UNBURDEN Gema lucha: Sword dance'), '- Sneasler (Item: Fighting Gem; Ability: Unburden): Swords Dance');
+    assert.equal(team('Cloyster King rocks: Rock blast'), '- Cloyster (Item: King\'s Rock): Rock Blast');
+});
+
+test('official Spanish names, Spanish form names and Spanish set descriptions are read', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('zapdos danza lluvia, voltiocambio, respiro'), '- Zapdos: Rain Dance, Volt Switch, Roost');
+    assert.equal(team('heatran miedosa gafas eleccion'), '- Heatran (Item: Choice Specs; Nature: Timid)');
+    assert.equal(team('rotom pañuelo eleccion truco'), '- Rotom (Item: Choice Scarf): Trick');
+    assert.equal(team('clefable ignorante paz mental'), '- Clefable (Ability: Unaware): Calm Mind');
+    // Joining words may be left out: "ida vuelta" is "Ida y Vuelta".
+    assert.equal(team('lando ida y vuelta, trampa rocas'), '- Landorus: U-turn, Stealth Rock');
+    assert.equal(team('lando ida vuelta'), '- Landorus: U-turn');
+    assert.equal(team('rotom lavado scarf'), '- Rotom-Wash (Item: Choice Scarf)');
+    assert.equal(team('landorus totem rocas'), '- Landorus-Therian: Stealth Rock');
+    assert.equal(team('kyurem negro z'), '- Kyurem-Black (Z-Move)');
+    assert.equal(team('hoopa desatado band'), '- Hoopa-Unbound (Item: Choice Band)');
+    assert.equal(team('golem de alola'), '- Golem-Alola');
+    // Everyday words that are also move names are not read as moves: "menos de 270" is not the ability Minus.
+    assert.doesNotMatch(team('zapdos bold mas de 240 spd pero menos de 270') || '', /Minus/u);
+    // Set descriptions read in the bot's words; "lo" in "lo típico" is not Life Orb, as it is in "garchomp lo eq".
+    assert.equal(team('slowking lo tipico'), '- Slowking (usual set)');
+    assert.equal(team('annhilape careful leftovers set de siempre'), '- Annihilape (Item: Leftovers; Nature: Careful) (usual set)');
+    assert.equal(team('corvi set normal'), '- Corviknight (standard set)');
+    assert.equal(team('heatran ni idea'), '- Heatran (no info)');
+    assert.equal(team('clefable no vi su set'), '- Clefable (moves not seen)');
+    assert.equal(team('garchomp lo eq sd'), '- Garchomp (Item: Life Orb): Earthquake, Swords Dance');
+});
+
+test('Sacred is the move its Pokémon learns, and an unseen move slot is left out of the list', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('Keldeo Z Waterium: Vacum wave, Hydro, Sacred'), '- Keldeo (Item: Waterium Z): Vacuum Wave, Hydro Pump, Sacred Sword');
+    assert.equal(team('ho-oh sacred, brave bird'), '- Ho-Oh: Sacred Fire, Brave Bird');
+    assert.equal(team('Zapdos (not rocky helmet) :  volt switch - roost - ? - ?'), '- Zapdos: Volt Switch, Roost (not rocky helmet)');
+    assert.equal(team('Cinderace sucker punch - sword dance - pyro - high jump kick'),
+        '- Cinderace: Sucker Punch, Swords Dance, Pyro Ball, High Jump Kick');
+    assert.equal(team('Manaphy (z-move water)  :  glow - surf - ? - ?'), '- Manaphy (Item: Waterium Z): Tail Glow, Surf');
+    // A question mark on a word is the scout's doubt and stays.
+    assert.match(team('Heatran eruption? Lo mate de final gambit'), /eruption\?/u);
+});
+
+test('the primary language decides a misspelling that is as close to an English name as to a Spanish one', () => {
+    const term = text => recognizedTerms(text, { allowTypo: true }).found.map(found => found.name);
+    try {
+        // "autotomie" is one letter from Autotomize and from "Autotomía", the Spanish name of Shed Tail.
+        setTermLanguages(['en', 'es']);
+        assert.deepEqual(term('autotomie'), ['Autotomize']);
+        setTermLanguages(['es', 'en']);
+        assert.deepEqual(term('autotomie'), ['Shed Tail']);
+        // A name in either language is always read.
+        assert.deepEqual(term('voltiocambio'), ['Volt Switch']);
+        setTermLanguages(['en']);
+        assert.deepEqual(term('voltiocambio'), ['Volt Switch']);
+    } finally {
+        setTermLanguages(['en', 'es']);
+    }
+});
+
+test('two moves joined by "or", or two items, natures or abilities joined by a slash, are one choice', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('Gyarados: Dragon Dance, Taunt, Waterfall or Liquidation'), '- Gyarados: Dragon Dance, Taunt, Waterfall or Liquidation');
+    assert.equal(team('gyarados dd, waterfall o liquidation'), '- Gyarados: Dragon Dance, Waterfall or Liquidation');
+    assert.equal(team('Toxtricity (specs/scarf) overdrive'), '- Toxtricity (Item: Choice Specs or Choice Scarf): Overdrive');
+    assert.equal(team('Volcarona bold/modest quiver dance'), '- Volcarona (Nature: Bold or Modest): Quiver Dance');
+    assert.equal(team('Landorus scarf or rocky helmet, stealth rock'), '- Landorus (Item: Choice Scarf or Rocky Helmet): Stealth Rock');
+    // Between moves a slash lists them.
+    assert.equal(team('zapdos volt/defog/roost'), '- Zapdos: Volt Switch, Defog, Roost');
+    // A Pokémon knows four moves, so with five the pair joined by a slash is the choice; an unclear fifth move keeps the
+    // line as written.
+    assert.equal(team('gyarados dd, waterfall, eq, taunt/bounce'), '- Gyarados: Dragon Dance, Waterfall, Earthquake, Taunt or Bounce');
+    assert.equal(team('landorus eq/rocas/u turn/taunt/knock off'), '- Landorus eq/rocas/u turn/taunt/knock off');
+    assert.equal(team('victini v-create, bolt strike, u-turn, trick, zen headbutt'),
+        '- Victini v-create, bolt strike, u-turn, trick, zen headbutt');
+});
+
+test('two wrong letters are repaired in one word, and across words only after a correctly spelt first word', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('Chansey toxic tele wish seimisstoss'), '- Chansey: Toxic, Teleport, Wish, Seismic Toss');
+    assert.equal(team('Victini celebrate - bolt sitrke - stored power - searing shot'),
+        '- Victini: Celebrate, Bolt Strike, Stored Power, Searing Shot');
+    assert.doesNotMatch(team('Grimmsnarl taunt - sucker punch - fairy attack move - parting shot'), /Fury Attack/u);
+    assert.equal(team('Gyarados [moxie, Waterium Z] : Dragon Dance, Taunt, Waterfall or Liquidation'),
+        '- Gyarados (Item: Waterium Z; Ability: Moxie): Dragon Dance, Taunt, Waterfall or Liquidation');
+    assert.equal(team('Landorus rocky helmet: earthqueke u -turn steath rock'), '- Landorus (Item: Rocky Helmet): Earthquake, U-turn, Stealth Rock');
+});
+
+test('Spanish remarks about the battle give the moves seen and stay remarks', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('greninja mega solo me uso surf'), '- Mega Greninja: Surf (only move used)');
+    assert.equal(team('keldeo leftovers solo pego con scald'), '- Keldeo (Item: Leftovers): Scald (only move used)');
+    assert.equal(team('zapdos defensivo con mas de 241spd'), '- Zapdos (defensive; more than 241 Speed)');
+    assert.equal(team('tytar ? murio de un earthquake'), "- Tyranitar (no info; KO'd with Earthquake)");
+    // Who used the move is left out; it is never another of the opponent's Pokémon.
+    assert.equal(team('heatran murio de un earthquake de mi garchomp'), "- Heatran (KO'd with Earthquake)");
+    assert.doesNotMatch(team('Zapdos - igual, murio de un power gem del Mega Diancie') || '', /^- (?:Mega )?Diancie/mu);
+    assert.equal(team('gyarados murio de un golpe'), "- Gyarados (KO'd in one hit)");
+});
+
+test('two Pokémon joined by "and" or "y" are two team members, and nicknames reviewed by staff are read', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('magne zone and nido ???'), '- Magnezone\n- Nidoking');
+    assert.equal(team('zapdos y heatran ni idea'), '- Zapdos (no info)\n- Heatran (no info)');
+    assert.equal(team('garchomp y landorus me ganaron'), '- Garchomp (y landorus me ganaron)');
+    // "pinguino" and "buzz" name the Pokémon whose moves follow.
+    assert.equal(team('el pinguino belly drum'), '- Eiscue: Belly Drum');
+    assert.equal(team('buzz foul play defog'), '- Mandibuzz: Foul Play, Defog');
+});
+
+test('a word that names several moves is settled by the one move the Pokémon learns', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    // "sacret" is one letter from Sacred Sword and from Secret Sword; Aegislash learns only Sacred Sword.
+    assert.equal(team('aegislash sacret sword, shadow ball'), '- Aegislash: Sacred Sword, Shadow Ball');
+    // Keldeo learns both, so the line stays as written.
+    assert.equal(team('keldeo z water : sacret sword, scald, calm mind'), '- Keldeo z water : sacret sword, scald, calm mind');
+    // A shared nickname takes the Pokémon that learns the moves.
+    assert.equal(team('conejo court change'), '- Cinderace: Court Change');
+    assert.equal(team('toxi baneful bunker'), '- Toxapex: Baneful Bunker');
+    assert.equal(team('star rapid spin'), '- Starmie: Rapid Spin');
+    assert.equal(team('el pinguino belly drum'), '- Eiscue: Belly Drum');
+});
+
+test('shorthand that names one move on a Pokémon is read, and shorthand it could mean either way stays as written', () => {
+    const team = text => splitScoutText(text, null, { allowContextualDetails: true }).teamText;
+    assert.equal(team('scizor bp sd roost'), '- Scizor: Bullet Punch, Swords Dance, Roost');
+    assert.equal(team('corviknight bp roost'), '- Corviknight: Body Press, Roost');
+    assert.equal(team('chansey sb wish'), '- Chansey: Soft-Boiled, Wish');
+    assert.equal(team('aegislash ss shadow ball'), '- Aegislash: Sacred Sword, Shadow Ball');
+    // Keldeo learns Sacred Sword and Secret Sword; "bp" on Garchomp has no known meaning.
+    assert.equal(team('keldeo specs scald ss'), '- Keldeo specs scald ss');
+    assert.equal(team('garchomp bp eq'), '- Garchomp bp eq');
+    // Scyther has no Mega form; "mega scyther" is Mega Scizor.
+    assert.equal(team('ferro knock off, mega scyther superpower'), '- Ferrothorn: Knock Off\n- Mega Scizor: Superpower');
+    assert.equal(team('tyranitar ssasy AV: knock off, pursuit'), '- Tyranitar (Item: Assault Vest; Nature: Sassy): Knock Off, Pursuit');
+    assert.equal(team('hoopa u turn drain punch'), '- Hoopa: U-turn, Drain Punch');
+    assert.equal(team('hoopa unb band'), '- Hoopa-Unbound (Item: Choice Band)');
+});
+
+test('a Pokémon seen only in a screenshot keeps its mark until another message names it or a person confirms the report', () => {
+    const { mergeTeamLines } = require('../features/pvp-scouting/ScoutTeamMerge.js');
+    const { reportSourceDetails } = require('../features/pvp-scouting/ScoutReportSources.js');
+    const lines = ['- Bronzong (Item: Leftovers)', '- Mawile (seen in screenshot)', '- Cresselia (seen in screenshot)'];
+    assert.equal(mergeTeamLines([...lines, '- Mawile: Play Rough']).teamText,
+        '- Bronzong (Item: Leftovers)\n- Mawile: Play Rough\n- Cresselia (seen in screenshot)');
+    const team = lines.join('\n');
+    assert.equal(reportSourceDetails({ review_status: 'not_required', team_text: team, message_content: '' }, 'NOche').teamText, team);
+    assert.equal(reportSourceDetails({ review_status: 'confirmed', team_text: team, message_content: '' }, 'NOche').teamText,
+        '- Bronzong (Item: Leftovers)\n- Mawile\n- Cresselia');
 });

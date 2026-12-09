@@ -13,6 +13,8 @@ const { candidateFromText, extractScoutData, hasImageEvidence, IGN_DISPLAY_NAMES
 const { buildReviewLearning } = require('./ScoutReviewLearning.js');
 const { reportContextSpecies, splitScoutText } = require('./PokemonTeamParser.js');
 
+// Begins the review reason of a report in which a message names a Pokémon the parser could not identify.
+const UNIDENTIFIED_POKEMON_REASON = 'A message in this report names a Pokémon that could not be identified';
 const MISSING_TEAM_REASON = 'The scout report names an opponent but contains no Pokémon team information or screenshot.';
 
 // The officer alert for a report with more than six Pokémon shares the review alert table with a key of its own.
@@ -777,11 +779,25 @@ class PvpScoutStore {
                     { ocrResults: row.ocrResults, knownIgnEvidence, reviewLearning, authorId: row.author_id,
                         memberContext }
                 );
+                // A message holding only the opponent's name stays the report's heading while the report has other
+                // messages; the grouping rules named it, and they run again after this refresh.
+                if (row.ign_source === 'name_header' && !parsed.ign) {
+                    const [members] = await this.db.query(`
+                        SELECT 1 FROM pvp_scout_messages
+                        WHERE channel_id = ? AND root_message_id = ? AND message_id <> ? AND is_deleted = 0 LIMIT 1
+                    `, [this.channelId, row.message_id, row.message_id]);
+                    if (members.length) continue;
+                }
                 // An unfinished live report must not become published just because
                 // startup reparsed its IGN-only header without the feedback timer.
                 if (row.review_reason === MISSING_TEAM_REASON && !parsed.teamText && !hasImageEvidence(row.attachments)) {
                     parsed.reviewStatus = 'pending';
                     parsed.reviewReason = MISSING_TEAM_REASON;
+                }
+                // An officer check for an unidentified Pokémon stays until an officer resolves it.
+                if (String(row.review_reason || '').startsWith(UNIDENTIFIED_POKEMON_REASON) && parsed.reviewStatus === 'not_required') {
+                    parsed.reviewStatus = 'pending';
+                    parsed.reviewReason = row.review_reason;
                 }
                 // Keep admitted follow-up notes intact when startup reparses the
                 // archive. This changes team details, never the opponent or review decision.
@@ -856,11 +872,12 @@ class PvpScoutStore {
             }
             if (rows.length < 200) break;
         }
-        // A confirmed spelling applies to reviewed rows too; only change the display name.
+        // A confirmed spelling applies to reviewed rows too; only change the display name. Names compare without
+        // case in the database, so the comparison is binary to correct capitals.
         for (const [normalized, display] of IGN_DISPLAY_NAMES) {
             const [result] = await this.db.query(`
                 UPDATE pvp_scout_messages SET opponent_ign = ?
-                WHERE channel_id = ? AND ign_normalized = ? AND opponent_ign <> ?
+                WHERE channel_id = ? AND ign_normalized = ? AND opponent_ign COLLATE utf8mb4_bin <> ?
             `, [display, this.channelId, normalized, display]);
             updated += Number(result.affectedRows || 0);
         }
@@ -1118,6 +1135,38 @@ class PvpScoutStore {
                 link.rootMessageId, link.teamDetails.contentHash]);
         }
         this.invalidateAutocompleteCache();
+    }
+
+    // A message holding only the opponent's name, followed by its author's Pokémon messages, heads that report.
+    async promoteNameHeader(rootMessageId, ign, note = null) {
+        await this.ensureSchema();
+        const [result] = await this.db.query(`
+            UPDATE pvp_scout_messages
+            SET classification = 'scout', opponent_ign = ?, ign_normalized = ?, ign_confidence = 0.86,
+                ign_source = 'name_header', notes = ?, review_status = 'not_required', review_reason = NULL
+            WHERE message_id = ? AND channel_id = ? AND ign_normalized IS NULL AND classification = 'ignored'
+              AND review_status = 'not_required' AND reviewed_by_id IS NULL AND is_deleted = 0
+              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(staff_overrides_json, '$.locked')), 'false') <> 'true'
+        `, [ign, normalizeIgn(ign), note || null, String(rootMessageId), this.channelId]);
+        const promoted = Number(result.affectedRows || 0) > 0;
+        if (promoted) this.invalidateAutocompleteCache();
+        return promoted;
+    }
+
+    // Sends an automatic report to officer review because one of its messages names a Pokémon the parser could not
+    // identify. Returns whether the report changed.
+    async markUnidentifiedPokemon(rootMessageId, written) {
+        await this.ensureSchema();
+        const [result] = await this.db.query(`
+            UPDATE pvp_scout_messages SET review_status = 'pending', review_reason = ?
+            WHERE message_id = ? AND channel_id = ? AND review_status = 'not_required' AND reviewed_by_id IS NULL
+              AND is_deleted = 0 AND classification IN ('scout','review') AND opponent_ign IS NOT NULL
+              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(staff_overrides_json, '$.locked')), 'false') <> 'true'
+        `, [`${UNIDENTIFIED_POKEMON_REASON}: "${String(written || '').trim().slice(0, 100)}". Check the original message.`,
+            String(rootMessageId), this.channelId]);
+        const marked = Number(result.affectedRows || 0) > 0;
+        if (marked) this.invalidateAutocompleteCache();
+        return marked;
     }
 
     async promoteRootIgn(rootMessageId, sourceMessageId) {
@@ -1626,6 +1675,7 @@ class PvpScoutStore {
 module.exports = {
     PvpScoutStore,
     MISSING_TEAM_REASON,
+    UNIDENTIFIED_POKEMON_REASON,
     contentHash,
     discordMessageId,
     overSixAlertKey,

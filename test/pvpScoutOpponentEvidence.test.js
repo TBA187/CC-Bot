@@ -454,3 +454,45 @@ test('a typed name without the number of a known account goes to an officer with
     // One scout's report is not enough to question the typed name.
     assert.equal(read([{ ign: 'Vegeta111', authorIds: ['a'] }]).reviewStatus, 'not_required');
 });
+
+test('a screenshot that cannot be read is logged with its message and cause, and the message is still saved', async t => {
+    const { Collection } = require('discord.js');
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    const warnings = t.mock.method(console, 'warn', () => {});
+    let error = 'OCR helper exited (SIGKILL).';
+    const store = { async knownIgnEvidence() { return []; }, async staffReviewLearning() { return null; } };
+    const ocr = { async analyzeAttachment(attachment) {
+        return { attachmentId: attachment.id, name: attachment.name, url: attachment.url, text: null, lines: [],
+            teamLayoutStatus: 'uncertain', error };
+    } };
+    const alerts = [];
+    const ingestor = new PvpScoutIngestor({ client: { user: { id: 'bot' } }, store, ocr, channelId: '2', server: 'silver', guildId: '1',
+        failureAlert: event => alerts.push(event) });
+    const message = { id: '3', channelId: '2', guildId: '1', content: 'Garchomp: Earthquake',
+        author: { id: 'member', username: 'member', bot: false }, createdAt: new Date('2026-12-09T00:00:00Z'),
+        attachments: new Collection([['a', { id: 'a', name: 'battle.png', contentType: 'image/png', size: 1000,
+            url: 'https://cdn.discordapp.com/attachments/1/2/battle.png' }]]) };
+
+    const record = await ingestor.buildRecord(message);
+    assert.equal(record.ocrResults[0].error, 'OCR helper exited (SIGKILL).');
+    assert.equal(warnings.mock.callCount(), 1);
+    assert.match(warnings.mock.calls[0].arguments[0], /^\[\w+ LOG\] \[PvP Scout\] Silver: Could not read screenshot "battle\.png" of scout message 3 /u);
+    assert.match(warnings.mock.calls[0].arguments[0], /\(https:\/\/discord\.com\/channels\/1\/2\/3\): OCR helper exited \(SIGKILL\)\. SIGKILL usually means the host ran out of memory\./u);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].messageId, '3');
+    assert.equal(alerts[0].component, 'PvP scouting');
+    assert.match(alerts[0].message, /^\[PvP Scout\] Silver: Could not read screenshot "battle\.png" of scout message 3 /u);
+
+    error = 'Image exceeds the processing size limit.';
+    await ingestor.buildRecord(message);
+    assert.doesNotMatch(warnings.mock.calls[1].arguments[0], /SIGKILL/u);
+    error = null;
+    await ingestor.buildRecord(message);
+    ingestor.stopped = true;
+    error = 'OCR helper was stopped.';
+    await ingestor.buildRecord(message);
+    assert.equal(warnings.mock.callCount(), 2);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(alerts.length, 2);
+});

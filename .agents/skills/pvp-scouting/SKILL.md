@@ -48,6 +48,8 @@ Members post scouting notes and battle screenshots in the Gold and Silver scouti
 
 Each server's ingestor has its own queue (`enqueue`) and checkpoint, and all archive writes for a message go through that queue. OCR from both servers and guild applications shares one queue and helper process.
 
+A screenshot the OCR pipeline cannot read (an `error` on its OCR result, such as `OCR helper exited (SIGKILL)` when the host runs out of memory) is still saved without its text. `reportScreenshotFailure` in the ingestor logs a warning with the attachment name, message link and cause; `DiscordDiagnosticLogger` mirrors that warning to the staff log and tags the owner. The ingestor's `failureAlert` option stays unset here, because it exists for a bot that does not mirror warnings (Revenant posts these untagged with `mentionOwner: false`).
+
 ## Grouping rules
 
 `groupRows` and `mayJoinReport` decide whether a message joins an earlier report:

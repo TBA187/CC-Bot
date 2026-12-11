@@ -68,6 +68,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
         './utils/runtimeMemoryOcr.js': { sharedOcrWorkerPool: { healthSnapshot: () => ({ workers: 0, pending: 0, creating: false }) } },
         './utils/memberAuditHistory.js': { MemberAuditHistory: FakeMemberHistory },
         './utils/serverTagWelcomes.js': { ServerTagWelcomeLog: class {} },
+        './utils/colorRoleStore.js': { ColorRoleStore: class {} },
         './commands/pvp-king/utils/pvpKingStorage.js': FakeStore,
         './commands/pvp-king/utils/pvpChallengeText.js': { PvpChallengeText: class {} },
         './events/giveaways.js': { createGiveawayStore: () => new FakeStore() },

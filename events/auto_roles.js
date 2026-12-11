@@ -5,6 +5,7 @@ const {
     ButtonBuilder,
     ButtonStyle,
     EmbedBuilder,
+    Events,
     MessageFlags,
     ModalBuilder,
     PermissionsBitField,
@@ -19,44 +20,56 @@ const sharp = require('sharp');
 const botConfig = require('../config.json');
 const { SERVERS, selectionFeedback, logServerSelectionFailure, serverSelectionFailureMessage } = require('../features/pvp-scouting/ScoutServerSettings.js');
 const { rolePanelReason } = require('../utils/roleAuditSource.js');
+const { ColorRoleStore } = require('../utils/colorRoleStore.js');
+const { ColorRoleLifecycle } = require('../utils/colorRoleLifecycle.js');
 
 
 // AUTO ROLES - INTERNAL CONFIG TYPES
 const SUPPORTED_AUTO_ROLE_MODES = new Set(['buttons', 'dropdown', 'color_roles']);
 const CUSTOM_ID_PREFIX = 'cc:auto_roles';
 const COLOR_ROLE_PRESET_PAGE_SIZE = 25;
+const COLOR_ROLE_ANCHOR_ID = botConfig.colorRoleAnchorID;
 const CUSTOM_COLOR_ROLE_ANCHOR_ID = botConfig.customColorRoleAnchorID;
 const COLOR_ROLE_PANEL_PAGE = 0;
 const COLOR_ROLE_PREVIEW_FILENAME = 'role-color-preview.png';
 const COLOR_PREVIEW_MAX_AGE_MS = 14 * 60 * 1000;
 const ACTIVE_COLOR_PREVIEWS = new Map();
+const FALLBACK_MEMBER_LOCKS = new Map();
+let fallbackPresetLock = Promise.resolve();
+let fallbackColorStore = null;
+const activeColorContext = {
+    store: null,
+    lifecycle: null,
+    presetAnchorId: COLOR_ROLE_ANCHOR_ID,
+    customAnchorId: CUSTOM_COLOR_ROLE_ANCHOR_ID
+};
 
 const COLOR_ROLE_PRESETS = [
-    { id: 'sunset', roleId: '1520956112160166088', name: 'Sunset Gradient', emoji: '🌇', primary: '#FF512F', secondary: '#DD2476' },
-    { id: 'aurora', roleId: '1520956117319028776', name: 'Aurora Gradient', emoji: '🌌', primary: '#00C9FF', secondary: '#92FE9D' },
-    { id: 'cyber', roleId: '1520956123308363877', name: 'Cyber Gradient', emoji: '🧬', primary: '#00F5A0', secondary: '#00D9F5' },
-    { id: 'royal', roleId: '1520956128283066540', name: 'Royal Gradient', emoji: '👑', primary: '#7F00FF', secondary: '#E100FF' },
-    { id: 'ember', roleId: '1520956134779785276', name: 'Ember Gradient', emoji: '🔥', primary: '#F97316', secondary: '#EF4444' },
-    { id: 'ocean', roleId: '1520956140547215502', name: 'Ocean Gradient', emoji: '🌊', primary: '#2563EB', secondary: '#06B6D4' },
-    { id: 'midnight', roleId: '1520956145697558538', name: 'Midnight Gradient', emoji: '🌙', primary: '#312E81', secondary: '#111827' },
-    { id: 'atlantic_ocean', roleId: '1423740475105345627', name: 'Atlantic Ocean Gradient', emoji: '🌊', primary: '#0EA5E9', secondary: '#1E3A8A' },
-    { id: 'forest', roleId: '1423748889357455462', name: 'Forest Gradient', emoji: '🌲', primary: '#166534', secondary: '#22C55E' },
-    { id: 'blood_moon', roleId: '1423755559416631517', name: 'Blood Moon Gradient', emoji: '🌕', primary: '#7F1D1D', secondary: '#DC2626' },
-    { id: 'safari', roleId: '1423765274208899112', name: 'Safari Gradient', emoji: '🦁', primary: '#C2B280', secondary: '#6B8E23' },
-    { id: 'sunburst', roleId: '1423766179608264814', name: 'Sunburst Gradient', emoji: '☀️', primary: '#FDE047', secondary: '#F97316' },
-    { id: 'seafoam_green', roleId: '1423766217058942976', name: 'Seafoam Green Gradient', emoji: '🐚', primary: '#2DD4BF', secondary: '#A7F3D0' },
-    { id: 'imperial_blue', roleId: '1423766245420826695', name: 'Imperial Blue Gradient', emoji: '🔵', primary: '#1D4ED8', secondary: '#312E81' },
-    { id: 'ice', roleId: '1520956107647090820', name: 'Ice', emoji: '🧊', primary: '#7DD3FC' },
-    { id: 'amethyst', roleId: '1520956101494046781', name: 'Amethyst', emoji: '💜', primary: '#9B59B6' },
-    { id: 'violet', roleId: '1423754358712958979', name: 'Violet', emoji: '🟣', primary: '#8B5CF6' },
-    { id: 'pink', roleId: '1423758108609482812', name: 'Pink', emoji: '🌸', primary: '#FF69B4' },
-    { id: 'sakura', roleId: '1520956084129366096', name: 'Sakura', emoji: '🌸', primary: '#FF7AB6' },
-    { id: 'rose', roleId: '1520956097672777758', name: 'Rose', emoji: '🌹', primary: '#ED4245' },
-    { id: 'ember_orange', roleId: '1423766170095583302', name: 'Ember Orange', emoji: '🔥', primary: '#F97316' },
-    { id: 'golden_blaze', roleId: '1423766435301298326', name: 'Golden Blaze', emoji: '🏆', primary: '#f1c40f' },
-    { id: 'blurple', roleId: '1520956079440400485', name: 'Blurple', emoji: '🟦', primary: '#5865F2' },
-    { id: 'mint', roleId: '1520956088751489074', name: 'Mint', emoji: '🟩', primary: '#57F287' },
-    { id: 'olive_green', roleId: '1423766207764496394', name: 'Olive Green', emoji: '🫒', primary: '#90be6d' }
+    { id: 'sunset', name: 'Sunset Gradient', emoji: '🌇', primary: '#FF512F', secondary: '#DD2476' },
+    { id: 'aurora', name: 'Aurora Gradient', emoji: '🌌', primary: '#00C9FF', secondary: '#92FE9D' },
+    { id: 'cyber', name: 'Cyber Gradient', emoji: '🧬', primary: '#00F5A0', secondary: '#00D9F5' },
+    { id: 'royal', name: 'Royal Gradient', emoji: '👑', primary: '#7F00FF', secondary: '#E100FF' },
+    { id: 'ember', name: 'Ember Gradient', emoji: '🔥', primary: '#F97316', secondary: '#EF4444' },
+    { id: 'ocean', name: 'Ocean Gradient', emoji: '🌊', primary: '#2563EB', secondary: '#06B6D4' },
+    { id: 'midnight', name: 'Midnight Gradient', emoji: '🌙', primary: '#312E81', secondary: '#111827' },
+    { id: 'atlantic_ocean', name: 'Atlantic Ocean Gradient', emoji: '🌊', primary: '#0EA5E9', secondary: '#1E3A8A' },
+    { id: 'forest', name: 'Forest Gradient', emoji: '🌲', primary: '#166534', secondary: '#22C55E' },
+    { id: 'blood_moon', name: 'Blood Moon Gradient', emoji: '🌕', primary: '#7F1D1D', secondary: '#DC2626' },
+    { id: 'safari', name: 'Safari Gradient', emoji: '🦁', primary: '#C2B280', secondary: '#6B8E23' },
+    { id: 'sunburst', name: 'Sunburst Gradient', emoji: '☀️', primary: '#FDE047', secondary: '#F97316' },
+    { id: 'seafoam_green', name: 'Seafoam Green Gradient', emoji: '🐚', primary: '#2DD4BF', secondary: '#A7F3D0' },
+    { id: 'imperial_blue', name: 'Imperial Blue Gradient', emoji: '🔵', primary: '#1D4ED8', secondary: '#312E81' },
+    { id: 'ice', name: 'Ice', emoji: '🧊', primary: '#7DD3FC' },
+    { id: 'amethyst', name: 'Amethyst', emoji: '💜', primary: '#9B59B6' },
+    { id: 'violet', name: 'Violet', emoji: '🟣', primary: '#8B5CF6' },
+    { id: 'pink', name: 'Pink', emoji: '🌸', primary: '#FF69B4' },
+    { id: 'sakura', name: 'Sakura', emoji: '🌸', primary: '#FF7AB6' },
+    { id: 'rose', name: 'Rose', emoji: '🌹', primary: '#ED4245' },
+    { id: 'ember_orange', name: 'Ember Orange', emoji: '🔥', primary: '#F97316' },
+    { id: 'golden_blaze', name: 'Golden Blaze', emoji: '🏆', primary: '#f1c40f' },
+    { id: 'blurple', name: 'Blurple', emoji: '🟦', primary: '#5865F2' },
+    { id: 'mint', name: 'Mint', emoji: '🟩', primary: '#57F287' },
+    { id: 'olive_green', name: 'Olive Green', emoji: '🫒', primary: '#90be6d' }
 ];
 
 const COLOR_NAME_HEX = {
@@ -820,7 +833,8 @@ function parseApplyStyle(args) {
 
 
 function randomHexColor() {
-    return `#${Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, '0').toUpperCase()}`;
+    const value = Math.floor(Math.random() * 0xFFFFFF) + 1;
+    return `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
 }
 
 
@@ -837,11 +851,6 @@ function getRandomGradientStyle() {
     }
 
     return randomStyle('gradient', primary, secondary);
-}
-
-
-function getConfiguredColorPresets() {
-    return COLOR_ROLE_PRESETS.filter(preset => Boolean(preset.roleId));
 }
 
 
@@ -1132,7 +1141,13 @@ async function maybePositionRoleUnderAnchor(guild, role, anchorRoleId, anchorLab
         return false;
     }
 
-    const targetPosition = Math.max(anchorRole.position - 1, 1);
+    if (role.position === anchorRole.position - 1) {
+        return true;
+    }
+
+    const targetPosition = role.position > anchorRole.position
+        ? anchorRole.position
+        : Math.max(anchorRole.position - 1, 1);
     try {
         await guild.roles.setPosition(role.id, targetPosition, { reason: `Move ${role.name} under ${anchorLabel}` });
         return true;
@@ -1143,53 +1158,251 @@ async function maybePositionRoleUnderAnchor(guild, role, anchorRoleId, anchorLab
 }
 
 
+function resolveColorContext(options = null) {
+    const opts = options || {};
+    let store = opts.colorRoleStore || activeColorContext.store;
+    if (!store) {
+        if (!fallbackColorStore) {
+            fallbackColorStore = new ColorRoleStore({ filePath: path.join(__dirname, '..', 'data', 'color_roles.json') });
+        }
+        store = fallbackColorStore;
+    }
+    return {
+        store,
+        lifecycle: opts.colorRoleLifecycle ?? activeColorContext.lifecycle ?? null,
+        presetAnchorId: opts.colorRoleAnchorID ?? activeColorContext.presetAnchorId ?? COLOR_ROLE_ANCHOR_ID,
+        customAnchorId: opts.customColorRoleAnchorID ?? activeColorContext.customAnchorId ?? CUSTOM_COLOR_ROLE_ANCHOR_ID
+    };
+}
+
+
+function runWithMemberLock(ctx, memberId, work) {
+    if (ctx.lifecycle?.withMemberLock) {
+        return ctx.lifecycle.withMemberLock(memberId, work);
+    }
+    const key = String(memberId);
+    const previous = FALLBACK_MEMBER_LOCKS.get(key) || Promise.resolve();
+    const run = previous.catch(() => {}).then(work);
+    const tracked = run.catch(() => {}).finally(() => {
+        if (FALLBACK_MEMBER_LOCKS.get(key) === tracked) {
+            FALLBACK_MEMBER_LOCKS.delete(key);
+        }
+    });
+    FALLBACK_MEMBER_LOCKS.set(key, tracked);
+    return run;
+}
+
+
+function runWithPresetLock(ctx, work) {
+    if (ctx.lifecycle?.withPresetLock) {
+        return ctx.lifecycle.withPresetLock(work);
+    }
+    const run = fallbackPresetLock.catch(() => {}).then(work);
+    fallbackPresetLock = run.catch(() => {});
+    return run;
+}
+
+
+function discordRoleColorHex(hex) {
+    const normalized = normalizeHex(hex);
+    if (!normalized) return null;
+    // Discord interprets #000000 as "no color", so pure black is stored as #000001.
+    return normalized === '#000000' ? '#000001' : normalized;
+}
+
+
+function roleColorInt(hex) {
+    const applied = discordRoleColorHex(hex);
+    return applied ? Number.parseInt(applied.slice(1), 16) : null;
+}
+
+
+function roleColorsPayload(style) {
+    return {
+        primaryColor: discordRoleColorHex(style.primary),
+        secondaryColor: style.secondary ? discordRoleColorHex(style.secondary) : null,
+        tertiaryColor: null
+    };
+}
+
+
+function normalizeRoleColorInt(value) {
+    if (value == null) return null;
+    if (typeof value === 'string') {
+        const parsed = Number.parseInt(value.trim().replace(/^#/, ''), 16);
+        return Number.isFinite(parsed) ? parsed : null;
+    }
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
+}
+
+
+function roleMatchesStyleColors(role, style) {
+    const primary = normalizeRoleColorInt(role.colors?.primaryColor ?? role.color ?? 0);
+    const secondary = normalizeRoleColorInt(role.colors?.secondaryColor ?? null);
+    const tertiary = normalizeRoleColorInt(role.colors?.tertiaryColor ?? null);
+    return primary === roleColorInt(style.primary)
+        && (secondary ?? null) === (style.secondary ? roleColorInt(style.secondary) : null)
+        && (tertiary ?? null) === null;
+}
+
+
 function getMemberColorRoleName(member, user) {
     return member.nickname || user.globalName || user.username;
 }
 
 
-async function findMemberColorRole(guild, member, user) {
-    const currentName = getMemberColorRoleName(member, user);
-    const customAnchor = await fetchRoleById(guild, CUSTOM_COLOR_ROLE_ANCHOR_ID);
-    const presetRoleIds = new Set(COLOR_ROLE_PRESETS.map(preset => preset.roleId).filter(Boolean));
-
-    // Custom color roles are member-owned roles below the custom role anchor in Discord.
-    const isCustomCandidate = role =>
-        customAnchor !== null &&
-        role.position < customAnchor.position &&
-        !presetRoleIds.has(role.id) &&
-        !role.managed &&
-        !role.hoist &&
-        !role.mentionable &&
-        role.permissions.bitfield === 0n;
-
-    const assignedMatch = member.roles.cache.find(role =>
-        role.name === currentName && (customAnchor === null || role.position < customAnchor.position)
-    );
-    if (assignedMatch) return assignedMatch;
-
-    const assignedCustomCandidates = member.roles.cache.filter(isCustomCandidate);
-    return assignedCustomCandidates.size === 1 ? assignedCustomCandidates.first() : null;
+function getAllPresetRoleIds(store = null) {
+    return new Set((store?.getAllPresetRoleIds?.() ?? []).map(String));
 }
 
 
-async function getPresetColorRoles(guild) {
+function getPresetColorRoles(guild, store = null) {
     const roles = [];
-    for (const roleId of COLOR_ROLE_PRESETS.map(preset => preset.roleId).filter(Boolean)) {
-        const role = await fetchRoleById(guild, roleId);
+    for (const roleId of getAllPresetRoleIds(store)) {
+        const role = guild.roles?.cache?.get(roleId) ?? null;
         if (role !== null) roles.push(role);
     }
     return roles;
 }
 
 
-function isPresetColorRole(role) {
-    return COLOR_ROLE_PRESETS.some(preset => preset.roleId === role?.id);
+function isPresetColorRole(roleOrId, store = null) {
+    const id = typeof roleOrId === 'string' ? roleOrId : roleOrId?.id;
+    if (!id) return false;
+    return getAllPresetRoleIds(store).has(String(id));
 }
 
 
-async function deleteCustomColorRole(guild, role, user) {
-    if (role === null || isPresetColorRole(role)) {
+function roleHasProtectedPermissions(role) {
+    return Boolean(role?.managed) || (role?.permissions?.bitfield ?? 0n) !== 0n;
+}
+
+
+function hasOtherRoleHolder(guild, roleId, memberId) {
+    const targetMemberId = String(memberId);
+    for (const holder of guild.members?.cache?.values?.() ?? []) {
+        if (String(holder.id) !== targetMemberId && holder.roles?.cache?.has(roleId)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+async function getSavedPersonalColorRole(guild, memberId, store) {
+    const roleId = store.getCustomRoleId(memberId);
+    if (!roleId) return null;
+    if (isPresetColorRole(roleId, store)) return null;
+
+    const role = await fetchRoleById(guild, roleId);
+    if (role === null) {
+        store.setCustomRoleId(memberId, null);
+        return null;
+    }
+
+    if (roleHasProtectedPermissions(role)) {
+        console.warn(
+            `[CC LOG] Personal color role ${role.id} was given permissions or became managed; ` +
+            'keeping it and removing it from managed color roles.'
+        );
+        store.setCustomRoleId(memberId, null);
+        return null;
+    }
+
+    return role;
+}
+
+
+async function findMatchingPresetRole(guild, preset, presetStyle, store) {
+    const reserved = new Set([
+        ...getAllPresetRoleIds(store),
+        ...(store?.getAllCustomRoleIds?.() ?? []).map(String)
+    ]);
+    const matchInCache = () => {
+        for (const role of guild.roles?.cache?.values?.() ?? []) {
+            if (
+                role.name === preset.name
+                && !reserved.has(String(role.id))
+                && !role.managed
+                && !role.hoist
+                && !role.mentionable
+                && (role.permissions?.bitfield ?? 0n) === 0n
+                && roleMatchesStyleColors(role, presetStyle)
+            ) {
+                return role;
+            }
+        }
+        return null;
+    };
+
+    const cached = matchInCache();
+    if (cached !== null) return cached;
+    if (typeof guild.roles?.fetch === 'function') {
+        await guild.roles.fetch().catch(() => null);
+        return matchInCache();
+    }
+    return null;
+}
+
+
+async function resolveOrCreatePresetRole(guild, preset, ctx) {
+    const presetStyle = presetToStyle(preset);
+    return runWithPresetLock(ctx, async () => {
+        const savedId = ctx.store.getPresetRoleId(preset.id);
+        if (savedId) {
+            const saved = await fetchRoleById(guild, savedId);
+            if (saved !== null) return { role: saved };
+            ctx.store.setPresetRoleId(preset.id, null);
+        }
+
+        const existing = await findMatchingPresetRole(guild, preset, presetStyle, ctx.store);
+        if (existing !== null) {
+            ctx.store.setPresetRoleId(preset.id, existing.id);
+            return { role: existing };
+        }
+
+        const me = await getBotMember(guild);
+        if (me === null) return { error: 'Bot role setup is incomplete.' };
+        if (!me.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+            return { error: 'The bot needs **Manage Roles** to update roles.' };
+        }
+
+        const created = await guild.roles.create({
+            name: preset.name,
+            colors: roleColorsPayload(presetStyle),
+            permissions: [],
+            hoist: false,
+            mentionable: false,
+            reason: `Preset color role created: ${preset.name}`
+        });
+        try {
+            ctx.store.setPresetRoleId(preset.id, created.id);
+        } catch (saveErr) {
+            await created.delete('Cleanup preset color role after failed state save').catch(() => {});
+            throw saveErr;
+        }
+        await maybePositionRoleUnderAnchor(guild, created, ctx.presetAnchorId, 'Color Roles anchor');
+        return { role: created };
+    });
+}
+
+
+async function deleteCustomColorRole(guild, role, user, store = resolveColorContext().store) {
+    if (role === null || isPresetColorRole(role, store)) {
+        return false;
+    }
+
+    if (roleHasProtectedPermissions(role)) {
+        console.warn(
+            `[CC LOG] Personal color role ${role.id} was given permissions or became managed; ` +
+            'keeping it and removing it from managed color roles.'
+        );
+        store.setCustomRoleId(user.id, null);
+        return false;
+    }
+
+    if (hasOtherRoleHolder(guild, role.id, user.id)) {
         return false;
     }
 
@@ -1200,45 +1413,52 @@ async function deleteCustomColorRole(guild, role, user) {
         throw err;
     }
 
-    await role.delete(`Delete removed custom color role for ${user.tag ?? user.username} (${user.id})`);
+    try {
+        await role.delete(`Delete removed custom color role for ${user.tag ?? user.username} (${user.id})`);
+    } catch (error) {
+        if (error?.code !== 10011) throw error;
+    }
+    store.setCustomRoleId(user.id, null);
     return true;
 }
 
 
-async function syncMemberColorRoleName(member, user = member.user) {
-    // Called after a user changes their server nickname, keeping the color role name in sync with their current display name.
-    const role = await findMemberColorRole(member.guild, member, user);
-    if (role === null || isPresetColorRole(role)) {
-        return false;
-    }
+async function syncMemberColorRoleName(member, user = member.user, colorOptions = null) {
+    const ctx = resolveColorContext(colorOptions);
+    return runWithMemberLock(ctx, member.id, async () => {
+        const role = await getSavedPersonalColorRole(member.guild, member.id, ctx.store);
+        if (role === null || isPresetColorRole(role, ctx.store)) {
+            return false;
+        }
 
-    const roleName = getMemberColorRoleName(member, user);
-    if (!roleName || role.name === roleName) {
-        return false;
-    }
+        const roleName = getMemberColorRoleName(member, user);
+        if (!roleName || role.name === roleName) {
+            return false;
+        }
 
-    const roleError = await manageableRoleError(member.guild, role);
-    if (roleError !== null) {
-        console.warn(`[CC LOG] Could not rename custom color role for ${user.tag ?? user.username} (${user.id}): ${roleError}`);
-        return false;
-    }
+        const roleError = await manageableRoleError(member.guild, role);
+        if (roleError !== null) {
+            console.warn(`[CC LOG] Could not rename custom color role for ${user.tag ?? user.username} (${user.id}): ${roleError}`);
+            return false;
+        }
 
-    await member.guild.roles.edit(role.id, {
-        name: roleName,
-        reason: `Color role renamed after server nickname update for ${user.tag ?? user.username} (${user.id})`
+        await member.guild.roles.edit(role.id, {
+            name: roleName,
+            reason: `Color role renamed after server nickname update for ${user.tag ?? user.username} (${user.id})`
+        });
+        return true;
     });
-    return true;
 }
 
 
-async function removeActiveColorRoles(member, user, exceptRoleId = null, auditReason = null) {
-    const presetRoles = await getPresetColorRoles(member.guild);
+async function removeActiveColorRoles(member, user, exceptRoleId = null, auditReason = null, ctx = resolveColorContext()) {
+    const presetRoles = getPresetColorRoles(member.guild, ctx.store);
     const rolesToRemove = presetRoles.filter(role =>
         role.id !== exceptRoleId && member.roles.cache.has(role.id)
     );
 
-    const customRole = await findMemberColorRole(member.guild, member, user);
-    const shouldDeleteCustomRole = customRole !== null && customRole.id !== exceptRoleId && !isPresetColorRole(customRole);
+    const customRole = await getSavedPersonalColorRole(member.guild, member.id, ctx.store);
+    const shouldDeleteCustomRole = customRole !== null && customRole.id !== exceptRoleId && !isPresetColorRole(customRole, ctx.store);
     if (customRole !== null && customRole.id !== exceptRoleId && member.roles.cache.has(customRole.id)) {
         rolesToRemove.push(customRole);
     }
@@ -1249,36 +1469,12 @@ async function removeActiveColorRoles(member, user, exceptRoleId = null, auditRe
     }
 
     if (shouldDeleteCustomRole) {
-        await deleteCustomColorRole(member.guild, customRole, user);
+        await deleteCustomColorRole(member.guild, customRole, user, ctx.store);
     }
 }
 
 
-async function applyRoleColors(role, style, reason) {
-    if (typeof role.edit === 'function') {
-        return role.edit({
-            colors: {
-                primaryColor: style.primary,
-                secondaryColor: style.secondary ?? null,
-                tertiaryColor: null
-            },
-            reason
-        });
-    }
-
-    if (typeof role.setColors === 'function') {
-        return role.setColors({
-            primaryColor: style.primary,
-            secondaryColor: style.secondary ?? null,
-            tertiaryColor: null
-        }, reason);
-    }
-
-    throw new Error('Role color editing is not available in this discord.js role object.');
-}
-
-
-async function applyPresetColorRole(interaction, presetId) {
+async function applyPresetColorRole(interaction, presetId, colorOptions = null) {
     await deferPreviewUpdate(interaction);
 
     if (!interaction.guild) {
@@ -1293,36 +1489,46 @@ async function applyPresetColorRole(interaction, presetId) {
     }
 
     const preset = getPresetById(presetId);
-    const roleId = preset?.roleId;
-    if (preset === null || !roleId) {
+    if (preset === null) {
         await editPreviewFeedback(interaction, '### ❌ This preset color role is not configured. Ask an admin to check the Color Roles panel setup.');
         return;
     }
 
-    const role = await fetchRoleById(interaction.guild, roleId);
-    if (role === null) {
-        await editPreviewFeedback(interaction, `### ❌ The **${preset.name}** color role is missing. Ask an admin to check the Color Roles preset role IDs.`);
+    const presetStyle = presetToStyle(preset);
+    if (isGradientStyle(presetStyle) && !hasEnhancedRoleColors(interaction.guild)) {
+        await editPreviewFeedback(interaction, '### ❌ Gradient colors are not available on this server.');
         return;
     }
 
-    const roleError = await manageableRoleError(interaction.guild, role);
-    if (roleError !== null) {
-        await editPreviewFeedback(interaction, roleError);
-        return;
-    }
+    const ctx = resolveColorContext(colorOptions);
 
     try {
-        await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'));
-        if (!member.roles.cache.has(role.id)) {
-            await member.roles.add(role, rolePanelReason(interaction, 'Select preset color role'));
-        }
+        await runWithMemberLock(ctx, member.id, async () => {
+            const resolved = await resolveOrCreatePresetRole(interaction.guild, preset, ctx);
+            if (resolved.error) {
+                await editPreviewFeedback(interaction, resolved.error);
+                return;
+            }
 
-        await editPreviewFeedback(
-            interaction,
-            `**✅  You have been assigned the ${role} color role!**\n` +
-            `- Selected preset: **${preset.emoji ?? '🎨'} ${preset.name}**\n` +
-            `- Color: **${styleText(presetToStyle(preset))}**`
-        );
+            const role = resolved.role;
+            const roleError = await manageableRoleError(interaction.guild, role);
+            if (roleError !== null) {
+                await editPreviewFeedback(interaction, roleError);
+                return;
+            }
+
+            if (!member.roles.cache.has(role.id)) {
+                await member.roles.add(role, rolePanelReason(interaction, 'Select preset color role'));
+            }
+            await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'), ctx);
+
+            await editPreviewFeedback(
+                interaction,
+                `**✅  You have been assigned the ${role} color role!**\n` +
+                `- Selected preset: **${preset.emoji ?? '🎨'} ${preset.name}**\n` +
+                `- Color: **${styleText(presetStyle)}**`
+            );
+        });
     } catch (err) {
         if (err?.code === 50013) {
             await editPreviewFeedback(interaction, 'Role update blocked. Check bot permissions and role order.');
@@ -1335,7 +1541,7 @@ async function applyPresetColorRole(interaction, presetId) {
 }
 
 
-async function applyCustomColorRole(interaction, style) {
+async function applyCustomColorRole(interaction, style, colorOptions = null) {
     await deferPreviewUpdate(interaction);
 
     if (!interaction.guild) {
@@ -1365,47 +1571,63 @@ async function applyCustomColorRole(interaction, style) {
         return;
     }
 
+    const ctx = resolveColorContext(colorOptions);
     const roleName = getMemberColorRoleName(member, interaction.user);
     const reason = `Color role updated for ${interaction.user.tag ?? interaction.user.username} (${interaction.user.id})`;
-    let role = await findMemberColorRole(interaction.guild, member, interaction.user);
 
     try {
-        if (role === null) {
-            role = await interaction.guild.roles.create({
-                name: roleName,
-                permissions: [],
-                hoist: false,
-                mentionable: false,
-                reason: `Color role created for ${interaction.user.tag ?? interaction.user.username} (${interaction.user.id})`
-            });
-        } else if (role.name !== roleName) {
-            role = await interaction.guild.roles.edit(role.id, {
-                name: roleName,
-                reason
-            });
-        }
+        await runWithMemberLock(ctx, member.id, async () => {
+            let role = await getSavedPersonalColorRole(interaction.guild, member.id, ctx.store);
 
-        const roleError = await manageableRoleError(interaction.guild, role);
-        if (roleError !== null) {
-            await editPreviewFeedback(interaction, roleError);
-            return;
-        }
+            if (role === null) {
+                role = await interaction.guild.roles.create({
+                    name: roleName,
+                    colors: roleColorsPayload(style),
+                    permissions: [],
+                    hoist: false,
+                    mentionable: false,
+                    reason: `Color role created for ${interaction.user.tag ?? interaction.user.username} (${interaction.user.id})`
+                });
+                try {
+                    ctx.store.setCustomRoleId(member.id, role.id);
+                } catch (saveErr) {
+                    await role.delete('Cleanup personal color role after failed state save').catch(() => {});
+                    throw saveErr;
+                }
+            } else {
+                const roleError = await manageableRoleError(interaction.guild, role);
+                if (roleError !== null) {
+                    await editPreviewFeedback(interaction, roleError);
+                    return;
+                }
 
-        await applyRoleColors(role, style, reason);
-        const positioned = await maybePositionRoleUnderAnchor(interaction.guild, role, CUSTOM_COLOR_ROLE_ANCHOR_ID, 'Custom Color Roles anchor');
-        await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'));
+                role = await role.edit({
+                    ...(role.name !== roleName ? { name: roleName } : {}),
+                    colors: roleColorsPayload(style),
+                    reason
+                }) || role;
+            }
 
-        if (!member.roles.cache.has(role.id)) {
-            await member.roles.add(role, rolePanelReason(interaction, 'Select custom color role'));
-        }
+            const roleError = await manageableRoleError(interaction.guild, role);
+            if (roleError !== null) {
+                await editPreviewFeedback(interaction, roleError);
+                return;
+            }
 
-        await editPreviewFeedback(
-            interaction,
-            `**✅  Your personal color role has been updated!**\n` +
-            `- Personal Role Name: ${role}\n` +
-            `- Role Color: **${styleText(style)}**` +
-            (positioned ? '' : '\n-# Role color was applied, but staff may need to adjust the role position.')
-        );
+            const positioned = await maybePositionRoleUnderAnchor(interaction.guild, role, ctx.customAnchorId, 'Custom Color Roles anchor');
+            if (!member.roles.cache.has(role.id)) {
+                await member.roles.add(role, rolePanelReason(interaction, 'Select custom color role'));
+            }
+            await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'), ctx);
+
+            await editPreviewFeedback(
+                interaction,
+                `**✅  Your personal color role has been updated!**\n` +
+                `- Personal Role Name: ${role}\n` +
+                `- Role Color: **${styleText(style)}**` +
+                (positioned ? '' : '\n-# Role color was applied, but staff may need to adjust the role position.')
+            );
+        });
     } catch (err) {
         if (err?.code === 50013) {
             await editPreviewFeedback(interaction, 'Role update blocked. Check bot permissions and role order.');
@@ -1418,7 +1640,7 @@ async function applyCustomColorRole(interaction, style) {
 }
 
 
-async function clearMemberColorRole(interaction) {
+async function clearMemberColorRole(interaction, colorOptions = null) {
     await deferHidden(interaction);
 
     if (!interaction.guild) {
@@ -1432,36 +1654,40 @@ async function clearMemberColorRole(interaction) {
         return;
     }
 
+    const ctx = resolveColorContext(colorOptions);
+
     try {
-        const presetRoles = await getPresetColorRoles(interaction.guild);
-        const customRole = await findMemberColorRole(interaction.guild, member, interaction.user);
-        const rolesToRemove = presetRoles.filter(role => member.roles.cache.has(role.id));
-        const customRoleToDelete = customRole !== null && !isPresetColorRole(customRole) ? customRole : null;
+        await runWithMemberLock(ctx, member.id, async () => {
+            const presetRoles = getPresetColorRoles(interaction.guild, ctx.store);
+            const customRole = await getSavedPersonalColorRole(interaction.guild, member.id, ctx.store);
+            const rolesToRemove = presetRoles.filter(role => member.roles.cache.has(role.id));
+            const customRoleToDelete = customRole !== null && !isPresetColorRole(customRole, ctx.store) ? customRole : null;
 
-        if (customRoleToDelete !== null && member.roles.cache.has(customRoleToDelete.id)) {
-            rolesToRemove.push(customRoleToDelete);
-        }
-
-        if (rolesToRemove.length > 0) {
-            for (const id of new Set(rolesToRemove.map(role => role.id))) {
-                await member.roles.remove(id, rolePanelReason(interaction, 'Clear active color roles'));
+            if (customRoleToDelete !== null && member.roles.cache.has(customRoleToDelete.id)) {
+                rolesToRemove.push(customRoleToDelete);
             }
-        }
 
-        if (customRoleToDelete !== null) {
-            try {
-                await deleteCustomColorRole(interaction.guild, customRoleToDelete, interaction.user);
-            } catch (deleteErr) {
-                if (deleteErr?.code === 'CUSTOM_COLOR_ROLE_DELETE_BLOCKED') {
-                    await sendHiddenFeedback(interaction, `${deleteErr.message}\n- Your active color role was removed, but the custom role could not be deleted.`);
-                    return;
+            if (rolesToRemove.length > 0) {
+                for (const id of new Set(rolesToRemove.map(role => role.id))) {
+                    await member.roles.remove(id, rolePanelReason(interaction, 'Clear active color roles'));
                 }
-
-                throw deleteErr;
             }
-        }
 
-        await sendHiddenFeedback(interaction, '**❌  Your active color role has been removed.**');
+            if (customRoleToDelete !== null) {
+                try {
+                    await deleteCustomColorRole(interaction.guild, customRoleToDelete, interaction.user, ctx.store);
+                } catch (deleteErr) {
+                    if (deleteErr?.code === 'CUSTOM_COLOR_ROLE_DELETE_BLOCKED') {
+                        await sendHiddenFeedback(interaction, `${deleteErr.message}\n- Your active color role was removed, but the custom role could not be deleted.`);
+                        return;
+                    }
+
+                    throw deleteErr;
+                }
+            }
+
+            await sendHiddenFeedback(interaction, '**❌  Your active color role has been removed.**');
+        });
     } catch (err) {
         if (err?.code === 50013) {
             await sendHiddenFeedback(interaction, 'Role update blocked. Check bot permissions and role order.');
@@ -1738,15 +1964,14 @@ function buildAutoRoleSelect(panel) {
 
 
 function getColorPresetPage(page = COLOR_ROLE_PANEL_PAGE) {
-    const configuredPresets = getConfiguredColorPresets();
-    const totalPages = Math.max(Math.ceil(configuredPresets.length / COLOR_ROLE_PRESET_PAGE_SIZE), 1);
+    const totalPages = Math.max(Math.ceil(COLOR_ROLE_PRESETS.length / COLOR_ROLE_PRESET_PAGE_SIZE), 1);
     const safePage = Math.min(Math.max(Number(page) || 0, 0), totalPages - 1);
     const start = safePage * COLOR_ROLE_PRESET_PAGE_SIZE;
 
     return {
         page: safePage,
         totalPages,
-        presets: configuredPresets.slice(start, start + COLOR_ROLE_PRESET_PAGE_SIZE)
+        presets: COLOR_ROLE_PRESETS.slice(start, start + COLOR_ROLE_PRESET_PAGE_SIZE)
     };
 }
 
@@ -1783,14 +2008,6 @@ function buildColorRoleComponents(page = COLOR_ROLE_PANEL_PAGE) {
 
     if (pageData.presets.length > 0) {
         rows.push(buildColorRolePresetSelect(pageData.page));
-    } else {
-        rows.push(new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-                .setCustomId(`${CUSTOM_ID_PREFIX}:color_roles:setup_needed`)
-                .setLabel('Preset roles need setup')
-                .setStyle(ButtonStyle.Secondary)
-                .setDisabled(true)
-        ));
     }
 
     if (pageData.totalPages > 1) {
@@ -1898,12 +2115,12 @@ async function handleServerRoleButton(interaction, server, serverSettings) {
 }
 
 
-async function handleAutoRoleButton(interaction, serverSettings = null) {
+async function handleAutoRoleButton(interaction, serverSettings = null, colorOptions = null) {
     if (!interaction.customId.startsWith(`${CUSTOM_ID_PREFIX}:`)) return false;
 
     const [, , panelKey, componentType, ...args] = interaction.customId.split(':');
     if (panelKey === 'color_roles') {
-        return handleColorRoleButton(interaction, componentType, args);
+        return handleColorRoleButton(interaction, componentType, args, colorOptions);
     }
 
     const [roleKey] = args;
@@ -1961,7 +2178,7 @@ async function handleAutoRoleSelect(interaction) {
 }
 
 
-async function handleColorRoleButton(interaction, action, args) {
+async function handleColorRoleButton(interaction, action, args, colorOptions = null) {
     if (action === 'page') {
         const page = Number(args[0]) || 0;
         await interaction.update({
@@ -2019,20 +2236,10 @@ async function handleColorRoleButton(interaction, action, args) {
         }
 
         if (style.kind === 'preset') {
-            await applyPresetColorRole(interaction, style.presetId);
+            await applyPresetColorRole(interaction, style.presetId, colorOptions);
         } else {
-            await applyCustomColorRole(interaction, style);
+            await applyCustomColorRole(interaction, style, colorOptions);
         }
-        return true;
-    }
-
-    if (action === 'back') {
-        await interaction.update({
-            content: '### Color Roles\nUse the original Color Roles panel to choose another color.',
-            embeds: [],
-            components: [],
-            attachments: []
-        });
         return true;
     }
 
@@ -2042,7 +2249,7 @@ async function handleColorRoleButton(interaction, action, args) {
     }
 
     if (action === 'clear') {
-        await clearMemberColorRole(interaction);
+        await clearMemberColorRole(interaction, colorOptions);
         return true;
     }
 
@@ -2118,7 +2325,31 @@ async function handleAutoRoleModal(interaction) {
 }
 
 
+function register(client, config) {
+    if (config.colorRoleLifecycle) return;
+    const store = config.colorRoleStore || resolveColorContext().store;
+    const lifecycle = new ColorRoleLifecycle({
+        client,
+        guildId: config.guildId,
+        store,
+        manageableRoleError,
+        signal: config.shutdownSignal
+    });
+    config.colorRoleLifecycle = lifecycle;
+    activeColorContext.store = store;
+    activeColorContext.lifecycle = lifecycle;
+    activeColorContext.presetAnchorId = config.colorRoleAnchorID || COLOR_ROLE_ANCHOR_ID;
+    activeColorContext.customAnchorId = config.customColorRoleAnchorID || CUSTOM_COLOR_ROLE_ANCHOR_ID;
+
+    client.on(Events.GuildMemberRemove, member => { void lifecycle.handleMemberRemove(member); });
+    client.on(Events.GuildMemberUpdate, (oldMember, newMember) => { void lifecycle.handleMemberUpdate(oldMember, newMember); });
+    client.on(Events.GuildRoleDelete, role => { void lifecycle.handleRoleDeleted(role); });
+    lifecycle.start();
+}
+
+
 module.exports = {
+    register,
     autoRolePanelAutocomplete,
     autoRolePanelConfig,
     buildAutoRoleEmbed,
@@ -2126,9 +2357,11 @@ module.exports = {
     buildComponentsForPanel,
     findAutoRolePanel,
     getActiveAutoRolePanels,
+    getPresetColorRoles,
     handleAutoRoleButton,
     handleAutoRoleModal,
     handleAutoRoleSelect,
+    isPresetColorRole,
     COLOR_ROLE_PRESETS,
     syncMemberColorRoleName,
     sendAutoRolePanel,

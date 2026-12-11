@@ -26,6 +26,7 @@ const { createCallbackRecovery } = require('../utils/interactionCallbackRecovery
 const { RuntimeHealth } = require('../utils/runtimeHealth.js');
 const { MemberAuditHistory } = require('../utils/memberAuditHistory.js');
 const { ServerTagWelcomeLog } = require('../utils/serverTagWelcomes.js');
+const { ColorRoleStore } = require('../utils/colorRoleStore.js');
 const { sharedOcrWorkerPool } = require('../utils/runtimeMemoryOcr.js');
 const { XpStore } = require('../utils/xpStore.js');
 const { configureXpRecovery } = require('../utils/xpEngine.js');
@@ -70,6 +71,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
     const memberHistory = new MemberAuditHistory({ db, shutdownSignal: lifecycle.signal,
         filePath: path.join(rootPath, 'data', 'member-audit-history.json') });
     const ccTagWelcomes = new ServerTagWelcomeLog({ filePath: path.join(rootPath, 'data', 'cc_tag_welcomes.json') });
+    const colorRoleStore = new ColorRoleStore({ filePath: path.join(rootPath, 'data', 'color_roles.json') });
 
     const guildSettings = new GuildSettingsStore({ db, guildId, signal: lifecycle.signal, storageMode: processObject.env.STORAGE_MODE,
         filePath: path.join(rootPath, 'data', 'guild_settings.json') });
@@ -132,6 +134,9 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         pvpWarriorRoleID,
         ccRoleID,
         ccTagWelcomes,
+        colorRoleStore,
+        colorRoleAnchorID: appConfig.colorRoleAnchorID,
+        customColorRoleAnchorID: appConfig.customColorRoleAnchorID,
         botChannelID,
         logChannelID,
         memberHistory,

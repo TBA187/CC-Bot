@@ -34,6 +34,7 @@ An unreadable guild-settings, dungeon or notification recovery file is preserved
 | `leaderRoleID`, `adminRoleID`, `officerRoleID` | Staff access to message editing, scouting review and other administration tools. |
 | `guildMemberRoleID` | Member role. Members with it, staff and Discord Administrators can use `/scout`, `/scout-stats`, `/cc-settings` and `/randompvp`. It also marks the members tracked by the scouting roster. |
 | `goldRoleID`, `silverRoleID` | Game-server selection roles. |
+| `colorRoleAnchorID`, `customColorRoleAnchorID` | Anchor roles under which on-demand preset and personal color roles are placed. |
 | `logChannelID`, `ignoredLogChannels` | Audit destination and channels excluded from applicable audit delivery. |
 | `blockedEditBotMsgChannels` | Channels where bot-message editing is blocked. |
 | `pvpDrawListChannelID`, `pvpDrawListMessageID` | Channel and bot message edited by `/draw-list`, which works only in that channel. The message embed needs a **Last updated** line with a Discord timestamp. |
@@ -119,6 +120,7 @@ Stop the old bot instance before moving hosts. Back up MySQL and preserve the fe
 | `pvp_king_data.json`, `pvp_king_silver_data.json` | Gold and Silver PvP King recovery state. |
 | `pvp_challenge_text.json` | Crown Control themed texts already shown (shared by Gold and Silver), plus each server's next text category and recent emoji. Holds no pending work; if it is lost, a new rotation starts. |
 | `cc_tag_welcomes.json` | When each member last received the public "New Crow Control Representative" message, so it is posted at most once per member every 30 days. Holds no pending work; if it is lost, members who re-equip the CC Server Tag may be welcomed again. |
+| `color_roles.json` | Saved IDs for on-demand preset color roles and each member's personal color role. |
 | `giveaways.json` | Giveaway metadata, entries, draw history and pending updates. |
 | `xp_pending.json` | Pending XP/activity operations and saved special-track settings. |
 | `guild_settings.json` | Guild settings recovery mirror. |

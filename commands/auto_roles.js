@@ -50,6 +50,7 @@ function isAutoRolePanel(message) {
 class AutoRoles {
     constructor(config) {
         this.name = 'auto_roles_send';
+        this.config = config;
         this.adminRoleID = config.adminRoleID;
         this.serverSettings = config.scoutServerSettings || null;
 
@@ -286,8 +287,18 @@ class AutoRoles {
         return autoRolePanelAutocomplete(interaction);
     }
 
+    colorOptions() {
+        if (!this.config?.colorRoleStore) return null;
+        return {
+            colorRoleStore: this.config.colorRoleStore,
+            colorRoleLifecycle: this.config.colorRoleLifecycle,
+            colorRoleAnchorID: this.config.colorRoleAnchorID,
+            customColorRoleAnchorID: this.config.customColorRoleAnchorID
+        };
+    }
+
     async handleButton(interaction) {
-        return handleAutoRoleButton(interaction, this.serverSettings);
+        return handleAutoRoleButton(interaction, this.serverSettings, this.colorOptions());
     }
 
     async handleSelect(interaction) {

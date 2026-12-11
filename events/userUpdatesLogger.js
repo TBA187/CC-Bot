@@ -298,6 +298,19 @@ module.exports = {
             await sendAvatarLog(logChannel, newUser, avatarUrl, 'Discord Avatar Update');
         } catch (error) {
             console.error('[CC LOG] User profile update log failed:', error);
+        } finally {
+            if (oldUser?.globalName !== newUser?.globalName || oldUser?.username !== newUser?.username) {
+                const guild = config.client?.guilds.cache.get(config.guildId);
+                const member = guild?.members.cache.get(newUser.id);
+                if (member && !member.nickname) {
+                    await syncMemberColorRoleName(member, newUser, {
+                        colorRoleStore: config.colorRoleStore,
+                        colorRoleLifecycle: config.colorRoleLifecycle
+                    }).catch(error => {
+                        console.warn(`[CC LOG] Could not sync custom color role name for ${newUser.tag ?? newUser.id}:`, error);
+                    });
+                }
+            }
         }
     },
 
@@ -317,7 +330,10 @@ module.exports = {
             // Role syncing must not depend on audit-log permissions or a successful log send.
             if (normalizeNickname(oldMember.nickname) !== normalizeNickname(newMember.nickname)) {
                 const currentMember = newMember.guild.members.cache.get(newMember.id) ?? newMember;
-                await syncMemberColorRoleName(currentMember).catch(error => {
+                await syncMemberColorRoleName(currentMember, currentMember.user, {
+                    colorRoleStore: config.colorRoleStore,
+                    colorRoleLifecycle: config.colorRoleLifecycle
+                }).catch(error => {
                     console.warn(`[CC LOG] Could not sync custom color role name for ${newMember.user.tag ?? newMember.id}:`, error);
                 });
             }

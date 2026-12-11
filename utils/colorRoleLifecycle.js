@@ -1,0 +1,275 @@
+// Serialize color-role operations and clean up unused personal color roles.
+'use strict';
+
+const { Events } = require('discord.js');
+const { fetchGuildMemberRoster } = require('./guildMemberRoster.js');
+const { runtimeActivity } = require('./runtimeActivity.js');
+const { FailureStreak } = require('./failureStreak.js');
+const { isTransientDiscordError } = require('./networkErrors.js');
+
+class ColorRoleLifecycle {
+    constructor({
+        client,
+        guildId,
+        store,
+        manageableRoleError,
+        signal,
+        intervalMs = 10 * 60_000,
+        activity = runtimeActivity,
+        schedule = setInterval,
+        cancel = clearInterval,
+        fetchRoster = fetchGuildMemberRoster,
+        failureStreak = new FailureStreak()
+    } = {}) {
+        Object.assign(this, {
+            client,
+            guildId,
+            store,
+            manageableRoleError,
+            signal,
+            intervalMs,
+            activity,
+            schedule,
+            cancel,
+            fetchRoster,
+            failureStreak
+        });
+        this.memberLocks = new Map();
+        this.presetLock = Promise.resolve();
+        this.timer = null;
+        this.stopController = new AbortController();
+        this.sweeping = false;
+        this.rosterLoaded = false;
+        this.stopped = Boolean(signal?.aborted);
+    }
+
+    withMemberLock(memberId, work) {
+        const key = String(memberId);
+        const previous = this.memberLocks.get(key) || Promise.resolve();
+        const run = previous.catch(() => {}).then(work);
+        const tracked = run.catch(() => {}).finally(() => {
+            if (this.memberLocks.get(key) === tracked) {
+                this.memberLocks.delete(key);
+            }
+        });
+        this.memberLocks.set(key, tracked);
+        return run;
+    }
+
+    withPresetLock(work) {
+        const run = this.presetLock.catch(() => {}).then(work);
+        this.presetLock = run.catch(() => {});
+        return run;
+    }
+
+    async deleteIfUnused(guild, memberId, { members = null, reason = null } = {}) {
+        const targetMemberId = String(memberId);
+        return this.withMemberLock(targetMemberId, async () => {
+            if (this.stopped || !guild || String(guild.id) !== String(this.guildId)) {
+                return { status: 'stopped' };
+            }
+
+            const roleId = this.store.getCustomRoleId(targetMemberId);
+            if (!roleId) return { status: 'none' };
+            if (this.store.getAllPresetRoleIds().includes(roleId)) return { status: 'protected_preset' };
+
+            const role = guild.roles.cache.get(roleId) ?? await guild.roles.fetch(roleId).catch(() => null);
+            if (!role) {
+                this.store.setCustomRoleId(targetMemberId, null);
+                return { status: 'forgotten' };
+            }
+
+            if (role.managed || (role.permissions?.bitfield ?? 0n) !== 0n) {
+                console.warn(
+                    `[CC LOG] Personal color role ${role.id} was given permissions or became managed; ` +
+                    'keeping it and removing it from managed color roles.'
+                );
+                this.store.setCustomRoleId(targetMemberId, null);
+                return { status: 'protected' };
+            }
+
+            let memberCollection = members;
+            if (!memberCollection) {
+                if (!this.rosterLoaded) {
+                    memberCollection = await this.fetchRoster(guild, { signal: this.stopController.signal });
+                    if (this.stopped) return { status: 'stopped' };
+                    this.rosterLoaded = true;
+                } else {
+                    memberCollection = guild.members.cache;
+                }
+            }
+
+            for (const member of memberCollection.values()) {
+                if (String(member.id) !== targetMemberId && member.roles?.cache?.has(roleId)) {
+                    return { status: 'in_use' };
+                }
+            }
+
+            for (const member of guild.members.cache.values()) {
+                if (String(member.id) !== targetMemberId && member.roles?.cache?.has(roleId)) {
+                    return { status: 'in_use' };
+                }
+            }
+
+            const rosterOwner = memberCollection.get?.(targetMemberId);
+            const cachedOwner = guild.members.cache.get(targetMemberId);
+            if (rosterOwner?.roles?.cache?.has(roleId) || cachedOwner?.roles?.cache?.has(roleId)) {
+                return { status: 'in_use' };
+            }
+
+            if (rosterOwner || cachedOwner) {
+                const liveOwner = await guild.members.fetch({ user: targetMemberId, force: true, cache: false }).catch(error => {
+                    if (error?.code === 10007) return null;
+                    throw error;
+                });
+                if (this.stopped) return { status: 'stopped' };
+                if (liveOwner?.roles?.cache?.has(roleId)) {
+                    return { status: 'in_use' };
+                }
+            }
+
+            const roleError = await this.manageableRoleError(guild, role);
+            if (roleError !== null) {
+                const err = new Error(roleError);
+                err.code = 'CUSTOM_COLOR_ROLE_DELETE_BLOCKED';
+                throw err;
+            }
+
+            try {
+                await role.delete(reason || `Delete unused personal color role for user ${targetMemberId}`);
+            } catch (error) {
+                if (error?.code !== 10011) throw error;
+            }
+            this.store.setCustomRoleId(targetMemberId, null);
+            return { status: 'deleted', roleId };
+        });
+    }
+
+    async handleRoleDeleted(role) {
+        if (this.stopped || !role?.guild || String(role.guild.id) !== String(this.guildId)) return;
+        const roleId = String(role.id);
+        await this.withPresetLock(async () => {
+            for (const [presetId, savedId] of this.store.getPresetEntries()) {
+                if (savedId === roleId) this.store.setPresetRoleId(presetId, null);
+            }
+        });
+        const customHolders = this.store.getCustomEntries()
+            .filter(([, savedId]) => savedId === roleId)
+            .map(([memberId]) => memberId);
+        for (const memberId of customHolders) {
+            await this.withMemberLock(memberId, async () => {
+                if (this.store.getCustomRoleId(memberId) === roleId) {
+                    this.store.setCustomRoleId(memberId, null);
+                }
+            });
+        }
+    }
+
+    async handleMemberRemove(member) {
+        if (this.stopped || !member?.guild || String(member.guild.id) !== String(this.guildId)) return;
+        if (!this.store.getCustomRoleId(member.id)) return;
+        try {
+            await this.deleteIfUnused(member.guild, member.id, {
+                reason: `Delete unused personal color role after user ${member.id} left`
+            });
+            this.failureStreak.forget(`member:${member.id}`);
+        } catch (error) {
+            if (!this.stopped) {
+                this.failureStreak.fail(
+                    `member:${member.id}`,
+                    `[CC LOG] Could not clean up personal color role for departed member ${member.id}:`,
+                    error,
+                    { expected: isTransientDiscordError(error) }
+                );
+            }
+        }
+    }
+
+    async handleMemberUpdate(oldMember, newMember) {
+        if (this.stopped || !newMember?.guild || String(newMember.guild.id) !== String(this.guildId)) return;
+        const roleId = this.store.getCustomRoleId(newMember.id);
+        if (!roleId) return;
+        if (newMember.roles?.cache?.has(roleId)) return;
+        if (!oldMember?.partial && oldMember?.roles?.cache && !oldMember.roles.cache.has(roleId)) return;
+        try {
+            await this.deleteIfUnused(newMember.guild, newMember.id, {
+                reason: `Delete unused personal color role removed from user ${newMember.id}`
+            });
+            this.failureStreak.forget(`member:${newMember.id}`);
+        } catch (error) {
+            if (!this.stopped) {
+                this.failureStreak.fail(
+                    `member:${newMember.id}`,
+                    `[CC LOG] Could not clean up personal color role removed from member ${newMember.id}:`,
+                    error,
+                    { expected: isTransientDiscordError(error) }
+                );
+            }
+        }
+    }
+
+    async sweep({ startup = false } = {}) {
+        if (this.stopped || this.sweeping) return;
+        this.sweeping = true;
+        const finishActivity = this.activity.begin(`Color role cleanup${startup ? ' (startup)' : ''}`);
+        try {
+            const guild = this.client.guilds.cache.get(this.guildId);
+            if (!guild || !guild.available) return;
+
+            const entries = this.store.getCustomEntries();
+            if (!entries.length) {
+                this.failureStreak.succeed('sweep', '[CC LOG] Color role cleanup recovered');
+                return;
+            }
+
+            const members = await this.fetchRoster(guild, { signal: this.stopController.signal });
+            if (this.stopped) return;
+            this.rosterLoaded = true;
+
+            let firstError = null;
+            for (const [memberId] of entries) {
+                if (this.stopped) break;
+                try {
+                    await this.deleteIfUnused(guild, memberId, { members });
+                } catch (error) {
+                    firstError ??= error;
+                }
+            }
+            if (firstError) throw firstError;
+            this.failureStreak.succeed('sweep', '[CC LOG] Color role cleanup recovered');
+        } catch (error) {
+            if (!this.stopped) {
+                this.failureStreak.fail(
+                    'sweep',
+                    '[CC LOG] Color role cleanup failed:',
+                    error,
+                    { expected: isTransientDiscordError(error) }
+                );
+            }
+        } finally {
+            this.sweeping = false;
+            finishActivity();
+        }
+    }
+
+    start() {
+        if (this.stopped || this.timer) return;
+        const initialize = () => {
+            if (!this.stopped) void this.sweep({ startup: true });
+        };
+        if (this.client.isReady()) initialize();
+        else this.client.once(Events.ClientReady, initialize);
+        this.timer = this.schedule(() => { void this.sweep(); }, this.intervalMs);
+        this.timer?.unref?.();
+        this.signal?.addEventListener('abort', () => this.stop(), { once: true });
+    }
+
+    stop() {
+        this.stopped = true;
+        this.stopController.abort();
+        if (this.timer) this.cancel(this.timer);
+        this.timer = null;
+    }
+}
+
+module.exports = { ColorRoleLifecycle };

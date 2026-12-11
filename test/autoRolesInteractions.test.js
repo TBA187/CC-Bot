@@ -3,11 +3,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Collection, DiscordAPIError, HTTPError, MessageFlags } = require('discord.js');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { Collection, DiscordAPIError, Events, HTTPError, MessageFlags, PermissionsBitField } = require('discord.js');
 const sharp = require('sharp');
 const AutoRoles = require('../commands/auto_roles.js');
-const { autoRolePanelConfig, findAutoRolePanel, handleAutoRoleButton, handleAutoRoleSelect, handleAutoRoleModal,
-    sendAutoRolePanel } = require('../events/auto_roles.js');
+const { autoRolePanelConfig, buildComponentsForPanel, findAutoRolePanel, getPresetColorRoles, handleAutoRoleButton,
+    handleAutoRoleSelect, handleAutoRoleModal, isPresetColorRole, register, COLOR_ROLE_PRESETS,
+    syncMemberColorRoleName, sendAutoRolePanel } = require('../events/auto_roles.js');
+const userUpdatesLogger = require('../events/userUpdatesLogger.js');
+const { ColorRoleStore } = require('../utils/colorRoleStore.js');
+const { ColorRoleLifecycle } = require('../utils/colorRoleLifecycle.js');
 const { roleSource } = require('../utils/roleAuditSource.js');
 const { DiscordDiagnosticLogger } = require('../utils/discordDiagnostics.js');
 
@@ -393,4 +401,482 @@ test('a panel configured for reactions is sent with buttons, because no handler 
     const customIds = sent[0].components.flatMap(row => row.toJSON().components.map(component => component.custom_id));
     assert.ok(customIds.length > 0);
     assert.ok(customIds.every(id => id.startsWith('cc:auto_roles:guild_roles:button:')), customIds.join());
+});
+
+function createColorHarness(t, { features = ['ENHANCED_ROLE_COLORS'], presetAnchorPos = 80, customAnchorPos = 90 } = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-color-roles-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const filePath = path.join(dir, 'color_roles.json');
+    const store = new ColorRoleStore({ filePath });
+    const guildId = '1148499020038295582';
+    const presetAnchorId = '1520941592708386886';
+    const customAnchorId = '1520940617335574528';
+    const roles = new Collection();
+    const members = new Collection();
+    let nextRoleId = 900000000000000001n;
+
+    function makeRole({ id, name, position = 1, permissions = 0n, hoist = false, mentionable = false, managed = false, colors = null }) {
+        const role = {
+            id: String(id),
+            name,
+            position,
+            permissions: new PermissionsBitField(permissions),
+            hoist,
+            mentionable,
+            managed,
+            colors: colors ?? { primaryColor: 0, secondaryColor: null, tertiaryColor: null },
+            guild: null,
+            comparePositionTo(other) {
+                return this.position - other.position;
+            },
+            toString() {
+                return `<@&${this.id}>`;
+            },
+            async edit(patch) {
+                if (patch.name !== undefined) this.name = patch.name;
+                if (patch.colors !== undefined) {
+                    this.colors = {
+                        primaryColor: patch.colors.primaryColor
+                            ? Number.parseInt(String(patch.colors.primaryColor).replace(/^#/, ''), 16)
+                            : 0,
+                        secondaryColor: patch.colors.secondaryColor
+                            ? Number.parseInt(String(patch.colors.secondaryColor).replace(/^#/, ''), 16)
+                            : null,
+                        tertiaryColor: null
+                    };
+                }
+                return this;
+            },
+            async delete() {
+                roles.delete(this.id);
+                for (const m of members.values()) m.roles.cache.delete(this.id);
+            }
+        };
+        role.guild = guild;
+        return role;
+    }
+
+    const botTopRole = { id: '999', name: 'Bot', position: 100 };
+    const guild = {
+        id: guildId,
+        available: true,
+        features,
+        roles: {
+            cache: roles,
+            async fetch(id) {
+                if (id) return roles.get(String(id)) ?? null;
+                return roles;
+            },
+            async create(options) {
+                const id = String(nextRoleId++);
+                const role = makeRole({
+                    id,
+                    name: options.name,
+                    position: 1,
+                    permissions: options.permissions ?? 0n,
+                    hoist: Boolean(options.hoist),
+                    mentionable: Boolean(options.mentionable),
+                    colors: options.colors ? {
+                        primaryColor: Number.parseInt(String(options.colors.primaryColor).replace(/^#/, ''), 16),
+                        secondaryColor: options.colors.secondaryColor
+                            ? Number.parseInt(String(options.colors.secondaryColor).replace(/^#/, ''), 16)
+                            : null,
+                        tertiaryColor: null
+                    } : undefined
+                });
+                roles.set(id, role);
+                return role;
+            },
+            async edit(id, patch) {
+                const role = roles.get(String(id));
+                if (!role) throw Object.assign(new Error('Unknown Role'), { code: 10011 });
+                return role.edit(patch);
+            },
+            async setPosition(id, position) {
+                const role = roles.get(String(id));
+                if (role) {
+                    role.position = position;
+                }
+                return role;
+            }
+        },
+        members: {
+            cache: members,
+            me: {
+                permissions: new PermissionsBitField([PermissionsBitField.Flags.ManageRoles]),
+                roles: { highest: botTopRole }
+            },
+            async fetchMe() {
+                return this.me;
+            },
+            async fetch(arg) {
+                const id = typeof arg === 'string' ? arg : arg?.user;
+                const member = members.get(String(id));
+                if (!member) throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+                return member;
+            }
+        }
+    };
+
+    const presetAnchor = makeRole({ id: presetAnchorId, name: 'Preset Anchor', position: presetAnchorPos });
+    const customAnchor = makeRole({ id: customAnchorId, name: 'Custom Anchor', position: customAnchorPos });
+    roles.set(presetAnchorId, presetAnchor);
+    roles.set(customAnchorId, customAnchor);
+
+    function addMember(id, username, { globalName = null, nickname = null, roleIds = [] } = {}) {
+        const user = { id: String(id), username, globalName, tag: username };
+        const roleCache = new Collection();
+        for (const roleId of roleIds) {
+            const r = roles.get(String(roleId));
+            if (r) roleCache.set(r.id, r);
+        }
+        const member = {
+            id: String(id),
+            user,
+            nickname,
+            guild,
+            roles: {
+                cache: roleCache,
+                async add(roleOrId) {
+                    const roleId = typeof roleOrId === 'string' ? roleOrId : roleOrId.id;
+                    const r = roles.get(String(roleId));
+                    if (r) roleCache.set(r.id, r);
+                },
+                async remove(roleOrId) {
+                    const roleId = typeof roleOrId === 'string' ? roleOrId : roleOrId.id;
+                    roleCache.delete(String(roleId));
+                }
+            }
+        };
+        members.set(member.id, member);
+        return member;
+    }
+
+    const colorOptions = {
+        colorRoleStore: store,
+        colorRoleAnchorID: presetAnchorId,
+        customColorRoleAnchorID: customAnchorId
+    };
+
+    function makeInteraction(member, customId) {
+        const replies = [];
+        return {
+            id: `int-${member.id}-${Date.now()}`,
+            customId,
+            guildId,
+            channelId: '1184121209609269409',
+            guild,
+            user: member.user,
+            member,
+            replies,
+            async deferReply(payload) { this.deferred = true; replies.push(['deferReply', payload]); },
+            async deferUpdate() { this.deferred = true; replies.push(['deferUpdate']); },
+            async editReply(payload) { replies.push(['editReply', payload]); },
+            async reply(payload) { this.replied = true; replies.push(['reply', payload]); },
+            async update(payload) { this.replied = true; replies.push(['update', payload]); }
+        };
+    }
+
+    return {
+        dir, filePath, store, guild, roles, members,
+        presetAnchorId, customAnchorId, colorOptions, makeRole, addMember, makeInteraction
+    };
+}
+
+test('saved personal color roles are tracked in JSON and unsaved matching server roles are untouched', async t => {
+    const h = createColorHarness(t);
+    const serverRole = h.makeRole({ id: '700', name: 'kaasfondue', position: 10 });
+    h.roles.set(serverRole.id, serverRole);
+    const member = h.addMember('296447098298171393', 'kaasfondue', { roleIds: [serverRole.id] });
+
+    // Even with a matching server role below the custom anchor, unsaved roles are never renamed or deleted.
+    member.nickname = 'Fondue';
+    assert.equal(await syncMemberColorRoleName(member, member.user, h.colorOptions), false);
+    assert.equal(serverRole.name, 'kaasfondue');
+
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:clear'), null, h.colorOptions);
+    assert.equal(h.roles.has(serverRole.id), true);
+    assert.equal(member.roles.cache.has(serverRole.id), true);
+
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    const savedId = h.store.getCustomRoleId(member.id);
+    assert.ok(savedId);
+    assert.notEqual(savedId, serverRole.id);
+    assert.equal(h.roles.has(serverRole.id), true);
+    assert.equal(member.roles.cache.has(serverRole.id), true);
+    assert.equal(h.roles.get(savedId).name, 'Fondue');
+    assert.equal(h.roles.get(savedId).colors.primaryColor, 0x112233);
+
+    // Recoloring reuses the saved role ID, and nickname/global-name changes rename only the saved role.
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:445566:none'), null, h.colorOptions);
+    assert.equal(h.store.getCustomRoleId(member.id), savedId);
+    assert.equal(h.roles.get(savedId).colors.primaryColor, 0x445566);
+
+    member.nickname = 'NewNick';
+    assert.equal(await syncMemberColorRoleName(member, member.user, h.colorOptions), true);
+    assert.equal(h.roles.get(savedId).name, 'NewNick');
+
+    // Global display name update via userUpdatesLogger renames when the member has no server nickname.
+    member.nickname = null;
+    const oldUser = { ...member.user };
+    member.user.globalName = 'GlobalFondue';
+    await userUpdatesLogger.handleUserUpdate(oldUser, member.user, {
+        client: { guilds: { cache: new Collection([[h.guild.id, h.guild]]) } },
+        guildId: h.guild.id,
+        colorRoleStore: h.store
+    });
+    assert.equal(h.roles.get(savedId).name, 'GlobalFondue');
+
+    // Persisted file can be read by a fresh store instance after restart.
+    const reloaded = new ColorRoleStore({ filePath: h.filePath });
+    assert.equal(reloaded.getCustomRoleId(member.id), savedId);
+});
+
+test('personal color roles given permissions or managed status are protected and corrupt stores preserve backups', async t => {
+    const warnings = [];
+    t.mock.method(console, 'warn', text => warnings.push(text));
+    const h = createColorHarness(t);
+    const member = h.addMember('296447098298171393', 'kaasfondue');
+
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    const oldId = h.store.getCustomRoleId(member.id);
+    const oldRole = h.roles.get(oldId);
+    oldRole.permissions = new PermissionsBitField([PermissionsBitField.Flags.ManageMessages]);
+
+    assert.equal(await syncMemberColorRoleName(member, member.user, h.colorOptions), false);
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:AABBCC:none'), null, h.colorOptions);
+    const newId = h.store.getCustomRoleId(member.id);
+    assert.notEqual(newId, oldId);
+    assert.equal(h.roles.has(oldId), true);
+    assert.ok(warnings.some(text => /given permissions or became managed/.test(text)));
+
+    // Corrupt store throws JSON_STORE_CORRUPT and keeps a .corrupt-* backup.
+    const corruptPath = path.join(h.dir, 'corrupt.json');
+    fs.writeFileSync(corruptPath, '{');
+    const corruptStore = new ColorRoleStore({ filePath: corruptPath });
+    assert.throws(() => corruptStore.load(), error => error.code === 'JSON_STORE_CORRUPT');
+    assert.ok(fs.readdirSync(h.dir).some(name => name.startsWith('corrupt.json.corrupt-')));
+
+    // Failed save after role creation cleans up the newly created Discord role.
+    t.mock.method(console, 'error', () => {});
+    const brokenFile = path.join(h.dir, 'not-a-dir');
+    fs.writeFileSync(brokenFile, 'x');
+    const failingStore = new ColorRoleStore({ filePath: path.join(brokenFile, 'color_roles.json') });
+    const countBefore = h.roles.size;
+    const failedInteraction = h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:123456:none');
+    await handleAutoRoleButton(
+        failedInteraction,
+        null,
+        { ...h.colorOptions, colorRoleStore: failingStore }
+    );
+    assert.equal(h.roles.size, countBefore);
+    assert.match(failedInteraction.replies.at(-1)[1].content, /Role update failed/);
+});
+
+test('black (#000000 and "black") is applied as #000001 for solid and gradient color roles', async t => {
+    const h = createColorHarness(t);
+    const member = h.addMember('296447098298171393', 'kaasfondue');
+
+    const modalSolid = h.makeInteraction(member, 'cc:auto_roles:color_roles:modal_submit:solid');
+    modalSolid.fields = { getTextInputValue: () => 'black' };
+    t.mock.method(sharp.prototype, 'toBuffer', async () => Buffer.from('preview'));
+    await handleAutoRoleModal(modalSolid);
+    const confirmCustomId = modalSolid.replies.at(-1)[1].components[0].toJSON().components[0].custom_id;
+    assert.equal(confirmCustomId, 'cc:auto_roles:color_roles:apply:solid:000000:none');
+
+    await handleAutoRoleButton(h.makeInteraction(member, confirmCustomId), null, h.colorOptions);
+    const roleId = h.store.getCustomRoleId(member.id);
+    assert.equal(h.roles.get(roleId).colors.primaryColor, 1);
+
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:gradient:000000:FF0000'), null, h.colorOptions);
+    assert.equal(h.roles.get(roleId).colors.primaryColor, 1);
+    assert.equal(h.roles.get(roleId).colors.secondaryColor, 0xFF0000);
+
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:gradient:112233:000000'), null, h.colorOptions);
+    assert.equal(h.roles.get(roleId).colors.primaryColor, 0x112233);
+    assert.equal(h.roles.get(roleId).colors.secondaryColor, 1);
+});
+
+test('preset color roles show every preset, adopt matching roles, create missing ones under colorRoleAnchorID, and protect them on Clear', async t => {
+    assert.equal(COLOR_ROLE_PRESETS.every(preset => !preset.roleId), true);
+    const h = createColorHarness(t);
+    const savedSunset = h.makeRole({ id: '777', name: '🌇 Sunset', position: 70 });
+    h.roles.set(savedSunset.id, savedSunset);
+    h.store.setPresetRoleId('sunset', savedSunset.id);
+
+    // Every preset is shown in the dropdown without hardcoded role IDs.
+    const components = buildComponentsForPanel(findAutoRolePanel('color_roles'));
+    const optionValues = components[0].toJSON().components[0].options.map(opt => opt.value);
+    assert.deepEqual(optionValues, COLOR_ROLE_PRESETS.map(p => p.id));
+
+    // Saved preset role ID survives restart (fresh ColorRoleStore on the same file) and is reused without creating a duplicate.
+    const restartedStore = new ColorRoleStore({ filePath: h.filePath });
+    const restartedOptions = { ...h.colorOptions, colorRoleStore: restartedStore };
+    const member1 = h.addMember('101', 'alice');
+    await handleAutoRoleButton(h.makeInteraction(member1, 'cc:auto_roles:color_roles:apply:preset:sunset:none'), null, restartedOptions);
+    assert.equal(member1.roles.cache.has(savedSunset.id), true);
+
+    // Unsaved preset adopts a matching plain role by name and colors instead of duplicating it, and removes the previous preset.
+    const rosePreset = COLOR_ROLE_PRESETS.find(p => p.id === 'rose');
+    const matchingRose = h.makeRole({
+        id: '888',
+        name: rosePreset.name,
+        position: 50,
+        colors: { primaryColor: 0xED4245, secondaryColor: null, tertiaryColor: null }
+    });
+    h.roles.set(matchingRose.id, matchingRose);
+    await handleAutoRoleButton(h.makeInteraction(member1, 'cc:auto_roles:color_roles:apply:preset:rose:none'), null, restartedOptions);
+    assert.equal(restartedStore.getPresetRoleId('rose'), '888');
+    assert.equal(member1.roles.cache.has('888'), true);
+    assert.equal(member1.roles.cache.has(savedSunset.id), false);
+    assert.equal(h.roles.has(savedSunset.id), true);
+
+    // Sync test harness store back with restartedStore before continuing on h.colorOptions.
+    h.store.state = null;
+
+    // Uncreated preset (ice) is created once on demand even under concurrent Confirms, under colorRoleAnchorID.
+    const member2 = h.addMember('102', 'bob');
+    const rolesCountBefore = h.roles.size;
+    await Promise.all([
+        handleAutoRoleButton(h.makeInteraction(member1, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, h.colorOptions),
+        handleAutoRoleButton(h.makeInteraction(member2, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, h.colorOptions)
+    ]);
+    assert.equal(h.roles.size, rolesCountBefore + 1);
+    const createdIceId = h.store.getPresetRoleId('ice');
+    assert.ok(createdIceId);
+    const iceRole = h.roles.get(createdIceId);
+    assert.equal(iceRole.name, 'Ice');
+    assert.equal(iceRole.colors.primaryColor, 0x7DD3FC);
+    assert.equal(iceRole.permissions.bitfield, 0n);
+    assert.equal(iceRole.position, 79);
+    assert.equal(member1.roles.cache.has(createdIceId), true);
+    assert.equal(member2.roles.cache.has(createdIceId), true);
+
+    // Created/saved preset roles are treated as presets everywhere: removed on Clear and never deleted.
+    assert.equal(isPresetColorRole(iceRole, h.store), true);
+    assert.ok(getPresetColorRoles(h.guild, h.store).some(r => r.id === createdIceId));
+    await handleAutoRoleButton(h.makeInteraction(member1, 'cc:auto_roles:color_roles:clear'), null, h.colorOptions);
+    assert.equal(member1.roles.cache.has(createdIceId), false);
+    assert.equal(h.roles.has(createdIceId), true);
+
+    // Gradient preset without ENHANCED_ROLE_COLORS does not create a role.
+    const noGradient = createColorHarness(t, { features: [] });
+    const memberNoGrad = noGradient.addMember('103', 'charlie');
+    const reply = noGradient.makeInteraction(memberNoGrad, 'cc:auto_roles:color_roles:apply:preset:cyber:none');
+    await handleAutoRoleButton(reply, null, noGradient.colorOptions);
+    assert.match(reply.replies.at(-1)[1].content, /Gradient colors are not available/);
+    assert.equal(noGradient.store.getPresetRoleId('cyber'), null);
+});
+
+test('ColorRoleLifecycle deletes unused personal roles on leave, manual removal, and sweeps after roster load', async t => {
+    const h = createColorHarness(t);
+    const client = new EventEmitter();
+    client.isReady = () => false;
+    client.guilds = { cache: new Collection([[h.guild.id, h.guild]]) };
+
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    let rosterCalls = 0;
+
+    const alice = h.addMember('101', 'alice');
+    const bob = h.addMember('102', 'bob');
+    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    await handleAutoRoleButton(h.makeInteraction(bob, 'cc:auto_roles:color_roles:apply:solid:445566:none'), null, h.colorOptions);
+    const aliceRoleId = h.store.getCustomRoleId(alice.id);
+    const bobRoleId = h.store.getCustomRoleId(bob.id);
+
+    const lifecycle = new ColorRoleLifecycle({
+        client,
+        guildId: h.guild.id,
+        store: h.store,
+        manageableRoleError: async (_guild, role) => role.position >= 100 ? 'too high' : null,
+        signal: controller.signal,
+        schedule: () => ({ unref() {} }),
+        cancel: () => {},
+        fetchRoster: async () => {
+            rosterCalls++;
+            return h.members;
+        }
+    });
+
+    // Departed member's personal role is deleted once roster confirms no one else holds it.
+    h.members.delete(alice.id);
+    await lifecycle.handleMemberRemove(alice);
+    assert.equal(rosterCalls, 1);
+    assert.equal(h.roles.has(aliceRoleId), false);
+    assert.equal(h.store.getCustomRoleId(alice.id), null);
+
+    // If another member also holds the role, manual removal does NOT delete it.
+    const carol = h.addMember('103', 'carol', { roleIds: [bobRoleId] });
+    const oldBob = { ...bob, roles: { cache: new Collection([[bobRoleId, h.roles.get(bobRoleId)]]) } };
+    bob.roles.cache.delete(bobRoleId);
+    await lifecycle.handleMemberUpdate(oldBob, bob);
+    assert.equal(h.roles.has(bobRoleId), true);
+    assert.equal(h.store.getCustomRoleId(bob.id), bobRoleId);
+
+    // Once Carol no longer holds it, a sweep deletes it.
+    carol.roles.cache.delete(bobRoleId);
+    await lifecycle.sweep();
+    assert.equal(rosterCalls, 2);
+    assert.equal(h.roles.has(bobRoleId), false);
+    assert.equal(h.store.getCustomRoleId(bob.id), null);
+
+    // Deleting a preset or custom role manually forgets it from the store.
+    await handleAutoRoleButton(h.makeInteraction(carol, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, h.colorOptions);
+    const iceRoleId = h.store.getPresetRoleId('ice');
+    await lifecycle.handleRoleDeleted({ id: iceRoleId, guild: h.guild });
+    assert.equal(h.store.getPresetRoleId('ice'), null);
+});
+
+test('ColorRoleLifecycle aborts cleanly and does not delete roles if roster load fails', async t => {
+    t.mock.method(console, 'error', () => {});
+    const h = createColorHarness(t);
+    const client = new EventEmitter();
+    client.isReady = () => true;
+    client.guilds = { cache: new Collection([[h.guild.id, h.guild]]) };
+
+    const member = h.addMember('101', 'alice');
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    const roleId = h.store.getCustomRoleId(member.id);
+    h.members.delete(member.id);
+
+    let cleared = 0;
+    const lifecycle = new ColorRoleLifecycle({
+        client,
+        guildId: h.guild.id,
+        store: h.store,
+        manageableRoleError: async () => null,
+        schedule: () => ({ id: 1, unref() {} }),
+        cancel: () => { cleared++; },
+        fetchRoster: async () => { throw new Error('Discord unavailable'); }
+    });
+
+    await lifecycle.sweep({ startup: true });
+    assert.equal(h.roles.has(roleId), true);
+    assert.equal(h.store.getCustomRoleId(member.id), roleId);
+
+    lifecycle.start();
+    lifecycle.stop();
+    assert.equal(cleared, 1);
+});
+
+test('register wires color role lifecycle listeners on the client', t => {
+    const h = createColorHarness(t);
+    const client = new EventEmitter();
+    client.isReady = () => false;
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const config = {
+        client,
+        guildId: h.guild.id,
+        colorRoleStore: h.store,
+        colorRoleAnchorID: h.presetAnchorId,
+        customColorRoleAnchorID: h.customAnchorId,
+        shutdownSignal: controller.signal
+    };
+    register(client, config);
+    assert.ok(config.colorRoleLifecycle);
+    assert.equal(client.listenerCount(Events.GuildMemberRemove), 1);
+    assert.equal(client.listenerCount(Events.GuildMemberUpdate), 1);
+    assert.equal(client.listenerCount(Events.GuildRoleDelete), 1);
 });

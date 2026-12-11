@@ -164,6 +164,7 @@ class BotApplication {
         stop(() => this.xpStore.stopSyncLoop());
         stop(() => this.memberHistory.stopSyncLoop());
         stop(() => this.guildSettings.stop());
+        stop(() => this.commandConfig.colorRoleLifecycle?.stop?.());
         for (const command of new Set(this.commandMap.values())) stop(() => command.stop?.());
         for (const timers of Object.values(this.commandConfig.pvpChallengeTimeouts || {})) {
             for (const timer of timers.values()) clearTimeout(timer);

@@ -161,3 +161,21 @@ test('prefix commands ignore bots, direct messages and messages without a member
         assert.deepEqual(state.calls, []);
     }
 });
+
+test('long write commands split audit log content across continuation fields without cutting code blocks', async () => {
+    const longBody = Array.from({ length: 60 }, (_, index) => `Line ${index}: announcement \`\`\`code\`\`\` entry.`).join('\n');
+    const state = fixture(`!write ${longBody}`, 'officer-role', { logChannelID: 'log-channel' });
+
+    await messageCreate.execute(state.message, state.config);
+
+    const logPayloads = state.calls.filter(([type]) => type === 'send-log').map(([, payload]) => payload);
+    assert.equal(logPayloads.length, 1);
+    const fields = logPayloads[0].embeds[0].toJSON().fields.filter(field => field.name.startsWith('📝 Message Content'));
+    assert.ok(fields.length > 1);
+    assert.equal(fields[0].name, '📝 Message Content');
+    assert.equal(fields[1].name, '📝 Message Content (continued)');
+    for (const field of fields) {
+        assert.ok(field.value.length <= 1024);
+        assert.equal((field.value.match(/```/g) || []).length % 2, 0);
+    }
+});

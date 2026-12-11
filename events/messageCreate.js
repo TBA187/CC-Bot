@@ -2,22 +2,11 @@
 
 const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
 const path = require('path');
-
-const MAX_EMBED_FIELD_VALUE_LENGTH = 1024;
+const { addSplitField, sendEmbedMessages } = require('../utils/embedSplit.js');
 
 function formatMessageContentForLog(content) {
-    const text = content.trim() || '*No text content (Image only)*';
-    const prefix = '```text\n';
-    const suffix = '\n```';
-    const fullValue = `${prefix}${text}${suffix}`;
-
-    if (fullValue.length <= MAX_EMBED_FIELD_VALUE_LENGTH) {
-        return fullValue;
-    }
-
-    const truncationNotice = '\n... [Message content truncated in logs]';
-    const maxTextLength = MAX_EMBED_FIELD_VALUE_LENGTH - prefix.length - suffix.length - truncationNotice.length;
-    return `${prefix}${text.slice(0, maxTextLength)}${truncationNotice}${suffix}`;
+    const text = String(content || '').trim().replace(/```/g, '``\u200B`') || '*No text content (Image only)*';
+    return `\`\`\`text\n${text}\n\`\`\``;
 }
 
 async function notifyWriteFailure(message) {
@@ -99,17 +88,13 @@ module.exports = {
                                 { name: '\u200b', value: '\u200b', inline: true },
                                 { name: 'Message ID', value: `\`${sentMessage.id}\``, inline: true },
                                 { name: 'Message Link', value: `[Jump to message ↗️](${sentMessage.url})`, inline: true },
-                                { name: '\u200b', value: '\u200b', inline: true },
-                                {
-                                    name: '📝 Message Content',
-                                    value: formatMessageContentForLog(finalContent),
-                                    inline: false
-                                }
+                                { name: '\u200b', value: '\u200b', inline: true }
                             )
                             .setFooter({ text: 'Crow Control Logs', iconURL: 'attachment://cc_logo.webp' })
                             .setTimestamp();
+                        addSplitField(logEmbed, '📝 Message Content', formatMessageContentForLog(finalContent));
 
-                        await logChannel.send({ embeds: [logEmbed], files: [ccLogo] });
+                        await sendEmbedMessages(logChannel, { embed: logEmbed, files: [ccLogo] });
                     } catch (logErr) {
                         console.error('[CC LOG] Failed to log write command:', logErr);
                     }

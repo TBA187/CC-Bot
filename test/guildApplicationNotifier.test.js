@@ -2,26 +2,76 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { MessagePayload } = require('discord.js');
+const { MessagePayload, embedLength } = require('discord.js');
 const { GuildApplicationNotifier } = require('../features/guild-applications/discord/GuildApplicationNotifier.js');
 
-test('long application answers stay within Discord embed limits and retain the source link', () => {
-    const notifier = new GuildApplicationNotifier();
+test('long application answers continue across embeds and messages without truncating or cutting words', async () => {
+    const sent = [];
+    const officer = fakeChannel('officer-channel', sent);
+    const court = fakeChannel('court-channel', sent);
+    const channels = new Map([[officer.id, officer], [court.id, court]]);
+    const notifier = new GuildApplicationNotifier({
+        client: { channels: { cache: channels, fetch: async id => channels.get(id) } },
+        guildId: 'guild',
+        officerChannelID: officer.id,
+        courtHouseChannelID: court.id,
+        officerRoleID: 'officer-role'
+    });
     const postUrl = 'https://example.com/forum/#findComment-999';
+    const interests = 'Hunting and battles. '.repeat(220).trim();
+    const extraInformation = 'Available every evening. '.repeat(220).trim();
+    const images = [
+        { buffer: Buffer.from('card'), name: 'card.png' },
+        { buffer: Buffer.from('extra'), name: 'extra.png' }
+    ];
     const payload = notifier.buildNormalPayload({
         postUrl, ign: 'Applicant', age: '25', country: 'Denmark',
-        interests: 'Hunting and battles. '.repeat(500),
-        extraInformation: 'Available every evening. '.repeat(500),
-        postedAt: '2026-10-18T12:00:00Z'
+        interests, extraInformation, postedAt: '2026-10-18T12:00:00Z'
+    }, images);
+
+    assert.ok(payload.messages.length > 1);
+    const allEmbeds = payload.messages.flatMap(group => group).map(item => item.toJSON());
+    assert.equal(allEmbeds[0].title, 'Crow Control Guild Application');
+    assert.equal(allEmbeds[0].footer, undefined);
+    assert.equal(allEmbeds.at(-1).title, undefined);
+    assert.equal(allEmbeds.at(-1).footer.icon_url, 'attachment://cc_logo.webp');
+    assert.equal(allEmbeds.at(-1).image.url, 'attachment://card.png');
+    assert.equal(allEmbeds.at(-1).fields.at(-1).name, 'Screenshot of Trainer Card');
+    for (const group of payload.messages) {
+        assert.ok(group.length <= 10);
+        const total = group.reduce((sum, item) => sum + embedLength(item.toJSON()), 0);
+        assert.ok(total <= 6000, `message contains ${total} characters`);
+        for (const item of group) {
+            const json = item.toJSON();
+            assert.ok(json.fields.length <= 25);
+            assert.ok(json.fields.every(field => field.value.length <= 1024));
+        }
+    }
+    const allFields = allEmbeds.flatMap(embed => embed.fields);
+    const interestText = allFields.filter(field => field.name.startsWith('Interests in game')).map(field => field.value).join(' ');
+    const extraText = allFields.filter(field => field.name.startsWith('Extra Information')).map(field => field.value).join(' ');
+    assert.equal(interestText, interests);
+    assert.equal(extraText, extraInformation);
+
+    const record = {
+        postId: '999', postUrl, ign: 'Applicant', ignConfidence: 0.99, age: '25', country: 'Denmark',
+        interests, extraInformation, postedAt: '2026-10-18T12:00:00Z'
+    };
+    const updated = await notifier.notify(record, { downloadedImages: images });
+    const officerMessages = sent.filter(entry => entry.channelId === officer.id);
+    assert.equal(officerMessages.length, payload.messages.length);
+    assert.match(officerMessages[0].payload.content, /<@&officer-role>/);
+    assert.equal(officerMessages[0].payload.files, undefined);
+    assert.deepEqual(officerMessages.at(-1).payload.files.map(file => file.name), ['cc_logo.webp', 'card.png']);
+    assert.equal(updated.officerMessageId, 'officer-channel-message-1');
+
+    // Long raw fallback also continues without cutting off at 1,024 characters.
+    const rawBodyText = Array.from({ length: 120 }, (_, i) => `Line ${i}: raw application sentence.`).join('\n');
+    const rawPayload = notifier.buildRawApplicationPayload({
+        postUrl, rawBodyText, postedAt: '2026-10-18T12:00:00Z'
     }, []);
-    const embed = payload.embeds[0].toJSON();
-    const characters = embed.title.length + embed.footer.text.length
-        + embed.fields.reduce((total, field) => total + field.name.length + field.value.length, 0);
-    assert.ok(characters <= 6000, `embed contains ${characters} characters`);
-    assert.ok(embed.fields.length <= 25);
-    assert.ok(embed.fields.every(field => field.value.length <= 1024));
-    assert.equal(embed.fields.at(-1).name, 'Screenshot of Trainer Card');
-    assert.ok(embed.fields.find(field => field.name === 'Full Application').value.includes(postUrl));
+    const rawFields = rawPayload.messages.flatMap(group => group).flatMap(item => item.toJSON().fields);
+    assert.equal(rawFields.map(field => field.value).join('\n'), rawBodyText);
 });
 
 function fakeMessage(id, channel) {

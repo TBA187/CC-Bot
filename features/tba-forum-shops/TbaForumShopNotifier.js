@@ -1,7 +1,14 @@
 'use strict';
 
 // Builds the small owner DM used for new messages in either forum shop topic.
-const { EmbedBuilder, embedLength } = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
+const {
+    FIELD_VALUE_LIMIT,
+    addSplitField,
+    sendEmbedMessages,
+    splitEmbed,
+    splitText
+} = require('../../utils/embedSplit.js');
 const {
     EMBED_COLOR,
     IGNORED_FORUM_USERNAME,
@@ -27,22 +34,9 @@ function formatForumDate(value, timeZone = 'Etc/UTC') {
     return `${part('month')} ${part('day')}, ${part('year')} ${part('hour')}:${part('minute')}`;
 }
 
-function splitMessage(value, limit = 1024) {
-    let remaining = String(value || '').trim() || NOT_AVAILABLE;
-    const chunks = [];
-    while (remaining) {
-        if (remaining.length <= limit) {
-            chunks.push(remaining);
-            remaining = '';
-            break;
-        }
-        let cut = remaining.lastIndexOf('\n', limit);
-        if (cut < Math.floor(limit * 0.6)) cut = remaining.lastIndexOf(' ', limit);
-        if (cut < Math.floor(limit * 0.6)) cut = limit;
-        chunks.push(remaining.slice(0, cut).trim());
-        remaining = remaining.slice(cut).trim();
-    }
-    return chunks;
+function splitMessage(value, limit = FIELD_VALUE_LIMIT) {
+    const text = String(value || '').trim() || NOT_AVAILABLE;
+    return splitText(text, limit);
 }
 
 function splitQuotedMessage(value, limit = 1024) {
@@ -122,20 +116,19 @@ class TbaForumShopNotifier {
             .setDescription(description.join('\n'))
             .setFooter({ text: `Forum Message Sent: ${formatForumDate(post.postedAt, this.botTimezone)}` });
 
-        splitQuotedMessage(post.quotedBodyText).slice(0, 5).forEach((value, index) => {
-            embed.addFields({
-                name: index === 0 ? 'Quoted Message:' : 'Quoted Message (continued):',
-                value,
-                inline: false
-            });
-        });
-
-        for (const [index, value] of splitMessage(post.bodyText).slice(0, 5).entries()) {
-            const name = index === 0 ? 'Message Content:' : 'Message Content (continued):';
-            // Quoted text shares Discord's 6,000-character budget with the customer's reply.
-            if (embedLength(embed.data) + name.length + value.length > 6000) break;
-            embed.addFields({ name, value, inline: false });
+        const quotedChunks = splitQuotedMessage(post.quotedBodyText);
+        if (quotedChunks.length) {
+            embed.data.fields ??= [];
+            for (const [index, value] of quotedChunks.entries()) {
+                embed.data.fields.push({
+                    name: index === 0 ? 'Quoted Message:' : 'Quoted Message (continued):',
+                    value,
+                    inline: false
+                });
+            }
         }
+
+        addSplitField(embed, 'Message Content:', post.bodyText, { emptyValue: NOT_AVAILABLE });
 
         const firstImage = downloadedImages[0];
         const files = [];
@@ -146,22 +139,15 @@ class TbaForumShopNotifier {
             embed.setImage(firstImage.url);
         }
 
+        const messages = splitEmbed(embed);
         return {
             content: `### ${shop.emoji}\u2002<@${this.ownerId}>, there's a new message in the [${shop.name}!](<${shop.topicUrl}>)`,
-            embeds: [embed],
+            embed,
+            embeds: messages[0],
+            messages,
             files,
             allowedMentions: { parse: [], users: [this.ownerId] }
         };
-    }
-
-    async sendRemainingMessageContent(owner, bodyText, embeddedChunks = 5) {
-        const remaining = splitMessage(bodyText).slice(embeddedChunks);
-        for (const value of remaining) {
-            await owner.send({
-                content: `**Message Content (continued):**\n${value}`,
-                allowedMentions: { parse: [] }
-            });
-        }
     }
 
     async sendAdditionalImages(owner, downloadedImages) {
@@ -190,12 +176,14 @@ class TbaForumShopNotifier {
             return existing;
         }
         const payload = this.buildPayload(shop, post, downloadedImages);
-        const embeddedChunks = (payload.embeds[0].data.fields || [])
-            .filter(field => field.name.startsWith('Message Content')).length;
-        const message = await owner.send(payload);
-        await this.sendRemainingMessageContent(owner, post.bodyText, embeddedChunks);
+        const sentMessages = await sendEmbedMessages(owner, {
+            content: payload.content,
+            embed: payload.embed,
+            files: payload.files,
+            allowedMentions: payload.allowedMentions
+        });
         await this.sendAdditionalImages(owner, downloadedImages);
-        return message;
+        return sentMessages[0];
     }
 }
 

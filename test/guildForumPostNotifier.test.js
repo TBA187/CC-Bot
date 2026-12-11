@@ -126,3 +126,41 @@ test('feedback button shows the placeholder response to the owner', async () => 
     assert.equal(handled, true);
     assert.equal(replies[0].content, 'Coming soon...');
 });
+
+test('oversized non-application posts continue across messages with ping first and button/footer last', async () => {
+    const sent = [];
+    const officerChannel = {
+        id: 'officer-channel',
+        isTextBased: () => true,
+        async send(payload) {
+            sent.push(payload);
+            return { id: `owner-alert-${sent.length}`, url: `https://discord.com/${sent.length}` };
+        }
+    };
+    const notifier = new GuildForumPostNotifier({
+        client: { channels: { cache: new Map([[officerChannel.id, officerChannel]]), fetch: async () => officerChannel } },
+        officerChannelID: officerChannel.id,
+        ownerID: 'owner-id',
+        botTimezone: 'Etc/UTC'
+    });
+    const rawBodyText = Array.from({ length: 240 }, (_, i) => `Paragraph line ${i}: full question text.`).join('\n');
+
+    const result = await notifier.notify({
+        postId: '200',
+        postUrl: 'https://example.com/forum/#findComment-200',
+        forumUsername: 'VerboseUser',
+        postedAt: '2026-07-14T12:34:56.000Z',
+        rawBodyText,
+        classificationConfidence: 0.25
+    });
+
+    assert.ok(sent.length > 1);
+    assert.match(sent[0].content, /<@owner-id>/);
+    assert.equal(sent[0].components, undefined);
+    assert.equal(sent[0].files, undefined);
+    assert.equal(sent.at(-1).content, undefined);
+    assert.equal(sent.at(-1).components.length, 1);
+    assert.deepEqual(sent.at(-1).files.map(file => file.name), ['cc_logo.webp']);
+    assert.equal(sent.at(-1).embeds.at(-1).toJSON().footer.icon_url, 'attachment://cc_logo.webp');
+    assert.equal(result.record.officerMessageId, 'owner-alert-1');
+});

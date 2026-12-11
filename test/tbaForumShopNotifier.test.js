@@ -2,34 +2,54 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { embedLength } = require('discord.js');
 const {
     TbaForumShopNotifier,
     splitMessage,
     splitQuotedMessage
 } = require('../features/tba-forum-shops/TbaForumShopNotifier.js');
 
-test('long quoted posts keep embeds valid and send every customer reply chunk', async () => {
+test('long quoted posts keep embeds valid and continue all quoted and reply text across embed messages', async () => {
     const sent = [];
     const owner = { async send(payload) { sent.push(payload); return { id: `dm-${sent.length}` }; } };
     const notifier = new TbaForumShopNotifier({
         client: { users: { cache: new Map([['owner', owner]]) } }, ownerID: 'owner'
     });
-    const bodyText = 'Customer reply. '.repeat(700);
-    await notifier.notify({ key: 'forumShop', name: 'Shop', emoji: '🛒', topicUrl: 'https://example.com/shop/' }, {
+    const quotedBodyText = Array.from({ length: 260 }, (_, i) => `Original offer line ${i}.`).join('\n');
+    const bodyText = Array.from({ length: 260 }, (_, i) => `Customer reply line ${i}.`).join('\n');
+    const image = { buffer: Buffer.from('img'), name: 'offer.png' };
+
+    const first = await notifier.notify({ key: 'forumShop', name: 'Shop', emoji: '🛒', topicUrl: 'https://example.com/shop/' }, {
         forumUsername: 'Customer', postUrl: 'https://example.com/shop/#findComment-1',
-        postedAt: '2026-10-18T12:00:00Z', quotedBodyText: 'Original offer. '.repeat(500), bodyText
-    });
-    const embed = sent[0].embeds[0].toJSON();
-    const characters = embed.title.length + embed.description.length + embed.footer.text.length
-        + embed.fields.reduce((total, field) => total + field.name.length + field.value.length, 0);
-    assert.ok(characters <= 6000, `embed contains ${characters} characters`);
-    const replyChunks = embed.fields.filter(field => field.name.startsWith('Message Content')).map(field => field.value);
-    replyChunks.push(...sent.slice(1).map(payload => {
-        assert.ok(payload.content.length <= 2000);
-        assert.deepEqual(payload.allowedMentions, { parse: [] });
-        return payload.content.replace('**Message Content (continued):**\n', '');
-    }));
-    assert.deepEqual(replyChunks, splitMessage(bodyText));
+        postedAt: '2026-10-18T12:00:00Z', quotedBodyText, bodyText
+    }, [image]);
+
+    assert.equal(first.id, 'dm-1');
+    assert.ok(sent.length > 1);
+    assert.match(sent[0].content, /<@owner>/);
+    assert.equal(sent[0].embeds[0].toJSON().title, 'Customer');
+    assert.equal(sent[0].embeds[0].toJSON().footer, undefined);
+    assert.equal(sent[0].files, undefined);
+    assert.equal(sent.at(-1).content, undefined);
+    assert.deepEqual(sent.at(-1).files.map(file => file.name), ['offer.png']);
+    assert.equal(sent.at(-1).embeds.at(-1).toJSON().image.url, 'attachment://offer.png');
+    assert.match(sent.at(-1).embeds.at(-1).toJSON().footer.text, /^Forum Message Sent:/);
+
+    for (const payload of sent) {
+        const total = payload.embeds.reduce((sum, embed) => sum + embedLength(embed.toJSON()), 0);
+        assert.ok(total <= 6000, `message contains ${total} characters`);
+        for (const embed of payload.embeds) {
+            const json = embed.toJSON();
+            assert.ok(json.fields.length <= 25);
+            assert.ok(json.fields.every(field => field.value.length <= 1024));
+        }
+    }
+
+    const allFields = sent.flatMap(payload => payload.embeds).flatMap(embed => embed.toJSON().fields);
+    const quotedFields = allFields.filter(field => field.name.startsWith('Quoted Message')).map(field => field.value);
+    const replyFields = allFields.filter(field => field.name.startsWith('Message Content')).map(field => field.value);
+    assert.deepEqual(quotedFields, splitQuotedMessage(quotedBodyText));
+    assert.deepEqual(replyFields, splitMessage(bodyText));
 });
 
 test('quoted message formatting makes every line small and italic', () => {

@@ -2,6 +2,7 @@
 'use strict';
 const { randomBytes } = require('node:crypto');
 const { hasAllowedRole, currentMember } = require('./permissions.js');
+const { addSplitField, sendEmbedMessages } = require('../../utils/embedSplit.js');
 const { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, CheckboxBuilder, EmbedBuilder, FileUploadBuilder, LabelBuilder, MessageFlags, ModalBuilder, RadioGroupBuilder, StringSelectMenuBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { DraftValidationError, EmbedDraft, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, MAX_MESSAGE_CONTENT, MAX_TITLE, MAX_AUTHOR_NAME, MAX_FOOTER_TEXT, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_JSON_BYTES, DEFAULT_UPLOAD_LIMIT_BYTES, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, draftFromMessage, loadEmbeddedMessageFiles, validateEmbedDraft, buildMediaFiles, buildMessageAttachmentFiles, relatedAttachmentIdsFromMessage, reconcileEditAttachments, visibleEmbedEditOptions, readAttachmentBytes, exportMessageJson, importMessageJson, formatEmbedChanges, populatedEmbedProperties, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, isImageAttachment } = require('./draft.js');
 const PREFIX = 'send_message:';
@@ -330,11 +331,13 @@ class EmbedBuilderSession {
                 const { formatMessageDiff } = require('../../commands/edit_bot_msg.js');
                 embed.addFields({ name: 'Message Content Changes', value: formatMessageDiff(this.originalDraft.messageContent, this.draft.messageContent), inline: false });
             }
-            embed.addFields({ name: 'Embed Changes', value: truncate(formatEmbedChanges(this.originalDraft, this.draft), 1024), inline: false });
+            addSplitField(embed, 'Embed Changes', formatEmbedChanges(this.originalDraft, this.draft, { limit: Infinity }));
         }
-        else
-            embed.addFields({ name: 'Invocation Channel', value: this.target.invocationChannelId ? `<#${this.target.invocationChannelId}>` : 'Unknown', inline: true }, { name: 'Destination', value: channelMention(this.target.channel), inline: true }, { name: 'Message ID', value: `\`${message.id}\``, inline: true }, { name: 'Message', value: `[Jump to Message ↗️](${message.url})`, inline: false }, { name: 'Crow Control Branding', value: this.draft.crowControlBranding ? 'Yes' : 'No', inline: true }, { name: 'Populated Properties', value: truncate(populatedEmbedProperties(this.draft).join(', ') || 'Message content only', 1024), inline: false });
-        await channel.send({ embeds: [embed], files: [new AttachmentBuilder(LOGO_PATH, { name: LOGO_FILENAME })], allowedMentions: NO_MENTIONS });
+        else {
+            embed.addFields({ name: 'Invocation Channel', value: this.target.invocationChannelId ? `<#${this.target.invocationChannelId}>` : 'Unknown', inline: true }, { name: 'Destination', value: channelMention(this.target.channel), inline: true }, { name: 'Message ID', value: `\`${message.id}\``, inline: true }, { name: 'Message', value: `[Jump to Message ↗️](${message.url})`, inline: false }, { name: 'Crow Control Branding', value: this.draft.crowControlBranding ? 'Yes' : 'No', inline: true });
+            addSplitField(embed, 'Populated Properties', populatedEmbedProperties(this.draft).join(', ') || 'Message content only');
+        }
+        await sendEmbedMessages(channel, { embed, files: [new AttachmentBuilder(LOGO_PATH, { name: LOGO_FILENAME })], allowedMentions: NO_MENTIONS });
     }
 }
 function builderModal(session, kind, context = {}) {

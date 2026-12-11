@@ -9,6 +9,7 @@ const {
     formatEmoji,
     buildLogEmbed
 } = require('../utils/logHelpers.js');
+const { sendEmbedMessages } = require('../utils/embedSplit.js');
 
 function isForumPost(thread) {
     return thread.parent?.type === ChannelType.GuildForum;
@@ -113,7 +114,7 @@ module.exports = {
             fields
         );
 
-        await logChannel.send(logPayload);
+        await sendEmbedMessages(logChannel, logPayload);
     },
 
     async handleThreadDelete(thread, config) {
@@ -149,7 +150,7 @@ module.exports = {
             fields
         );
 
-        await logChannel.send(logPayload);
+        await sendEmbedMessages(logChannel, logPayload);
     },
 
     async handleThreadUpdate(oldThread, newThread, config) {
@@ -232,6 +233,6 @@ module.exports = {
             fields
         );
 
-        await logChannel.send(logPayload);
+        await sendEmbedMessages(logChannel, logPayload);
     }
 };

@@ -1,5 +1,6 @@
 // Share audit-log lookup and formatting for channel and member events.
 const { ChannelType, EmbedBuilder, AttachmentBuilder } = require('discord.js');
+const { addSplitField, splitEmbed } = require('./embedSplit.js');
 
 module.exports = {
     sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
@@ -135,16 +136,6 @@ module.exports = {
     // Build embed message for Discord Logs
     buildLogEmbed: (title, description, id, color, typeName, fields = []) => {
         const attachment = new AttachmentBuilder('./images/cc_logo.webp', { name: 'cc_logo.webp' });
-        const safeFields = Array.isArray(fields)
-            ? fields
-                .filter(field => field && typeof field === 'object')
-                .map(field => ({
-                    name: String(field.name || '\u200B').slice(0, 256),
-                    value: String(field.value || '\u200B').slice(0, 1024),
-                    inline: Boolean(field.inline)
-                }))
-            : [];
-
         const embed = new EmbedBuilder()
             .setTitle(title)
             .setColor(color || 0x808080)
@@ -152,10 +143,16 @@ module.exports = {
             .setFooter({ text: `${typeName} ID: ${id}`, iconURL: 'attachment://cc_logo.webp' })
             .setTimestamp();
 
-        if (safeFields.length > 0) {
-            embed.addFields(safeFields);
+        if (Array.isArray(fields)) {
+            for (const field of fields) {
+                if (!field || typeof field !== 'object') continue;
+                const name = String(field.name || '\u200B').slice(0, 256);
+                const value = String(field.value || '\u200B');
+                addSplitField(embed, name, value, { inline: Boolean(field.inline), emptyValue: '\u200B' });
+            }
         }
 
-        return { embeds: [embed], files: [attachment] };
+        const messages = splitEmbed(embed);
+        return { embed, embeds: messages[0], messages, files: [attachment] };
     }
 };

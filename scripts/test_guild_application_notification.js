@@ -15,6 +15,7 @@ const { GuildApplicationNotifier, messageUrl } = require('../features/guild-appl
 const { GuildForumPostNotifier } = require('../features/guild-applications/discord/GuildForumPostNotifier.js');
 const { ProForumClient } = require('../features/guild-applications/forum/ProForumClient.js');
 const { GuildApplicationParser } = require('../features/guild-applications/parsing/GuildApplicationParser.js');
+const { sendEmbedMessages } = require('../utils/embedSplit.js');
 
 const TEST_CHANNEL_ID = '1184117095231918101';
 const TEST_USER_ID = '291142291073269761';
@@ -222,13 +223,15 @@ async function postPreview(client, forum, record, options = {}) {
     const visualPayload = options.useRawFallback
         ? notifier.buildRawApplicationPayload(record, downloadedImages)
         : notifier.buildNormalPayload(record, downloadedImages);
-    const applicationMessage = await channel.send({
+    const sentMessages = await sendEmbedMessages(channel, {
         content: `${testOfficerContent(record)}${options.testLabel ? `\n-# Test case: ${options.testLabel}` : ''}`,
-        ...visualPayload,
+        embed: visualPayload.embed,
+        files: visualPayload.files,
         allowedMentions: { parse: [], users: [TEST_USER_ID] }
     });
+    const applicationMessage = sentMessages[0];
     const applicationUrl = messageUrl(config.guildId, channel.id, applicationMessage.id);
-    await notifier.sendRemainingAttachments(applicationMessage, downloadedImages);
+    await notifier.sendRemainingAttachments(sentMessages.at(-1), downloadedImages);
 
     if (options.includePoll === false) return { applicationUrl, pollUrl: null };
 

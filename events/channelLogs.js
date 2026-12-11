@@ -19,6 +19,7 @@ const {
     formatViewChannelPerms,
     buildLogEmbed
 } = require('../utils/logHelpers.js');
+const { sendEmbedMessages } = require('../utils/embedSplit.js');
 
 const channelUpdateCache = new Map();
 
@@ -111,7 +112,7 @@ module.exports = {
             fields
         );
 
-        await logChannel.send(logPayload);
+        await sendEmbedMessages(logChannel, logPayload);
     },
 
     // Channel deletion.
@@ -150,7 +151,7 @@ module.exports = {
             fields
         );
 
-        await logChannel.send(logPayload);
+        await sendEmbedMessages(logChannel, logPayload);
     },
 
     // Batch channel updates before comparing their settings.
@@ -427,7 +428,7 @@ async function processBatchedUpdate(oldChannel, channelId, config) {
         fields
     );
 
-    if (!config.shutdownSignal?.aborted) await logChannel.send(logPayload);
+    if (!config.shutdownSignal?.aborted) await sendEmbedMessages(logChannel, logPayload);
 }
 
 module.exports.normalizeForumLayout = normalizeForumLayout;

@@ -10,11 +10,11 @@ const {
 } = require('discord.js');
 const {
     EMBED_COLOR,
-    addLongField,
     cleanForumMetadata,
     formatSubmittedDate,
     logoFile
 } = require('./GuildApplicationNotifier.js');
+const { addSplitField, sendEmbedMessages } = require('../../../utils/embedSplit.js');
 const { findRecentBotMessage } = require('../../../utils/discordMessageHistory.js');
 const { TOPIC_URL } = require('../constants.js');
 
@@ -91,7 +91,7 @@ class GuildForumPostNotifier {
                 }
             );
 
-        addLongField(embed, 'Message Content', cleanForumMetadata(record.rawBodyText) || NOT_AVAILABLE, false);
+        addSplitField(embed, 'Message Content', cleanForumMetadata(record.rawBodyText), { emptyValue: NOT_AVAILABLE });
         return embed;
     }
 
@@ -118,9 +118,9 @@ class GuildForumPostNotifier {
                 + `${error.code || error.message}`
             );
         }
-        const message = await officerChannel.send({
+        const [message] = await sendEmbedMessages(officerChannel, {
             content: this.content(record),
-            embeds: [this.embed(record)],
+            embed: this.embed(record),
             components: [feedbackButton(record.postId)],
             files: [logoFile()],
             allowedMentions: { parse: [], users: [this.ownerId] }

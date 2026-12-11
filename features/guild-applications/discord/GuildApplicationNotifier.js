@@ -2,7 +2,8 @@
 
 // Posts complete applications for Officers, then creates and cross-links the Court House poll.
 const path = require('path');
-const { EmbedBuilder, embedLength } = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
+const { addSplitField, sendEmbedMessages, splitEmbed } = require('../../../utils/embedSplit.js');
 const { findRecentBotMessage } = require('../../../utils/discordMessageHistory.js');
 const { TOPIC_URL } = require('../constants.js');
 const {
@@ -75,49 +76,6 @@ function logoFile() {
     return { attachment: CC_LOGO_PATH, name: CC_LOGO_NAME };
 }
 
-function splitFieldValue(value, limit = 1024) {
-    const text = safeValue(value);
-    if (text.length <= limit) return [text];
-    const chunks = [];
-    let remaining = text;
-    while (remaining.length) {
-        let cut = Math.min(limit, remaining.length);
-        if (cut < remaining.length) {
-            const newline = remaining.lastIndexOf('\n', cut);
-            const space = remaining.lastIndexOf(' ', cut);
-            cut = Math.max(newline, space, Math.floor(limit * 0.65));
-        }
-        chunks.push(remaining.slice(0, cut).trim());
-        remaining = remaining.slice(cut).trim();
-    }
-    return chunks;
-}
-
-function addLongField(embed, name, value, inline = false, maxTotalFields = 24, maxCharacters = 6000) {
-    const chunks = splitFieldValue(value);
-    for (const [index, chunk] of chunks.entries()) {
-        if ((embed.data.fields?.length || 0) >= maxTotalFields) return true;
-        const fieldName = index === 0 ? name : `${name} (continued)`;
-        const available = Math.max(0, maxCharacters - embedLength(embed.data) - fieldName.length);
-        if (!available) return true;
-        const truncated = chunk.length > available;
-        embed.addFields({
-            name: fieldName,
-            value: truncated ? `${chunk.slice(0, available - 1).trimEnd()}…` : chunk,
-            inline: index === 0 && inline
-        });
-        if (truncated) return true;
-    }
-    return false;
-}
-
-function rawApplicationFieldValue(record) {
-    const rawText = safeValue(cleanForumMetadata(record.rawBodyText));
-    if (rawText.length <= 1024) return rawText;
-    const suffix = `...\n\n[Read the complete forum post](${record.postUrl})`;
-    return `${rawText.slice(0, 1024 - suffix.length).trimEnd()}${suffix}`;
-}
-
 class GuildApplicationNotifier {
     constructor(options = {}) {
         this.client = options.client;
@@ -176,24 +134,16 @@ class GuildApplicationNotifier {
         const screenshotValue = availableImages.length
             ? imageCountText(availableImages.length)
             : `${NOT_AVAILABLE}\n${imageCountText(0)}`;
-        const fullApplication = { name: 'Full Application', value: `[Read the complete forum post](${record.postUrl})`, inline: false };
-        // Leave room for the screenshot count and source link before filling long answers.
-        const reservedCharacters = 'Screenshot of Trainer Card'.length + screenshotValue.length
-            + fullApplication.name.length + fullApplication.value.length;
         const addApplicationField = (name, value, inline = false) =>
-            addLongField(embed, name, value, inline, 23, 6000 - reservedCharacters);
+            addSplitField(embed, name, value, { inline, emptyValue: NOT_AVAILABLE });
 
-        let contentTruncated = addApplicationField('In-Game Name', record.ign, true);
-        contentTruncated = addApplicationField('Age', record.age, true) || contentTruncated;
-        contentTruncated = addApplicationField('Country', country, true) || contentTruncated;
-        contentTruncated = addApplicationField('Interests in game', cleanForumMetadata(record.interests)) || contentTruncated;
+        addApplicationField('In-Game Name', record.ign, true);
+        addApplicationField('Age', record.age, true);
+        addApplicationField('Country', country, true);
+        addApplicationField('Interests in game', cleanForumMetadata(record.interests));
         const extraInformation = cleanExtraInformation(record.extraInformation);
-        if (extraInformation) contentTruncated = addApplicationField('Extra Information', extraInformation) || contentTruncated;
-        if (contentTruncated) {
-            embed.addFields(fullApplication);
-        }
-
-        addLongField(embed, 'Screenshot of Trainer Card', screenshotValue, false, 25);
+        if (extraInformation) addApplicationField('Extra Information', extraInformation);
+        addApplicationField('Screenshot of Trainer Card', screenshotValue);
 
         const files = [logoFile()];
         if (firstImage?.buffer) {
@@ -203,17 +153,14 @@ class GuildApplicationNotifier {
             embed.setImage(firstImage.url);
         }
 
-        return { embeds: [embed], files };
+        const messages = splitEmbed(embed);
+        return { embed, embeds: messages[0], messages, files };
     }
 
     buildRawApplicationPayload(record, downloadedImages) {
         const availableImages = downloadedImages || [];
-        const embed = this.createApplicationEmbed(record)
-            .addFields({
-                name: 'Guild Application',
-                value: rawApplicationFieldValue(record),
-                inline: false
-            });
+        const embed = this.createApplicationEmbed(record);
+        addSplitField(embed, 'Guild Application', cleanForumMetadata(record.rawBodyText), { emptyValue: NOT_AVAILABLE });
         const firstImage = availableImages[0] || null;
         const files = [logoFile()];
 
@@ -224,7 +171,8 @@ class GuildApplicationNotifier {
             embed.setImage(firstImage.url);
         }
 
-        return { embeds: [embed], files };
+        const messages = splitEmbed(embed);
+        return { embed, embeds: messages[0], messages, files };
     }
 
     async sendRemainingAttachments(officerMessage, downloadedImages) {
@@ -297,16 +245,18 @@ class GuildApplicationNotifier {
             const visualPayload = options.useRawApplicationFallback
                 ? this.buildRawApplicationPayload(record, options.downloadedImages || [])
                 : this.buildNormalPayload(record, options.downloadedImages || []);
-            officerMessage = await officerChannel.send({
+            const sentMessages = await sendEmbedMessages(officerChannel, {
                 content: this.initialOfficerContent(record),
-                ...visualPayload,
+                embed: visualPayload.embed,
+                files: visualPayload.files,
                 allowedMentions: { parse: [], roles: [this.officerRoleId] }
             });
+            officerMessage = sentMessages[0];
             record.officerMessageId = officerMessage.id;
             record.officerMessageUrl = messageUrl(this.guildId, officerChannel.id, officerMessage.id);
             record.notificationStatus = 'officer_sent';
             if (options.onOfficerMessage) await options.onOfficerMessage(record);
-            await this.sendRemainingAttachments(officerMessage, options.downloadedImages);
+            await this.sendRemainingAttachments(sentMessages.at(-1), options.downloadedImages);
         }
 
         if (!record.ign || record.ignConfidence < 0.78) {
@@ -365,11 +315,8 @@ class GuildApplicationNotifier {
 module.exports = {
     GuildApplicationNotifier,
     EMBED_COLOR,
-    addLongField,
     cleanForumMetadata,
     formatSubmittedDate,
     logoFile,
-    messageUrl,
-    rawApplicationFieldValue,
-    splitFieldValue
+    messageUrl
 };

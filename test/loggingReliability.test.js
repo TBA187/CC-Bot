@@ -106,6 +106,20 @@ test('buildLogEmbed ignores malformed fields instead of passing strings to Disco
     ]);
 });
 
+test('buildLogEmbed splits oversized fields cleanly across continuation fields and messages', () => {
+    const lines = Array.from({ length: 120 }, (_, i) => `**Role override ${i}:** <@&123456789012345678> View Channel -> ✅`);
+    const payload = buildLogEmbed('Channel Updated', null, 'channel-1', 0xFFA500, 'Text Channel', [
+        { name: 'Changes:', value: lines.join('\n'), inline: false }
+    ]);
+
+    assert.ok(payload.messages.length > 1);
+    const fields = payload.messages.flatMap(group => group).flatMap(item => item.toJSON().fields);
+    assert.equal(fields[0].name, 'Changes:');
+    assert.ok(fields.slice(1).every(field => field.name === 'Changes (continued):'));
+    assert.ok(fields.every(field => field.value.length <= 1024));
+    assert.equal(fields.map(field => field.value).join('\n'), lines.join('\n'));
+});
+
 test('equivalent Discord forum defaults do not look like setting changes', () => {
     assert.equal(normalizeForumLayout(null), normalizeForumLayout(0));
     assert.equal(normalizeForumLayout(undefined), normalizeForumLayout(0));

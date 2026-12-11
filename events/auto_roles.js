@@ -461,7 +461,8 @@ const COLOR_ROLES_PANEL = autoRolePanelConfig({
         '  - **Custom Gradient** accepts two colors like `dark red` and `purple`, or `#FF512F` and `#DD2476`.\n' +
         '  - -# Your personal color role will be named after your username.\n' +
         'When you have selected a color, you will see a preview of the color.\n' +
-        'Press **Confirm** after previewing to update your personal color.',
+        'Press **Confirm** after previewing to update your personal color.\n' +
+        'To remove your personal role colors, press the red **Clear** button.',
     colorHex: '#5865F2',
     imagePath: 'images/cc_logo.webp',
     imageFilename: 'cc_logo.webp',

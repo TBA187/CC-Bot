@@ -19,7 +19,8 @@ function serverTagStatus(user, guildId) {
     const enabled = raw ? identity.identity_enabled : identity.identityEnabled;
     if (enabled === false || enabled === null) return false;
     const id = raw ? identity.identity_guild_id : identity.identityGuildId;
-    if (enabled !== true || id == null) return undefined;
+    if (enabled !== true || id === undefined) return undefined;
+    if (id === null) return false;
     return String(id) === String(guildId);
 }
 
@@ -119,6 +120,12 @@ class ServerTagRoleManager {
         if (valid.length) this.expectedChanges.set(member.id, valid);
         else this.expectedChanges.delete(member.id);
         return expected;
+    }
+
+    // True when the member's CC role contradicts the last tag status this manager confirmed.
+    roleDisagrees(member) {
+        const enabled = this.states.get(member.id)?.enabled;
+        return typeof enabled === 'boolean' && member.roles.cache.has(this.roleId) !== enabled;
     }
 
     request(member, { user, previousTag, source = 'role_update', announce = true, trustEvent = false, reportCorrection = true,

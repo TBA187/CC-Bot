@@ -2,9 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { Collection, Events, GuildMemberFlagsBitField, UserFlagsBitField, UserFlags, GuildMemberFlags } = require('discord.js');
 const { ServerTagRoleManager, serverTagStatus, policyReason } = require('../utils/serverTagRoleManager.js');
+const { ServerTagWelcomeLog, WELCOME_INTERVAL_MS } = require('../utils/serverTagWelcomes.js');
 const { rolePanelReason, roleSource } = require('../utils/roleAuditSource.js');
 const { buildMemberJoinPayload } = require('../events/memberJoinLogs.js');
 const roleEvents = require('../events/roleDetector.js');
@@ -168,6 +172,9 @@ test('tag metadata distinguishes absent or incomplete data from an explicit tag 
     assert.equal(serverTagStatus(rawTag(false), GUILD), false);
     assert.equal(serverTagStatus(rawTag(true), GUILD), true);
     assert.equal(serverTagStatus({ primaryGuild: { identityEnabled: true, identityGuildId: 'other' } }, GUILD), false);
+    assert.equal(serverTagStatus({ primary_guild: { identity_enabled: true, identity_guild_id: null } }, GUILD), false);
+    assert.equal(serverTagStatus({ primaryGuild: { identityEnabled: true, identityGuildId: null } }, GUILD), false);
+    assert.equal(serverTagStatus({ primary_guild: { identity_enabled: true } }, GUILD), undefined);
 });
 
 test('Crow Control assigns a role for its tag and removes an unauthorized role without RaidProtect', async () => {
@@ -381,12 +388,15 @@ test('notification failure cannot turn a confirmed role correction into a failed
     assert.equal(f.member.roles.cache.has(ROLE), true);
 });
 
-test('the registered Crow Control listeners enforce tags and send exactly one public member ping', async () => {
+test('the registered Crow Control listeners enforce tags and send exactly one public member ping', async t => {
     const f = fixture({ tag: false });
-    const sent = [], welcomes = [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-tag-welcomes-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const welcomes = [], sent = [];
+    const welcomeLog = new ServerTagWelcomeLog({ filePath: path.join(dir, 'welcomes.json') });
     for (const [id, sink] of [['log', sent], ['welcome', welcomes]]) f.guild.channels.cache.set(id, { isTextBased: () => true, send: async payload => sink.push(payload) });
     f.client.isReady = () => false;
-    const config = { client: f.client, guildId: GUILD, ccRoleID: ROLE, logChannelID: 'log', welcomeChannelID: 'welcome', shutdownSignal: f.controller.signal, ownerID: actor.id };
+    const config = { client: f.client, guildId: GUILD, ccRoleID: ROLE, logChannelID: 'log', welcomeChannelID: 'welcome', shutdownSignal: f.controller.signal, ownerID: actor.id, ccTagWelcomes: welcomeLog };
     roleEvents.register(f.client, config);
     const manager = config.serverTagRoleManager;
     try {
@@ -554,4 +564,261 @@ test('policy enforcement still works when the staff log channel is not configure
     const before = { ...f.member, roles: { cache: new Collection() } };
     await roleEvents.handleRoleUpdate(before, f.member, { client: f.client, guildId: GUILD, ccRoleID: ROLE, serverTagRoleManager: f.manager });
     assert.equal(f.member.roles.cache.has(ROLE), false);
+});
+
+function createTempWelcomeHarness(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-tag-welcomes-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const filePath = path.join(dir, 'cc_tag_welcomes.json');
+    let time = Date.UTC(2026, 11, 1);
+    return {
+        dir,
+        filePath,
+        advance: ms => { time += ms; },
+        create: () => new ServerTagWelcomeLog({ filePath, now: () => time })
+    };
+}
+
+function registerListeners(t, f, welcomeLog, { failWelcomes = 0 } = {}) {
+    const sent = [], welcomes = [];
+    let remainingFailures = failWelcomes;
+    f.guild.channels.cache.set('log', { isTextBased: () => true, send: async payload => sent.push(payload) });
+    f.guild.channels.cache.set('welcome', {
+        isTextBased: () => true,
+        send: async payload => {
+            if (remainingFailures > 0) {
+                remainingFailures--;
+                throw new Error('Missing Access');
+            }
+            welcomes.push(payload);
+        }
+    });
+    f.client.isReady = () => false;
+    const config = {
+        client: f.client,
+        guildId: GUILD,
+        ccRoleID: ROLE,
+        logChannelID: 'log',
+        welcomeChannelID: 'welcome',
+        shutdownSignal: f.controller.signal,
+        ownerID: actor.id,
+        ccTagWelcomes: welcomeLog
+    };
+    roleEvents.register(f.client, config);
+    t.after(() => f.controller.abort());
+    const manager = config.serverTagRoleManager;
+    const noTag = { ...f.user, primaryGuild: null };
+    const hasTag = { ...f.user, primaryGuild: { identityEnabled: true, identityGuildId: GUILD } };
+    async function toggle(equipped) {
+        const before = equipped ? noTag : hasTag;
+        const after = equipped ? hasTag : noTag;
+        await f.client.listeners(Events.UserUpdate)[0](before, after);
+        while (manager.pending.size) await Promise.all([...manager.pending.values()]);
+    }
+    return { sent, welcomes, manager, toggle };
+}
+
+test('public representative welcome repeats only after 30 days while staff logs and role edits always run', async t => {
+    const harness = createTempWelcomeHarness(t);
+    const f = fixture({ tag: false, hasRole: false });
+    const { sent, welcomes, toggle } = registerListeners(t, f, harness.create());
+    await toggle(true);
+    assert.equal(welcomes.length, 1);
+    assert.equal(sent.filter(item => /Tag Equipped/.test(json(item).author.name)).length, 1);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+
+    await toggle(false);
+    await toggle(true);
+    assert.equal(welcomes.length, 1);
+    assert.equal(sent.filter(item => /Tag Equipped/.test(json(item).author.name)).length, 2);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+
+    harness.advance(WELCOME_INTERVAL_MS - 1);
+    await toggle(false);
+    await toggle(true);
+    assert.equal(welcomes.length, 1);
+    assert.equal(sent.filter(item => /Tag Equipped/.test(json(item).author.name)).length, 3);
+
+    harness.advance(1);
+    await toggle(false);
+    await toggle(true);
+    assert.equal(welcomes.length, 2);
+    assert.equal(sent.filter(item => /Tag Equipped/.test(json(item).author.name)).length, 4);
+});
+
+test('a failed welcome send is not counted toward the 30-day limit', async t => {
+    const errors = [];
+    t.mock.method(console, 'error', (...args) => errors.push(args));
+    const harness = createTempWelcomeHarness(t);
+    const welcomeLog = harness.create();
+    const f = fixture({ tag: false, hasRole: false });
+    const { sent, welcomes, toggle } = registerListeners(t, f, welcomeLog, { failWelcomes: 1 });
+
+    await toggle(true);
+    assert.equal(welcomes.length, 0);
+    assert.equal(sent.filter(item => /Tag Equipped/.test(json(item).author.name)).length, 1);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+    assert.equal(welcomeLog.canWelcome(USER), true);
+    assert.equal(errors.length, 1);
+
+    await toggle(false);
+    await toggle(true);
+    assert.equal(welcomes.length, 1);
+    assert.equal(welcomeLog.canWelcome(USER), false);
+});
+
+test('the 30-day welcome limit persists in JSON across restarts and clears once expired', async t => {
+    const harness = createTempWelcomeHarness(t);
+    const f1 = fixture({ tag: false, hasRole: false });
+    const first = registerListeners(t, f1, harness.create());
+    await first.toggle(true);
+    assert.equal(first.welcomes.length, 1);
+    f1.controller.abort();
+
+    const saved = JSON.parse(fs.readFileSync(harness.filePath, 'utf8'));
+    assert.equal(saved.version, 1);
+    assert.equal(typeof saved.welcomes[USER], 'string');
+    assert.ok(saved.welcomes[USER].endsWith('Z'));
+
+    const f2 = fixture({ tag: false, hasRole: false });
+    const second = registerListeners(t, f2, harness.create());
+    await second.toggle(true);
+    assert.equal(second.welcomes.length, 0);
+    assert.equal(second.sent.filter(item => /Tag Equipped/.test(json(item).author.name)).length, 1);
+    assert.equal(f2.member.roles.cache.has(ROLE), true);
+
+    harness.advance(WELCOME_INTERVAL_MS);
+    await second.toggle(false);
+    await second.toggle(true);
+    assert.equal(second.welcomes.length, 1);
+});
+
+test('corrupt welcome history is preserved and save failures warn once without blocking enforcement', async t => {
+    const warnings = [];
+    t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
+    const harness = createTempWelcomeHarness(t);
+    fs.writeFileSync(harness.filePath, '{');
+    const welcomeLog = harness.create();
+    assert.equal(welcomeLog.canWelcome(USER), true);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /could not be read/);
+    assert.ok(fs.readdirSync(harness.dir).some(name => name.includes('.corrupt-')));
+
+    const blockingFile = path.join(harness.dir, 'not-a-dir');
+    fs.writeFileSync(blockingFile, 'x');
+    const unwritableLog = new ServerTagWelcomeLog({ filePath: path.join(blockingFile, 'welcomes.json') });
+    unwritableLog.recordWelcome(USER);
+    unwritableLog.recordWelcome('123456789012345679');
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[1], /could not be saved/);
+    assert.equal(unwritableLog.canWelcome(USER), false);
+});
+
+test('unrelated member updates do not trigger user lookups while manual CC role changes are still intercepted', async () => {
+    const f = fixture({ tag: true, hasRole: true });
+    const sent = [];
+    f.guild.channels.cache.set('log', { isTextBased: () => true, send: async payload => sent.push(payload) });
+    const originalGet = f.client.rest.get;
+    let lookups = 0;
+    f.client.rest.get = async (...args) => { lookups++; return originalGet(...args); };
+    const config = { client: f.client, guildId: GUILD, logChannelID: 'log', ccRoleID: ROLE, serverTagRoleManager: f.manager };
+
+    const resultBeforeConfirm = await roleEvents.handleRoleUpdate(f.member, { ...f.member, nickname: 'Renamed' }, config);
+    assert.equal(resultBeforeConfirm, undefined);
+    assert.equal(lookups, 0);
+
+    await f.manager.request(f.member);
+    assert.equal(lookups, 1);
+
+    for (const patch of [
+        { nickname: 'Renamed Again' },
+        { communicationDisabledUntilTimestamp: Date.now() + 60_000 },
+        { premiumSinceTimestamp: Date.now() }
+    ]) {
+        const res = await roleEvents.handleRoleUpdate(f.member, { ...f.member, ...patch }, config);
+        assert.equal(res, undefined);
+    }
+    assert.equal(lookups, 1);
+    assert.equal(sent.length, 0);
+
+    const prior = { ...f.member, roles: { cache: new Collection([[ROLE, f.role]]) } };
+    f.member.roles.cache.delete(ROLE);
+    const entry = {
+        id: 'manual',
+        targetId: USER,
+        executor: actor,
+        reason: null,
+        createdTimestamp: Date.now(),
+        changes: [{ key: '$remove', new: [{ id: ROLE }] }]
+    };
+    f.guild.fetchAuditLogs = async () => ({ entries: new Collection([[entry.id, entry]]) });
+    await roleEvents.handleRoleUpdate(prior, f.member, config);
+    assert.equal(lookups, 2);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+    assert.match(json(sent[0]).author.name, /Removal Intercepted/);
+});
+
+test('partial oldMember or role mismatch against confirmed tag still verifies and repairs the CC role', async () => {
+    const f = fixture({ tag: true, hasRole: true });
+    const originalGet = f.client.rest.get;
+    let lookups = 0;
+    f.client.rest.get = async (...args) => { lookups++; return originalGet(...args); };
+    const config = { client: f.client, guildId: GUILD, ccRoleID: ROLE, serverTagRoleManager: f.manager };
+
+    await roleEvents.handleRoleUpdate({ id: USER, partial: true }, f.member, config);
+    assert.equal(lookups, 1);
+
+    f.member.roles.cache.delete(ROLE);
+    const result = await roleEvents.handleRoleUpdate(f.member, { ...f.member, nickname: 'OtherNick' }, config);
+    assert.equal(result.status, 'corrected');
+    assert.equal(lookups, 2);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+    assert.equal(f.corrections.length, 1);
+});
+
+test('compliant role enforcement after a manual edit uses the already-undone title', () => {
+    const f = fixture({ tag: true, hasRole: true });
+    const undone = json(roleEvents.buildCcRolePayload(f.member, {
+        role: f.role,
+        added: false,
+        entry: { executor: actor },
+        enforcement: { status: 'compliant', enabled: true }
+    }));
+    assert.equal(undone.author.name, 'CC Role Change Already Undone 🔄');
+    assert.match(undone.description, /already matches the current tag/);
+    assert.doesNotMatch(undone.description, /intercepted/i);
+
+    const pending = json(roleEvents.buildCcRolePayload(f.member, {
+        role: f.role,
+        added: false,
+        entry: { executor: actor },
+        enforcement: { status: 'failed', enabled: true, error: 'x' }
+    }));
+    assert.equal(pending.author.name, 'CC Role Correction Pending 🔄');
+});
+
+test('explicit null identity_guild_id removes the CC role without repeating metadata warnings', async t => {
+    const warnings = [];
+    t.mock.method(console, 'warn', text => warnings.push(text));
+    const f = fixture({ tag: true, hasRole: true });
+    f.setTag({ primary_guild: { identity_enabled: true, identity_guild_id: null } });
+    const result = await f.manager.request(f.member);
+    assert.equal(result.status, 'corrected');
+    assert.equal(f.member.roles.cache.has(ROLE), false);
+    assert.ok(!warnings.some(text => /primary-guild metadata/.test(text)));
+});
+
+test('partial UserUpdate without a tag verifies via lookup instead of trusting omitted metadata', async () => {
+    const f = fixture({ tag: true, hasRole: true });
+    const originalGet = f.client.rest.get;
+    let lookups = 0;
+    f.client.rest.get = async (...args) => { lookups++; return originalGet(...args); };
+    await roleEvents.handleCcTagUpdate(
+        { id: USER, partial: true },
+        { ...f.user, primaryGuild: null },
+        { client: f.client, guildId: GUILD, serverTagRoleManager: f.manager }
+    );
+    assert.equal(lookups, 1);
+    assert.equal(f.member.roles.cache.has(ROLE), true);
+    assert.equal(f.calls.length, 0);
 });

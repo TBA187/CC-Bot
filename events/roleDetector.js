@@ -53,9 +53,10 @@ function buildCcRolePayload(member, { role, added, entry, enforcement }) {
     if (typeof enforcement?.enabled === 'boolean' && enforcement.enabled !== added) {
         const corrected = enforcement.status === 'corrected';
         return buildMemberAuditPayload({ authorName: corrected
-            ? `CC Role ${added ? 'Addition Intercepted 🏷️➖' : 'Removal Intercepted 🏷️➕'}` : 'CC Role Correction Pending 🔄', member,
+            ? `CC Role ${added ? 'Addition Intercepted 🏷️➖' : 'Removal Intercepted 🏷️➕'}`
+            : enforcement.status === 'compliant' ? 'CC Role Change Already Undone 🔄' : 'CC Role Correction Pending 🔄', member,
             actionHeading: `${auditActor(entry?.executor)} tried to ${added ? 'give' : 'remove'} the Crow Control role ${added ? 'to' : 'from'} <@${member.id}>.` +
-                (corrected ? ` the bot intercepted the change and ${added ? 'removed the role again' : 'restored the role'}!` : ''),
+                (corrected ? ` The bot intercepted the change and ${added ? 'removed the role again' : 'restored the role'}!` : ''),
             color: corrected ? added ? 0xED4245 : 0x57F287 : 0x5865F2,
             reason: enforcement.enabled ? 'This member is wearing the CC Server Tag and must keep the Crow Control role.'
                 : 'This member is not wearing the CC Server Tag and cannot have the Crow Control role.',
@@ -125,7 +126,9 @@ async function handleRoleUpdate(oldMember, newMember, config) {
         ...[...oldMember.roles.cache.values()].filter(role => role.id !== newMember.guild.id && !newMember.roles.cache.has(role.id)).map(role => ({ role, added: false }))
     ].filter(change => change.role.id !== config.ccRoleID || !policy?.consumeExpectedChange(newMember, change.added));
     const ccChanged = changes.some(change => change.role.id === config.ccRoleID);
-    const check = policy?.request(newMember, { reportCorrection: !ccChanged });
+    // Other member updates (nickname, avatar, timeout, boost) need no tag lookup unless the role contradicts the last
+    // confirmed tag; the periodic sweep covers tag changes that no event reported.
+    const check = ccChanged || policy?.roleDisagrees(newMember) ? policy?.request(newMember, { reportCorrection: !ccChanged }) : undefined;
     if (!changes.length) return check;
     try {
         const channel = await getChannel(newMember.guild, config.logChannelID);
@@ -172,19 +175,24 @@ async function handleCcTagUpdate(oldUser, newUser, config) {
         if (!guild) return;
         const member = guild.members.cache.get(newUser.id) || await guild.members.fetch(newUser.id).catch(() => null);
         if (member) await config.serverTagRoleManager.request(member, { user: newUser, previousTag: before,
-            source: 'tag_update', trustEvent: true });
+            // discord.js stores an omitted primary_guild as null, so a missing tag on a user without earlier data is confirmed by a lookup.
+            source: 'tag_update', trustEvent: equipped || before !== undefined });
     } catch (error) { console.error('CC server tag audit failed:', error); }
 }
 
 module.exports = {
     register(client, config) {
         if (config.serverTagRoleManager) return;
+        const welcomes = config.ccTagWelcomes;
         const manager = new ServerTagRoleManager({ client, guildId: config.guildId, roleId: config.ccRoleID, signal: config.shutdownSignal,
             onTagChange: async (member, equipped) => {
                 const jobs = [sendStaff(member, config, buildCcTagPayload(member, equipped))];
                 if (equipped) jobs.push((async () => {
+                    if (!welcomes.canWelcome(member.id)) return;
                     const welcome = await getChannel(member.guild, config.welcomeChannelID);
-                    if (welcome) await welcome.send(buildCcRepresentativePayload(member, config));
+                    if (!welcome) return;
+                    await welcome.send(buildCcRepresentativePayload(member, config));
+                    welcomes.recordWelcome(member.id);
                 })());
                 const results = await Promise.allSettled(jobs);
                 for (const result of results) if (result.status === 'rejected') console.error('CC tag notification failed:', result.reason);

@@ -178,53 +178,6 @@ class EmbedMessageGroupStore {
         };
     }
 
-    consumeTriggeredDeletion(deletedMessageIds) {
-        const rawIds = typeof deletedMessageIds === 'string'
-            ? [deletedMessageIds]
-            : [...(deletedMessageIds || [])];
-        const deletedSet = new Set(normalizeIds(rawIds));
-        const triggerIds = [...deletedSet].filter(id => !this.inFlightDeletes.has(id));
-        if (!triggerIds.length) return [];
-
-        this.load();
-        const removedGroups = new Set();
-        const targetsByChannel = new Map();
-
-        for (const id of triggerIds) {
-            const hit = this.byMessageId.get(id);
-            if (hit?.role !== 'primary' || removedGroups.has(hit.group)) continue;
-            removedGroups.add(hit.group);
-            let channelTargets = targetsByChannel.get(hit.group.channelId);
-            if (!channelTargets) {
-                channelTargets = new Set();
-                targetsByChannel.set(hit.group.channelId, channelTargets);
-            }
-            for (const peerId of [...hit.group.primaryIds, ...hit.group.childIds]) {
-                if (!deletedSet.has(peerId)) channelTargets.add(peerId);
-            }
-        }
-
-        let changed = removedGroups.size > 0;
-        for (const id of triggerIds) {
-            const hit = this.byMessageId.get(id);
-            if (hit?.role !== 'child' || removedGroups.has(hit.group)) continue;
-            hit.group.childIds = hit.group.childIds.filter(childId => childId !== id);
-            changed = true;
-            if (hit.group.primaryIds.length + hit.group.childIds.length < 2) {
-                removedGroups.add(hit.group);
-            }
-        }
-
-        if (changed) {
-            this.groups = this.groups.filter(group => !removedGroups.has(group));
-            this.save();
-        }
-
-        return [...targetsByChannel.entries()]
-            .map(([channelId, messageIds]) => ({ channelId, messageIds: [...messageIds] }))
-            .filter(batch => batch.messageIds.length > 0);
-    }
-
     removeChannel(channelId) {
         const target = String(channelId || '').trim();
         if (!target) return false;
@@ -290,12 +243,7 @@ class EmbedMessageGroupStore {
             .filter(batch => batch.messageIds.length > 0);
         if (!triggeredGroups.length && !batches.length) return 0;
 
-        const trackedIds = new Set([
-            ...triggerIds,
-            ...batches.flatMap(batch => batch.messageIds)
-        ]);
-        for (const id of trackedIds) this.inFlightDeletes.add(id);
-
+        const suppressedIds = new Set();
         const confirmedGone = new Set(deletedSet);
         let deletedCount = 0;
         try {
@@ -331,16 +279,23 @@ class EmbedMessageGroupStore {
 
                 for (const messageId of messageIds) {
                     if (shutdownSignal?.aborted) break;
+                    if (this.inFlightDeletes.has(messageId) || !this.byMessageId.has(messageId)) continue;
+                    this.inFlightDeletes.add(messageId);
+                    let keepSuppressed = false;
                     try {
                         if (typeof targetChannel.messages?.delete === 'function') {
                             await targetChannel.messages.delete(messageId);
                             deletedCount += 1;
                             confirmedGone.add(messageId);
+                            suppressedIds.add(messageId);
+                            keepSuppressed = true;
                         } else if (typeof targetChannel.messages?.fetch === 'function') {
                             const existing = await targetChannel.messages.fetch(messageId);
                             if (existing?.delete) {
                                 await existing.delete();
                                 deletedCount += 1;
+                                suppressedIds.add(messageId);
+                                keepSuppressed = true;
                             }
                             confirmedGone.add(messageId);
                         }
@@ -360,6 +315,10 @@ class EmbedMessageGroupStore {
                                 error.code || error.message
                             );
                         }
+                    } finally {
+                        if (!keepSuppressed) {
+                            this.inFlightDeletes.delete(messageId);
+                        }
                     }
                 }
             }
@@ -375,7 +334,7 @@ class EmbedMessageGroupStore {
                 || (group.primaryIds.length >= 1 && group.primaryIds.length + group.childIds.length >= 2)
             ));
             this.save();
-            for (const id of trackedIds) this.inFlightDeletes.delete(id);
+            for (const id of suppressedIds) this.inFlightDeletes.delete(id);
         }
         return deletedCount;
     }

@@ -822,3 +822,64 @@ test('partial UserUpdate without a tag verifies via lookup instead of trusting o
     assert.equal(f.member.roles.cache.has(ROLE), true);
     assert.equal(f.calls.length, 0);
 });
+
+test('ServerTagRoleManager preserves startup mode across unavailable retries, skips pruning on early exit, and aborts roster fetches on direct stop()', async t => {
+    const warnings = [];
+    const logs = [];
+    t.mock.method(console, 'warn', text => warnings.push(text));
+    t.mock.method(console, 'log', text => logs.push(text));
+
+    // Case 1: unavailable guild on start() schedules a retry and still runs startup quietly when available.
+    const f1 = fixture({ tag: true, hasRole: false });
+    t.after(() => f1.manager.stop());
+    const timers = new Set();
+    f1.manager.scheduleTimeout = callback => { const timer = { callback, unref() {} }; timers.add(timer); return timer; };
+    f1.manager.cancelTimeout = timer => timers.delete(timer);
+    f1.manager.schedule = () => ({ unref() {} });
+    f1.guild.available = false;
+
+    f1.manager.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f1.manager.startupPending, true);
+    assert.equal(timers.size, 1);
+
+    f1.guild.available = true;
+    const retryTimer = [...timers][0];
+    timers.delete(retryTimer);
+    retryTimer.callback();
+    while (f1.manager.sweeping) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f1.manager.startupPending, false);
+    assert.equal(f1.member.roles.cache.has(ROLE), true);
+    assert.deepEqual(f1.notifications, []);
+
+    // Case 2: early exit on member 'unavailable' keeps startupPending, skips departed-state pruning, and skips noteVerified('sweep').
+    const f2 = fixture({ tag: true, hasRole: false });
+    t.after(() => f2.manager.stop());
+    f2.manager.pause = async () => {};
+    f2.manager.scheduleTimeout = callback => { const timer = { callback, unref() {} }; timers.add(timer); return timer; };
+    f2.manager.cancelTimeout = timer => timers.delete(timer);
+    f2.manager.states.set('departed-member', { revision: 0, enabled: true });
+    f2.manager.noteUnavailable('sweep', Object.assign(new Error('DNS'), { code: 'EAI_AGAIN' }));
+    f2.client.rest.get = async () => { throw Object.assign(new Error('DNS'), { code: 'EAI_AGAIN' }); };
+    logs.length = 0;
+
+    const completed = await f2.manager.sweep({ startup: true });
+    assert.equal(completed, false);
+    assert.equal(f2.manager.startupPending, true);
+    assert.equal(f2.manager.states.has('departed-member'), true);
+    assert.equal(logs.some(text => /restored/i.test(text)), false);
+
+    // Case 3: direct stop() aborts an in-flight roster fetch without firing external signal.
+    const f3 = fixture();
+    let entered = false;
+    f3.rosterRest.get = () => {
+        entered = true;
+        return new Promise(() => {});
+    };
+    const sweepPromise = f3.manager.sweep();
+    while (!entered) await Promise.resolve();
+    f3.manager.stop();
+    assert.equal(await sweepPromise, false);
+    assert.equal(f3.manager.sweeping, false);
+    assert.equal(f3.controller.signal.aborted, false);
+});

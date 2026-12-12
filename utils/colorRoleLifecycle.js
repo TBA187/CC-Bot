@@ -44,7 +44,30 @@ class ColorRoleLifecycle {
         this.stopController = new AbortController();
         this.sweeping = false;
         this.rosterLoaded = false;
+        this.rosterLoadPromise = null;
         this.stopped = Boolean(signal?.aborted);
+        if (this.stopped) this.stopController.abort();
+    }
+
+    async ensureRosterLoaded(guild) {
+        if (this.stopped || !guild || guild.available === false || String(guild.id) !== String(this.guildId)) {
+            return null;
+        }
+        if (this.rosterLoaded) {
+            return guild.members.cache;
+        }
+        if (!this.rosterLoadPromise) {
+            this.rosterLoadPromise = (async () => {
+                const members = await this.fetchRoster(guild, { signal: this.stopController.signal });
+                if (!this.stopped) {
+                    this.rosterLoaded = true;
+                }
+                return members;
+            })().finally(() => {
+                this.rosterLoadPromise = null;
+            });
+        }
+        return this.rosterLoadPromise;
     }
 
     withMemberLock(memberId, work) {
@@ -69,7 +92,7 @@ class ColorRoleLifecycle {
     async deleteIfUnused(guild, memberId, { members = null, reason = null } = {}) {
         const targetMemberId = String(memberId);
         return this.withMemberLock(targetMemberId, async () => {
-            if (this.stopped || !guild || String(guild.id) !== String(this.guildId)) {
+            if (this.stopped || !guild || guild.available === false || String(guild.id) !== String(this.guildId)) {
                 return { status: 'stopped' };
             }
 
@@ -102,13 +125,8 @@ class ColorRoleLifecycle {
 
             let memberCollection = members;
             if (!memberCollection) {
-                if (!this.rosterLoaded) {
-                    memberCollection = await this.fetchRoster(guild, { signal: this.stopController.signal });
-                    if (this.stopped) return { status: 'stopped' };
-                    this.rosterLoaded = true;
-                } else {
-                    memberCollection = guild.members.cache;
-                }
+                memberCollection = await this.ensureRosterLoaded(guild);
+                if (!memberCollection || this.stopped) return { status: 'stopped' };
             }
 
             for (const member of memberCollection.values()) {
@@ -158,7 +176,7 @@ class ColorRoleLifecycle {
     }
 
     async handleRoleDeleted(role) {
-        if (this.stopped || !role?.guild || String(role.guild.id) !== String(this.guildId)) return;
+        if (this.stopped || !role?.guild || role.guild.available === false || String(role.guild.id) !== String(this.guildId)) return;
         const roleId = String(role.id);
         try {
             await this.withPresetLock(async () => {
@@ -190,7 +208,7 @@ class ColorRoleLifecycle {
     }
 
     async handleMemberRemove(member) {
-        if (this.stopped || !member?.guild || String(member.guild.id) !== String(this.guildId)) return;
+        if (this.stopped || !member?.guild || member.guild.available === false || String(member.guild.id) !== String(this.guildId)) return;
         try {
             if (!this.store.getCustomRoleId(member.id)) return;
             await this.deleteIfUnused(member.guild, member.id, {
@@ -210,7 +228,7 @@ class ColorRoleLifecycle {
     }
 
     async handleMemberUpdate(oldMember, newMember) {
-        if (this.stopped || !newMember?.guild || String(newMember.guild.id) !== String(this.guildId)) return;
+        if (this.stopped || !newMember?.guild || newMember.guild.available === false || String(newMember.guild.id) !== String(this.guildId)) return;
         try {
             const roleId = this.store.getCustomRoleId(newMember.id);
             if (!roleId) return;
@@ -238,7 +256,7 @@ class ColorRoleLifecycle {
         const finishActivity = this.activity.begin(`Color role cleanup${startup ? ' (startup)' : ''}`);
         try {
             const guild = this.client.guilds.cache.get(this.guildId);
-            if (!guild || !guild.available) return;
+            if (!guild || guild.available === false) return;
 
             const entries = this.store.getCustomEntries();
             if (!entries.length) {

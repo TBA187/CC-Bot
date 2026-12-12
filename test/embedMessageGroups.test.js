@@ -512,3 +512,48 @@ test('EmbedMessageGroupStore retains unconfirmed peers on transient failures and
     listenerClient.emit('threadDelete', { id: 'thread-1' });
     assert.equal(errors.length, 2);
 });
+
+test('deleteGroupPeers tracks inFlightDeletes per peer attempt so unattempted peers remain deletable', async t => {
+    const filePath = tempStorePath(t);
+    const store = new EmbedMessageGroupStore({ filePath });
+    assert.equal(store.consumeTriggeredDeletion, undefined);
+
+    store.registerGroup({
+        channelId: 'chan-slow',
+        primaryIds: ['s1', 's2', 's3']
+    });
+
+    let releaseFirstDelete;
+    const firstDeleteGate = new Promise(resolve => { releaseFirstDelete = resolve; });
+    const deleted = [];
+    const client = new EventEmitter();
+    const channel = {
+        id: 'chan-slow',
+        messages: {
+            async delete(id) {
+                if (id === 's2') {
+                    await firstDeleteGate;
+                }
+                deleted.push(id);
+            }
+        }
+    };
+    client.channels = { cache: new Map([[channel.id, channel]]) };
+
+    const cleanupPromise = store.deleteGroupPeers(client, 's1', { channel });
+    await new Promise(resolve => setImmediate(resolve));
+
+    // s2 is in-flight right now, while unattempted peer s3 is NOT blocked in inFlightDeletes.
+    assert.equal(store.inFlightDeletes.has('s2'), true);
+    assert.equal(store.inFlightDeletes.has('s3'), false);
+
+    // Concurrent deletion on s3 proceeds directly because s3 is not prematurely suppressed.
+    await store.deleteGroupPeers(client, 's3', { channel });
+    releaseFirstDelete();
+    await cleanupPromise;
+
+    assert.equal(store.inFlightDeletes.size, 0);
+    assert.equal(store.getGroupForMessage('s1'), null);
+    assert.equal(store.getGroupForMessage('s2'), null);
+    assert.equal(store.getGroupForMessage('s3'), null);
+});

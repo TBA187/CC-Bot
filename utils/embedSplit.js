@@ -164,7 +164,7 @@ function splitText(text, limit = FIELD_VALUE_LIMIT) {
     while (remaining.length > limit) {
         let cut = findCutIndex(remaining, limit);
         let head = remaining.slice(0, cut).replace(/[ \t\n]+$/g, '');
-        let fence = limit >= 9 ? scanOpenFence(head) : null;
+        let fence = limit >= 10 ? scanOpenFence(head) : null;
         if (fence && head.length + CLOSING_FENCE.length > limit) {
             cut = findCutIndex(remaining, limit - CLOSING_FENCE.length);
             head = remaining.slice(0, cut).replace(/[ \t\n]+$/g, '');
@@ -173,7 +173,12 @@ function splitText(text, limit = FIELD_VALUE_LIMIT) {
         if (!head) {
             cut = stepBackSurrogate(remaining, Math.min(limit, remaining.length));
             head = remaining.slice(0, cut);
-            fence = limit >= 9 ? scanOpenFence(head) : null;
+            fence = limit >= 10 ? scanOpenFence(head) : null;
+            if (fence && head.length + CLOSING_FENCE.length > limit) {
+                cut = stepBackSurrogate(remaining, Math.min(limit - CLOSING_FENCE.length, remaining.length));
+                head = remaining.slice(0, cut);
+                fence = scanOpenFence(head);
+            }
         }
 
         remaining = remaining.slice(cut).replace(/^[ \t]+/, '').replace(/^\n+/, '');
@@ -182,7 +187,7 @@ function splitText(text, limit = FIELD_VALUE_LIMIT) {
             if (closeMatch) {
                 remaining = remaining.slice(closeMatch[0].length);
             } else {
-                const reopen = fence.reopen.length + CLOSING_FENCE.length < limit ? fence.reopen : '```\n';
+                const reopen = fence.reopen.length + CLOSING_FENCE.length + 1 < limit ? fence.reopen : '```\n';
                 remaining = reopen + remaining;
             }
             head += CLOSING_FENCE;

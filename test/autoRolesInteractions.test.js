@@ -1041,7 +1041,10 @@ test('transient guild.roles.fetch errors preserve saved preset and custom role I
     assert.equal(h.store.getCustomRoleId(bob.id), null);
 });
 
-test('deleteCustomColorRole waits for ColorRoleLifecycle roster load before deleting unused roles', async t => {
+test('deleteCustomColorRole loads roster via ColorRoleLifecycle when needed and defers only when roster load fails', async t => {
+    const warnings = [];
+    t.mock.method(console, 'warn', (...args) => warnings.push(args));
+
     const h = createColorHarness(t);
     const client = new EventEmitter();
     client.isReady = () => true;
@@ -1065,35 +1068,53 @@ test('deleteCustomColorRole waits for ColorRoleLifecycle roster load before dele
 
     const controller = new AbortController();
     t.after(() => controller.abort());
+    let failRoster = true;
+    let rosterCalls = 0;
     const lifecycle = new ColorRoleLifecycle({
         client,
         guildId: h.guild.id,
         store: h.store,
         manageableRoleError: async () => null,
         signal: controller.signal,
-        fetchRoster: async () => fullRoster
+        fetchRoster: async () => {
+            rosterCalls += 1;
+            if (failRoster) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+            return fullRoster;
+        }
     });
     const options = { ...h.colorOptions, colorRoleLifecycle: lifecycle };
 
-    // Before rosterLoaded, switching to a preset removes Alice's role without deleting it.
-    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, options);
-    assert.equal(alice.roles.cache.has(aliceRoleId), false);
-    assert.equal(h.roles.has(aliceRoleId), true);
-    assert.equal(h.store.getCustomRoleId(alice.id), aliceRoleId);
-
-    // Clearing Carol before rosterLoaded removes Carol's role without deleting it either.
+    // When roster load fails on first Clear/switch, keep Carol's role safely in the store until roster can load.
     await handleAutoRoleButton(h.makeInteraction(carol, 'cc:auto_roles:color_roles:clear'), null, options);
     assert.equal(carol.roles.cache.has(carolRoleId), false);
     assert.equal(h.roles.has(carolRoleId), true);
     assert.equal(h.store.getCustomRoleId(carol.id), carolRoleId);
+    assert.equal(lifecycle.rosterLoaded, false);
 
-    // Once sweep loads the full roster, Bob keeps Alice's shared role while Carol's unused role is deleted.
-    await lifecycle.sweep();
+    // Once roster load works (even starting with 0 saved roles on startup), switching loads roster on demand:
+    // Alice's shared role (held by uncached Bob) is preserved, and unused Carol role deletes immediately after Clear/switch.
+    failRoster = false;
+    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, options);
     assert.equal(lifecycle.rosterLoaded, true);
+    assert.equal(alice.roles.cache.has(aliceRoleId), false);
     assert.equal(h.roles.has(aliceRoleId), true);
     assert.equal(h.store.getCustomRoleId(alice.id), aliceRoleId);
+
+    // Re-apply and clear Carol immediately deletes her unused role without waiting for the 10-minute sweep.
+    const dave = h.addMember('104', 'dave');
+    await handleAutoRoleButton(h.makeInteraction(dave, 'cc:auto_roles:color_roles:apply:solid:778899:none'), null, options);
+    const daveRoleId = h.store.getCustomRoleId(dave.id);
+    await handleAutoRoleButton(h.makeInteraction(dave, 'cc:auto_roles:color_roles:clear'), null, options);
+    assert.equal(h.roles.has(daveRoleId), false);
+    assert.equal(h.store.getCustomRoleId(dave.id), null);
+
+    // Scheduled sweep cleans up Carol's previously deferred role while keeping Alice's shared role.
+    await lifecycle.sweep();
+    assert.equal(h.roles.has(aliceRoleId), true);
     assert.equal(h.roles.has(carolRoleId), false);
     assert.equal(h.store.getCustomRoleId(carol.id), null);
+    assert.ok(rosterCalls >= 2);
+    assert.ok(warnings.some(args => String(args[0]).includes('Could not load member roster')));
 });
 
 test('ColorRoleLifecycle catches corrupt store errors cleanly and applyPresetColorRole/clear handle blocked roles', async t => {
@@ -1273,4 +1294,71 @@ test('AutoRoles forwards colorOptions on select/modal paths, rejects DMs and for
 
     assert.equal(ACTIVE_COLOR_PREVIEWS.has(`${h.guild.id}:${member.id}`), false);
     assert.equal(ACTIVE_COLOR_PREVIEWS.has(`${h.guild.id}:${bob.id}`), true);
+});
+
+test('guild.available === false preserves color roles, raw 50013 during cleanup keeps partial-success feedback, and invalid apply checks guild first', async t => {
+    const errors = [];
+    t.mock.method(console, 'error', (...args) => errors.push(args));
+
+    const h = createColorHarness(t);
+    const alice = h.addMember('101', 'alice');
+    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, h.colorOptions);
+    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    const customId = h.store.getCustomRoleId(alice.id);
+    const iceId = h.store.getPresetRoleId('ice');
+
+    // Simulate unavailable guild outage.
+    h.guild.available = false;
+    const lifecycle = new ColorRoleLifecycle({
+        client: new EventEmitter(),
+        guildId: h.guild.id,
+        store: h.store,
+        manageableRoleError: async () => null,
+        fetchRoster: async () => h.members
+    });
+    assert.deepEqual(await lifecycle.deleteIfUnused(h.guild, alice.id), { status: 'stopped' });
+    await lifecycle.handleRoleDeleted({ id: iceId, guild: h.guild });
+    assert.equal(h.store.getCustomRoleId(alice.id), customId);
+    assert.equal(h.store.getPresetRoleId('ice'), iceId);
+    assert.equal(await syncMemberColorRoleName(alice, alice.user, h.colorOptions), false);
+
+    for (const customIdAction of [
+        'cc:auto_roles:color_roles:apply:preset:ice:none',
+        'cc:auto_roles:color_roles:apply:solid:445566:none',
+        'cc:auto_roles:color_roles:clear'
+    ]) {
+        const i = h.makeInteraction(alice, customIdAction);
+        await handleAutoRoleButton(i, null, h.colorOptions);
+        assert.match(i.replies.at(-1)[1].content, /Try again shortly/);
+    }
+    assert.equal(h.store.getCustomRoleId(alice.id), customId);
+    h.guild.available = true;
+
+    // Invalid apply custom ID in foreign guild or DM reports server-only message first.
+    for (const badGuild of [null, { id: '999999999999999999' }]) {
+        const invalidApply = h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:solid:invalidhex:none');
+        invalidApply.guild = badGuild;
+        invalidApply.guildId = badGuild?.id ?? null;
+        await handleAutoRoleButton(invalidApply, null, h.colorOptions);
+        assert.match(invalidApply.replies.at(-1)[1].content, /only works inside the server/);
+    }
+
+    // Raw 50013 during old-role removal or custom-role delete returns partial-success warning without console.error.
+    const iceRole = h.roles.get(iceId);
+    alice.roles.cache.set(iceId, iceRole);
+    const originalRemove = alice.roles.remove;
+    alice.roles.remove = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    const presetPartial = h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:preset:rose:none');
+    await handleAutoRoleButton(presetPartial, null, h.colorOptions);
+    assert.match(presetPartial.replies.at(-1)[1].content, /You have been assigned the/);
+    assert.match(presetPartial.replies.at(-1)[1].content, /previous color role could not be removed/);
+
+    alice.roles.remove = originalRemove;
+    const customRole = h.roles.get(customId);
+    customRole.delete = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013 }); };
+    const clearPartial = h.makeInteraction(alice, 'cc:auto_roles:color_roles:clear');
+    await handleAutoRoleButton(clearPartial, null, h.colorOptions);
+    assert.match(clearPartial.replies.at(-1)[1].content, /custom role could not be deleted/);
+    assert.equal(errors.length, 0);
 });

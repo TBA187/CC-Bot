@@ -47,7 +47,9 @@ class ServerTagRoleManager {
         this.networkFailures = new Set();
         this.networkUnavailable = false;
         this.sweeping = false;
+        this.startupPending = false;
         this.stopped = Boolean(signal?.aborted);
+        if (this.stopped) this.stopController.abort();
     }
 
     current(member, state, revision) {
@@ -85,7 +87,7 @@ class ServerTagRoleManager {
             this.retryTimer = null;
             if (this.stopped) return;
             if (this.sweeping) this.retryVerification();
-            else void this.sweep();
+            else void this.sweep({ startup: this.startupPending });
         }, this.retryDelayMs);
         this.retryTimer?.unref?.();
     }
@@ -243,49 +245,60 @@ class ServerTagRoleManager {
         this.networkFailures.delete(member.id);
     }
 
-    async sweep({ startup = false } = {}) {
-        if (this.stopped || this.sweeping) return;
+    async sweep({ startup = this.startupPending } = {}) {
+        if (this.stopped) return false;
+        if (startup) this.startupPending = true;
+        if (this.sweeping) return false;
         this.sweeping = true;
         const finishActivity = this.activity.begin(`CC server-tag verification${startup ? ' (startup)' : ''}`);
         try {
             const guild = this.client.guilds.cache.get(this.guildId);
-            if (!guild || !guild.available) return;
+            if (!guild || !guild.available) {
+                if (startup) this.retryVerification();
+                return false;
+            }
             await this.editableRole(guild);
             const rosterAt = this.now();
-            const members = await fetchGuildMemberRoster(guild, { signal: this.signal });
-            if (this.stopped) return;
+            const members = await fetchGuildMemberRoster(guild, { signal: this.stopController.signal });
+            if (this.stopped) return false;
+            let incomplete = false;
             for (const member of members.values()) {
-                if (this.stopped) break;
+                if (this.stopped) { incomplete = true; break; }
                 // Roster pages carry each user's primary guild, so most members need no
                 // user lookup. An omitted field stays unknown and falls back to one.
                 const rosterTag = serverTagStatus(rosterUserPrimaryGuild(members, member.id), this.guildId);
                 const result = await this.request(member, { source: startup ? 'startup' : 'periodic', announce: !startup,
                     rosterTag, rosterAt });
                 // One failed lookup is enough to defer a sweep during an outage.
-                if (result.status === 'unavailable') break;
+                if (result.status === 'unavailable') { incomplete = true; break; }
                 // Pace only members whose check may have sent a lookup or a role edit.
                 if (this.spacingMs && !this.stopped && (rosterTag === undefined || result.status !== 'compliant')) {
                     await this.pause(this.spacingMs, this.stopController.signal);
                 }
             }
+            if (incomplete || this.stopped) return false;
+            this.startupPending = false;
             for (const id of this.states.keys()) if (!members.has(id) && !this.pending.has(id)) {
                 this.states.delete(id); this.networkFailures.delete(id);
             }
             this.noteVerified('sweep');
+            return true;
         } catch (error) {
             if (!this.stopped) {
                 if (isTransientDiscordError(error)) { this.noteUnavailable('sweep', error); this.retryVerification(); }
                 else this.reportIssue(error.code || 'CC_TAG_SWEEP', error);
             }
+            return false;
         } finally { this.sweeping = false; finishActivity(); }
     }
 
     start() {
         if (this.stopped || this.timer) return;
+        this.startupPending = true;
         const initialize = () => { if (!this.stopped) void this.sweep({ startup: true }); };
         if (this.client.isReady()) initialize();
         else this.client.once(Events.ClientReady, initialize);
-        this.timer = this.schedule(() => { void this.sweep(); }, this.intervalMs);
+        this.timer = this.schedule(() => { void this.sweep({ startup: this.startupPending }); }, this.intervalMs);
         this.timer.unref?.();
         this.signal?.addEventListener('abort', () => this.stop(), { once: true });
     }

@@ -361,3 +361,22 @@ test('fitsOneMessage and splitEmbed guard oversized title, author.name, and foot
     assert.equal(json.footer.text.length, FOOTER_TEXT_LIMIT);
     assert.ok(json.footer.text.endsWith('…'));
 });
+
+test('splitText !head fallback with an open code fence stays within limit', () => {
+    const spacedFence = `${' '.repeat(17)}\`\`\`${'A'.repeat(50)}`;
+    const spacedParts = splitText(spacedFence, 20);
+    assert.ok(spacedParts.length > 1);
+    assert.ok(spacedParts.every(part => part.length <= 20));
+    assert.ok(spacedParts.slice(0, -1).every(part => (part.match(/```/g) || []).length % 2 === 0));
+
+    const closedFence = `${' '.repeat(17)}\`\`\`${'A'.repeat(30)}\n\`\`\``;
+    const closedParts = splitText(closedFence, 20);
+    assert.ok(closedParts.length > 1);
+    assert.ok(closedParts.every(part => part.length <= 20));
+    assert.ok(closedParts.every(part => (part.match(/```/g) || []).length % 2 === 0));
+
+    const narrowFence = `\`\`\`\n${'🎉'.repeat(10)}`;
+    const narrowParts = splitText(narrowFence, 9);
+    assert.ok(narrowParts.length > 1);
+    assert.ok(narrowParts.every(part => part.length <= 9));
+});

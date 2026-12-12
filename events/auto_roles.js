@@ -1133,6 +1133,11 @@ function isColorRoleGuild(guild, ctx) {
 }
 
 
+function isGuildAvailable(guild) {
+    return Boolean(guild) && guild.available !== false;
+}
+
+
 async function fetchRoleById(guild, roleId) {
     if (!roleId) return null;
     const cached = guild.roles.cache.get(roleId);
@@ -1327,8 +1332,13 @@ function roleHasProtectedPermissions(role) {
 }
 
 
-function hasOtherRoleHolder(guild, roleId, memberId) {
+function hasOtherRoleHolder(guild, roleId, memberId, extraMembers = null) {
     const targetMemberId = String(memberId);
+    for (const holder of extraMembers?.values?.() ?? []) {
+        if (String(holder.id) !== targetMemberId && holder.roles?.cache?.has(roleId)) {
+            return true;
+        }
+    }
     for (const holder of guild.members?.cache?.values?.() ?? []) {
         if (String(holder.id) !== targetMemberId && holder.roles?.cache?.has(roleId)) {
             return true;
@@ -1339,13 +1349,16 @@ function hasOtherRoleHolder(guild, roleId, memberId) {
 
 
 async function getSavedPersonalColorRole(guild, memberId, store) {
+    if (!isGuildAvailable(guild)) return null;
     const roleId = store.getCustomRoleId(memberId);
     if (!roleId) return null;
     if (isPresetColorRole(roleId, store)) return null;
 
     const role = await fetchRoleById(guild, roleId);
     if (role === null) {
-        store.setCustomRoleId(memberId, null);
+        if (isGuildAvailable(guild)) {
+            store.setCustomRoleId(memberId, null);
+        }
         return null;
     }
 
@@ -1397,6 +1410,9 @@ async function findMatchingPresetRole(guild, preset, presetStyle, store) {
 async function resolveOrCreatePresetRole(guild, preset, ctx) {
     const presetStyle = presetToStyle(preset);
     return runWithPresetLock(ctx, async () => {
+        if (!isGuildAvailable(guild)) {
+            return { error: 'Role update failed. Try again shortly.' };
+        }
         const savedId = ctx.store.getPresetRoleId(preset.id);
         if (savedId) {
             const saved = await fetchRoleById(guild, savedId);
@@ -1439,7 +1455,7 @@ async function resolveOrCreatePresetRole(guild, preset, ctx) {
 async function deleteCustomColorRole(guild, role, user, ctxOrStore = resolveColorContext()) {
     const ctx = ctxOrStore?.store ? ctxOrStore : { store: ctxOrStore, lifecycle: null };
     const { store, lifecycle } = ctx;
-    if (role === null || isPresetColorRole(role, store)) {
+    if (!isGuildAvailable(guild) || role === null || isPresetColorRole(role, store)) {
         return false;
     }
 
@@ -1452,11 +1468,23 @@ async function deleteCustomColorRole(guild, role, user, ctxOrStore = resolveColo
         return false;
     }
 
+    let rosterMembers = null;
     if (lifecycle && !lifecycle.rosterLoaded) {
-        return false;
+        if (typeof lifecycle.ensureRosterLoaded !== 'function') {
+            return false;
+        }
+        try {
+            rosterMembers = await lifecycle.ensureRosterLoaded(guild);
+        } catch (err) {
+            console.warn('[CC LOG] Could not load member roster before deleting custom color role:', err);
+            return false;
+        }
+        if (!lifecycle.rosterLoaded || !rosterMembers) {
+            return false;
+        }
     }
 
-    if (hasOtherRoleHolder(guild, role.id, user.id)) {
+    if (hasOtherRoleHolder(guild, role.id, user.id, rosterMembers)) {
         return false;
     }
 
@@ -1470,6 +1498,12 @@ async function deleteCustomColorRole(guild, role, user, ctxOrStore = resolveColo
     try {
         await role.delete(`Delete removed custom color role for ${user.tag ?? user.username} (${user.id})`);
     } catch (error) {
+        if (discordErrorCode(error) === 50013) {
+            const err = new Error('Role update blocked. Check bot permissions and role order.');
+            err.code = 'CUSTOM_COLOR_ROLE_DELETE_BLOCKED';
+            err.cause = error;
+            throw err;
+        }
         if (discordErrorCode(error) !== 10011) throw error;
     }
     store.setCustomRoleId(user.id, null);
@@ -1479,7 +1513,7 @@ async function deleteCustomColorRole(guild, role, user, ctxOrStore = resolveColo
 
 async function syncMemberColorRoleName(member, user = member.user, colorOptions = null) {
     const ctx = resolveColorContext(colorOptions);
-    if (!isColorRoleGuild(member?.guild, ctx)) {
+    if (!isColorRoleGuild(member?.guild, ctx) || !isGuildAvailable(member.guild)) {
         return false;
     }
     return runWithMemberLock(ctx, member.id, async () => {
@@ -1529,8 +1563,22 @@ async function removeActiveColorRoles(member, user, exceptRoleId = null, auditRe
     }
 
     if (uniqueRolesToRemove.length > 0) {
-        for (const roleToRemove of uniqueRolesToRemove) await member.roles.remove(roleToRemove.id,
-            auditReason || `Remove previous color roles for ${user.tag ?? user.username} (${user.id})`);
+        try {
+            for (const roleToRemove of uniqueRolesToRemove) {
+                await member.roles.remove(
+                    roleToRemove.id,
+                    auditReason || `Remove previous color roles for ${user.tag ?? user.username} (${user.id})`
+                );
+            }
+        } catch (err) {
+            if (discordErrorCode(err) === 50013) {
+                const blocked = new Error('Role update blocked. Check bot permissions and role order.');
+                blocked.code = 'COLOR_ROLE_MANAGE_BLOCKED';
+                blocked.cause = err;
+                throw blocked;
+            }
+            throw err;
+        }
     }
 
     if (shouldDeleteCustomRole) {
@@ -1545,6 +1593,11 @@ async function applyPresetColorRole(interaction, presetId, colorOptions = null) 
     const ctx = resolveColorContext(colorOptions);
     if (!interaction.guild || !isColorRoleGuild(interaction.guild, ctx)) {
         await editPreviewFeedback(interaction, 'This panel only works inside the server.');
+        return;
+    }
+
+    if (!isGuildAvailable(interaction.guild)) {
+        await editPreviewFeedback(interaction, 'Role update failed. Try again shortly.');
         return;
     }
 
@@ -1629,6 +1682,11 @@ async function applyCustomColorRole(interaction, style, colorOptions = null) {
     const ctx = resolveColorContext(colorOptions);
     if (!interaction.guild || !isColorRoleGuild(interaction.guild, ctx)) {
         await editPreviewFeedback(interaction, 'This panel only works inside the server.');
+        return;
+    }
+
+    if (!isGuildAvailable(interaction.guild)) {
+        await editPreviewFeedback(interaction, 'Role update failed. Try again shortly.');
         return;
     }
 
@@ -1739,6 +1797,11 @@ async function clearMemberColorRole(interaction, colorOptions = null) {
     const ctx = resolveColorContext(colorOptions);
     if (!interaction.guild || !isColorRoleGuild(interaction.guild, ctx)) {
         await sendHiddenFeedback(interaction, 'This panel only works inside the server.');
+        return;
+    }
+
+    if (!isGuildAvailable(interaction.guild)) {
+        await sendHiddenFeedback(interaction, 'Role update failed. Try again shortly.');
         return;
     }
 
@@ -2337,6 +2400,11 @@ async function handleColorRoleButton(interaction, action, args, colorOptions = n
     }
 
     if (action === 'apply') {
+        if (!isColorRoleGuild(interaction.guild, ctx)) {
+            await deferPreviewUpdate(interaction);
+            await editPreviewFeedback(interaction, 'This panel only works inside the server.');
+            return true;
+        }
         const style = parseApplyStyle(args);
         if (style === null) {
             await deferPreviewUpdate(interaction);

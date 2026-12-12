@@ -69,6 +69,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
         './utils/memberAuditHistory.js': { MemberAuditHistory: FakeMemberHistory },
         './utils/serverTagWelcomes.js': { ServerTagWelcomeLog: class {} },
         './utils/colorRoleStore.js': { ColorRoleStore: class {} },
+        './utils/embedMessageGroups.js': { EmbedMessageGroupStore: class {} },
         './commands/pvp-king/utils/pvpKingStorage.js': FakeStore,
         './commands/pvp-king/utils/pvpChallengeText.js': { PvpChallengeText: class {} },
         './events/giveaways.js': { createGiveawayStore: () => new FakeStore() },

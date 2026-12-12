@@ -27,6 +27,7 @@ const { RuntimeHealth } = require('../utils/runtimeHealth.js');
 const { MemberAuditHistory } = require('../utils/memberAuditHistory.js');
 const { ServerTagWelcomeLog } = require('../utils/serverTagWelcomes.js');
 const { ColorRoleStore } = require('../utils/colorRoleStore.js');
+const { EmbedMessageGroupStore } = require('../utils/embedMessageGroups.js');
 const { sharedOcrWorkerPool } = require('../utils/runtimeMemoryOcr.js');
 const { XpStore } = require('../utils/xpStore.js');
 const { configureXpRecovery } = require('../utils/xpEngine.js');
@@ -72,6 +73,8 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         filePath: path.join(rootPath, 'data', 'member-audit-history.json') });
     const ccTagWelcomes = new ServerTagWelcomeLog({ filePath: path.join(rootPath, 'data', 'cc_tag_welcomes.json') });
     const colorRoleStore = new ColorRoleStore({ filePath: path.join(rootPath, 'data', 'color_roles.json') });
+    const embedMessageGroups = new EmbedMessageGroupStore({ filePath: path.join(rootPath, 'data', 'embed_message_groups.json') });
+    client.embedMessageGroups = embedMessageGroups;
 
     const guildSettings = new GuildSettingsStore({ db, guildId, signal: lifecycle.signal, storageMode: processObject.env.STORAGE_MODE,
         filePath: path.join(rootPath, 'data', 'guild_settings.json') });
@@ -135,6 +138,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         ccRoleID,
         ccTagWelcomes,
         colorRoleStore,
+        embedMessageGroups,
         colorRoleAnchorID: appConfig.colorRoleAnchorID,
         customColorRoleAnchorID: appConfig.customColorRoleAnchorID,
         botChannelID,
@@ -182,7 +186,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         token, clientId, client, commandConfig, commandMap, guildSettings, botDiagnostics,
         interactionDiagnostics, discordTransport, runtimeHealth, memberHistory, xpStore,
         pvpKingStores, notificationStore, giveawayStore, guildApplicationMonitor, tbaForumShopMonitor, auctionMonitor,
-        scoutServers, scoutServerSettings, scoutAuditLogger });
+        scoutServers, scoutServerSettings, scoutAuditLogger, embedMessageGroups });
 }
 
 module.exports = { createBotApplication };

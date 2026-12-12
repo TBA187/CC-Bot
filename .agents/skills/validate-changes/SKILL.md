@@ -53,6 +53,7 @@ Map each changed file to its tests. With Node 22+, `node --test` expands quoted 
 | `utils/discordDiagnostics.js`, `utils/diagnosticIncidents.js`, or any changed log message | `test/discordDiagnostics.test.js` |
 | `db/` | `test/databaseHealthTracker.test.js test/databaseShutdown.test.js`, plus the tests of affected stores |
 | `utils/discordTransport.js`, `utils/interactionCallbackRecovery.js`, `utils/interactionDiagnostics.js`, `utils/interactionLoading.js` | `test/discordTransport.test.js test/interactionCallbackRecovery.test.js test/interactionDiagnostics.test.js test/interactionLoading.test.js` |
+| `utils/embedSplit.js`, `utils/embedMessageGroups.js`, `events/embedMessageGroups.js` | `test/embedSplit.test.js test/embedMessageGroups.test.js "test/guildApplication*.test.js" "test/guildForum*.test.js" "test/tbaForumShop*.test.js" test/loggingReliability.test.js test/messageCreateWrite.test.js` |
 | `utils/runtimeLogging.js`, `utils/logFiles.js` | `test/runtimeLogging.test.js test/logFiles.test.js test/loggingReliability.test.js` |
 | Other shared helpers in `utils/` | tests for every caller of the changed helper, found with a reference search |
 

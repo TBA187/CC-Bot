@@ -55,6 +55,7 @@ class GuildForumPostNotifier {
         this.ownerId = String(options.ownerID || options.ownerId || '');
         this.botTimezone = options.botTimezone || 'Etc/UTC';
         this.topicUrl = options.topicUrl || TOPIC_URL;
+        this.messageGroupStore = options.messageGroupStore || null;
     }
 
     async getOfficerChannel() {
@@ -123,7 +124,8 @@ class GuildForumPostNotifier {
             embed: this.embed(record),
             components: [feedbackButton(record.postId)],
             files: [logoFile()],
-            allowedMentions: { parse: [], users: [this.ownerId] }
+            allowedMentions: { parse: [], users: [this.ownerId] },
+            messageGroupStore: this.messageGroupStore || this.client?.embedMessageGroups || null
         });
         record.notificationStatus = 'non_application_alert_sent';
         record.notifiedAt = new Date().toISOString();

@@ -86,6 +86,11 @@ class GuildApplicationNotifier {
         this.topicUrl = options.topicUrl || TOPIC_URL;
         this.botTimezone = options.botTimezone || 'Etc/UTC';
         this.clock = options.clock || (() => new Date());
+        this.messageGroupStore = options.messageGroupStore || null;
+    }
+
+    groupStore() {
+        return this.messageGroupStore || this.client?.embedMessageGroups || null;
     }
 
     async getTextChannel(channelId, label) {
@@ -177,19 +182,21 @@ class GuildApplicationNotifier {
 
     async sendRemainingAttachments(officerMessage, downloadedImages) {
         const remainingImages = (downloadedImages || []).slice(1);
+        const replies = [];
         for (let index = 0; index < remainingImages.length; index += ADDITIONAL_IMAGE_BATCH_LIMIT) {
             const batch = remainingImages.slice(index, index + ADDITIONAL_IMAGE_BATCH_LIMIT);
             const files = batch
                 .filter(image => image.buffer)
                 .map(image => ({ attachment: image.buffer, name: image.name }));
             const publicUrls = batch.filter(image => !image.buffer && image.url).map(image => image.url);
-            await officerMessage.reply({
+            replies.push(await officerMessage.reply({
                 content: `**Additional Images:**${publicUrls.length ? `\n${publicUrls.join('\n')}` : ''}`,
                 files,
                 allowedMentions: { parse: [] },
                 failIfNotExists: false
-            });
+            }));
         }
+        return replies;
     }
 
     async fetchExistingMessage(channel, messageId) {
@@ -225,6 +232,9 @@ class GuildApplicationNotifier {
     async notify(record, options = {}) {
         const officerChannel = await this.getTextChannel(this.officerChannelId, 'Officer');
         let officerMessage = await this.fetchExistingMessage(officerChannel, record.officerMessageId);
+        if (record.officerMessageId && !officerMessage) {
+            await this.groupStore()?.deleteGroupPeers(this.client, record.officerMessageId, { channel: officerChannel });
+        }
         if (!officerMessage) {
             officerMessage = await this.findRecoveredMessage(
                 officerChannel,
@@ -249,14 +259,22 @@ class GuildApplicationNotifier {
                 content: this.initialOfficerContent(record),
                 embed: visualPayload.embed,
                 files: visualPayload.files,
-                allowedMentions: { parse: [], roles: [this.officerRoleId] }
+                allowedMentions: { parse: [], roles: [this.officerRoleId] },
+                messageGroupStore: this.groupStore()
             });
             officerMessage = sentMessages[0];
             record.officerMessageId = officerMessage.id;
             record.officerMessageUrl = messageUrl(this.guildId, officerChannel.id, officerMessage.id);
             record.notificationStatus = 'officer_sent';
             if (options.onOfficerMessage) await options.onOfficerMessage(record);
-            await this.sendRemainingAttachments(sentMessages.at(-1), options.downloadedImages);
+            const extraReplies = await this.sendRemainingAttachments(sentMessages.at(-1), options.downloadedImages);
+            if (extraReplies.length) {
+                this.groupStore()?.attachChildren(
+                    sentMessages[0]?.id,
+                    officerChannel.id,
+                    extraReplies.map(reply => reply?.id).filter(Boolean)
+                );
+            }
         }
 
         if (!record.ign || record.ignConfidence < 0.78) {

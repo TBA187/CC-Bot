@@ -2,7 +2,7 @@
 
 // Splits oversized embed text and embeds across continuation fields, embeds, and messages within Discord's limits.
 const path = require('node:path');
-const { EmbedBuilder, embedLength } = require('discord.js');
+const { ChannelType, EmbedBuilder, embedLength } = require('discord.js');
 
 const FIELD_NAME_LIMIT = 256;
 const FIELD_VALUE_LIMIT = 1024;
@@ -364,6 +364,24 @@ function resolveMessages(options) {
     return [[]];
 }
 
+function isDmTarget(target, firstSent) {
+    return typeof target?.createDM === 'function'
+        || target?.dmChannel !== undefined
+        || target?.type === ChannelType.DM
+        || firstSent?.channel?.type === ChannelType.DM;
+}
+
+function recordSentMessageGroup(target, sent, options = {}) {
+    if (sent.length <= 1 || isDmTarget(target, sent[0])) return;
+    const store = options.messageGroupStore ?? target?.client?.embedMessageGroups ?? sent[0]?.client?.embedMessageGroups ?? null;
+    if (!store || typeof store.registerGroup !== 'function') return;
+    const channelId = sent[0]?.channelId || sent[0]?.channel?.id || target?.id;
+    const primaryIds = sent.map(message => message?.id).filter(Boolean);
+    if (channelId && primaryIds.length > 1) {
+        store.registerGroup({ channelId, primaryIds });
+    }
+}
+
 async function sendEmbedMessages(target, options = {}) {
     const messages = resolveMessages(options);
     if (messages.length === 1) {
@@ -424,6 +442,7 @@ async function sendEmbedMessages(target, options = {}) {
         }
         throw error;
     }
+    recordSentMessageGroup(target, sent, options);
     return sent;
 }
 

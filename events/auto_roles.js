@@ -628,22 +628,35 @@ function colorPreviewKey(interaction) {
 }
 
 
+function pruneExpiredColorPreviews(now = Date.now()) {
+    for (const [key, entry] of ACTIVE_COLOR_PREVIEWS) {
+        if (now - entry.createdAt > COLOR_PREVIEW_MAX_AGE_MS) {
+            ACTIVE_COLOR_PREVIEWS.delete(key);
+        }
+    }
+}
+
+
 async function deletePreviousColorPreview(interaction) {
+    const now = Date.now();
+    pruneExpiredColorPreviews(now);
     const key = colorPreviewKey(interaction);
     const previous = ACTIVE_COLOR_PREVIEWS.get(key);
     if (!previous) return;
 
     ACTIVE_COLOR_PREVIEWS.delete(key);
-    if (Date.now() - previous.createdAt > COLOR_PREVIEW_MAX_AGE_MS) return;
+    if (now - previous.createdAt > COLOR_PREVIEW_MAX_AGE_MS) return;
 
     await previous.cleanup().catch(() => { });
 }
 
 
 function rememberColorPreview(interaction, cleanup) {
+    const now = Date.now();
+    pruneExpiredColorPreviews(now);
     ACTIVE_COLOR_PREVIEWS.set(colorPreviewKey(interaction), {
         cleanup,
-        createdAt: Date.now()
+        createdAt: now
     });
 }
 
@@ -1015,10 +1028,16 @@ async function dismissHiddenPreview(interaction) {
 }
 
 
-async function sendColorPreview(interaction, style, source = null) {
-    if (isGradientStyle(style) && interaction.guild && !hasEnhancedRoleColors(interaction.guild)) {
+async function sendColorPreview(interaction, style, source = null, colorOptions = null) {
+    const ctx = resolveColorContext(colorOptions);
+    if (!isColorRoleGuild(interaction.guild, ctx)) {
+        await sendHiddenFeedback(interaction, 'This panel only works inside the server.');
+        return false;
+    }
+
+    if (isGradientStyle(style) && !hasEnhancedRoleColors(interaction.guild)) {
         await sendHiddenFeedback(interaction, '### ❌ Gradient colors are not available on this server.');
-        return;
+        return false;
     }
 
     // Removing the previous preview and rendering the PNG can both take time.
@@ -1042,17 +1061,18 @@ async function sendColorPreview(interaction, style, source = null) {
     if (interaction.deferred) {
         await interaction.editReply(payload);
         rememberColorPreview(interaction, () => interaction.deleteReply());
-        return;
+        return true;
     }
 
     if (interaction.replied) {
         const message = await interaction.followUp(payload);
         rememberColorPreview(interaction, () => interaction.webhook.deleteMessage(message.id));
-        return;
+        return true;
     }
 
     await interaction.reply(payload);
     rememberColorPreview(interaction, () => interaction.deleteReply());
+    return true;
 }
 
 
@@ -2235,12 +2255,12 @@ async function handleAutoRoleButton(interaction, serverSettings = null, colorOpt
 }
 
 
-async function handleAutoRoleSelect(interaction) {
+async function handleAutoRoleSelect(interaction, colorOptions = null) {
     if (!interaction.customId.startsWith(`${CUSTOM_ID_PREFIX}:`)) return false;
 
     const [, , panelKey, componentType, ...args] = interaction.customId.split(':');
     if (panelKey === 'color_roles') {
-        return handleColorRoleSelect(interaction, componentType, args);
+        return handleColorRoleSelect(interaction, componentType, args, colorOptions);
     }
 
     if (componentType !== 'select') return false;
@@ -2260,6 +2280,12 @@ async function handleAutoRoleSelect(interaction) {
 
 
 async function handleColorRoleButton(interaction, action, args, colorOptions = null) {
+    const ctx = resolveColorContext(colorOptions);
+    if (['page', 'modal', 'random', 'dismiss'].includes(action) && !isColorRoleGuild(interaction.guild, ctx)) {
+        await sendHiddenFeedback(interaction, 'This panel only works inside the server.');
+        return true;
+    }
+
     if (action === 'page') {
         const page = Number(args[0]) || 0;
         await interaction.update({
@@ -2278,7 +2304,7 @@ async function handleColorRoleButton(interaction, action, args, colorOptions = n
         }
 
         if (modalType === 'gradient') {
-            if (interaction.guild && !hasEnhancedRoleColors(interaction.guild)) {
+            if (!hasEnhancedRoleColors(interaction.guild)) {
                 await interaction.reply({
                     content: '### ❌ Gradient colors are not available on this server.',
                     flags: MessageFlags.Ephemeral
@@ -2296,14 +2322,16 @@ async function handleColorRoleButton(interaction, action, args, colorOptions = n
         const [randomType] = args;
         const source = getColorPanelSourceFromInteraction(interaction);
         if (randomType === 'solid') {
-            await sendColorPreview(interaction, getRandomSolidStyle(), source);
-            await refreshColorRolePanelMessage(interaction.message, source?.page);
+            if (await sendColorPreview(interaction, getRandomSolidStyle(), source, colorOptions)) {
+                await refreshColorRolePanelMessage(interaction.message, source?.page);
+            }
             return true;
         }
 
         if (randomType === 'gradient') {
-            await sendColorPreview(interaction, getRandomGradientStyle(), source);
-            await refreshColorRolePanelMessage(interaction.message, source?.page);
+            if (await sendColorPreview(interaction, getRandomGradientStyle(), source, colorOptions)) {
+                await refreshColorRolePanelMessage(interaction.message, source?.page);
+            }
             return true;
         }
     }
@@ -2338,8 +2366,14 @@ async function handleColorRoleButton(interaction, action, args, colorOptions = n
 }
 
 
-async function handleColorRoleSelect(interaction, componentType, args) {
+async function handleColorRoleSelect(interaction, componentType, args, colorOptions = null) {
     if (componentType !== 'select') return false;
+
+    const ctx = resolveColorContext(colorOptions);
+    if (!isColorRoleGuild(interaction.guild, ctx)) {
+        await sendHiddenFeedback(interaction, 'This panel only works inside the server.');
+        return true;
+    }
 
     const [pageRaw] = args;
     const preset = getPresetById(interaction.values[0]);
@@ -2353,14 +2387,21 @@ async function handleColorRoleSelect(interaction, componentType, args) {
 
     const page = Number(pageRaw) || COLOR_ROLE_PANEL_PAGE;
     const source = getColorPanelSourceFromInteraction(interaction, page);
-    await sendColorPreview(interaction, presetToStyle(preset), source);
-    await refreshColorRolePanelMessage(interaction.message, page);
+    if (await sendColorPreview(interaction, presetToStyle(preset), source, colorOptions)) {
+        await refreshColorRolePanelMessage(interaction.message, page);
+    }
     return true;
 }
 
 
-async function handleAutoRoleModal(interaction) {
+async function handleAutoRoleModal(interaction, colorOptions = null) {
     if (!interaction.customId.startsWith(`${CUSTOM_ID_PREFIX}:color_roles:modal_submit:`)) return false;
+
+    const ctx = resolveColorContext(colorOptions);
+    if (!isColorRoleGuild(interaction.guild, ctx)) {
+        await sendHiddenFeedback(interaction, 'This panel only works inside the server.');
+        return true;
+    }
 
     const [, , , , modalType, ...sourceParts] = interaction.customId.split(':');
     const source = parseColorPanelSource(sourceParts);
@@ -2375,12 +2416,12 @@ async function handleAutoRoleModal(interaction) {
             return true;
         }
 
-        await sendColorPreview(interaction, customStyle('solid', color), source);
+        await sendColorPreview(interaction, customStyle('solid', color), source, colorOptions);
         return true;
     }
 
     if (modalType === 'gradient') {
-        if (interaction.guild && !hasEnhancedRoleColors(interaction.guild)) {
+        if (!hasEnhancedRoleColors(interaction.guild)) {
             await interaction.reply({
                 content: '### ❌ Gradient colors are not available on this server.',
                 flags: MessageFlags.Ephemeral
@@ -2398,7 +2439,7 @@ async function handleAutoRoleModal(interaction) {
             return true;
         }
 
-        await sendColorPreview(interaction, customStyle('gradient', startColor, endColor), source);
+        await sendColorPreview(interaction, customStyle('gradient', startColor, endColor), source, colorOptions);
         return true;
     }
 
@@ -2456,6 +2497,7 @@ module.exports = {
     handleAutoRoleModal,
     handleAutoRoleSelect,
     isPresetColorRole,
+    ACTIVE_COLOR_PREVIEWS,
     COLOR_ROLE_PRESETS,
     syncMemberColorRoleName,
     sendAutoRolePanel,

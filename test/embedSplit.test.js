@@ -4,12 +4,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, embedLength } = require('discord.js');
 const {
+    AUTHOR_NAME_LIMIT,
     DESCRIPTION_LIMIT,
     EMBEDS_PER_MESSAGE,
     FIELDS_PER_EMBED,
     FIELD_NAME_LIMIT,
     FIELD_VALUE_LIMIT,
+    FOOTER_TEXT_LIMIT,
     MESSAGE_EMBED_TEXT_LIMIT,
+    TITLE_LIMIT,
     addSplitField,
     continuedFieldName,
     fitsOneMessage,
@@ -291,4 +294,70 @@ test('sendEmbedMessages puts content first, components and referenced files prop
     );
     assert.equal(created.length, 1);
     assert.equal(created[0].deleted, true);
+});
+
+test('sendEmbedMessages forwards nonce and enforceNonce on multi-message sends with deterministic part nonces', async () => {
+    const sentPayloads = [];
+    const channel = {
+        async send(payload) {
+            sentPayloads.push(payload);
+            return { id: `m-${sentPayloads.length}`, payload };
+        }
+    };
+    const embed = new EmbedBuilder().setTitle('Large');
+    for (let i = 0; i < 12; i++) embed.addFields({ name: `F${i}`, value: 'Word '.repeat(180) });
+
+    await sendEmbedMessages(channel, { embed, nonce: 'post-42', enforceNonce: true });
+
+    assert.ok(sentPayloads.length > 1);
+    assert.equal(sentPayloads[0].nonce, 'post-42');
+    assert.equal(sentPayloads[0].enforceNonce, true);
+    const seen = new Set([sentPayloads[0].nonce]);
+    for (const payload of sentPayloads.slice(1)) {
+        assert.equal(payload.enforceNonce, true);
+        assert.equal(typeof payload.nonce, 'string');
+        assert.ok(payload.nonce.length > 0 && payload.nonce.length <= 25);
+        assert.equal(seen.has(payload.nonce), false);
+        seen.add(payload.nonce);
+    }
+
+    const repeatPayloads = [];
+    const repeatChannel = {
+        async send(payload) {
+            repeatPayloads.push(payload);
+            return { id: `r-${repeatPayloads.length}`, payload };
+        }
+    };
+    await sendEmbedMessages(repeatChannel, { embed, nonce: 'post-42', enforceNonce: true });
+    assert.deepEqual(
+        repeatPayloads.map(p => p.nonce),
+        sentPayloads.map(p => p.nonce)
+    );
+});
+
+test('fitsOneMessage and splitEmbed guard oversized title, author.name, and footer.text without breaking surrogate pairs', () => {
+    const oversized = {
+        data: {
+            title: `${'🎉'.repeat(127)}abcde`,
+            author: { name: 'A'.repeat(300) },
+            footer: { text: 'F'.repeat(2100) },
+            description: 'Short description'
+        }
+    };
+
+    assert.equal(fitsOneMessage(oversized), false);
+    const messages = splitEmbed(oversized);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].length, 1);
+
+    const json = messages[0][0].toJSON();
+    assert.ok(json.title.length <= TITLE_LIMIT);
+    assert.ok(json.title.endsWith('…'));
+    assert.equal(Number.isNaN(json.title.charCodeAt(json.title.length - 2)) === false && (
+        json.title.charCodeAt(json.title.length - 2) < 0xD800 || json.title.charCodeAt(json.title.length - 2) > 0xDBFF
+    ), true);
+    assert.equal(json.author.name.length, AUTHOR_NAME_LIMIT);
+    assert.ok(json.author.name.endsWith('…'));
+    assert.equal(json.footer.text.length, FOOTER_TEXT_LIMIT);
+    assert.ok(json.footer.text.endsWith('…'));
 });

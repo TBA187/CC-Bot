@@ -11,7 +11,7 @@ const { Collection, DiscordAPIError, Events, HTTPError, MessageFlags, Permission
 const sharp = require('sharp');
 const AutoRoles = require('../commands/auto_roles.js');
 const { autoRolePanelConfig, buildComponentsForPanel, findAutoRolePanel, getPresetColorRoles, handleAutoRoleButton,
-    handleAutoRoleSelect, handleAutoRoleModal, isPresetColorRole, register, COLOR_ROLE_PRESETS,
+    handleAutoRoleSelect, handleAutoRoleModal, isPresetColorRole, register, ACTIVE_COLOR_PREVIEWS, COLOR_ROLE_PRESETS,
     syncMemberColorRoleName, sendAutoRolePanel } = require('../events/auto_roles.js');
 const userUpdatesLogger = require('../events/userUpdatesLogger.js');
 const { ColorRoleStore } = require('../utils/colorRoleStore.js');
@@ -1200,4 +1200,77 @@ test('ColorRoleLifecycle catches corrupt store errors cleanly and applyPresetCol
     assert.match(switchReply.replies.at(-1)[1].content, /The bot role must be higher than/);
     assert.match(switchReply.replies.at(-1)[1].content, /previous color role could not be removed/);
     assert.equal(errors.length, 0);
+});
+
+test('AutoRoles forwards colorOptions on select/modal paths, rejects DMs and foreign guilds on preview/modal/page controls, and prunes expired previews', async t => {
+    const h = createColorHarness(t);
+    const command = new AutoRoles({
+        adminRoleID: 'admin',
+        guildId: h.guild.id,
+        colorRoleStore: h.store,
+        colorRoleAnchorID: h.presetAnchorId,
+        customColorRoleAnchorID: h.customAnchorId
+    });
+    const render = t.mock.method(sharp.prototype, 'toBuffer', async () => Buffer.from('preview'));
+    const member = h.addMember('101', 'alice');
+    const foreignGuild = { id: '999999999999999999', features: ['ENHANCED_ROLE_COLORS'] };
+
+    // AutoRoles.handleSelect and AutoRoles.handleModal forward guildId via colorOptions and reject foreign guilds.
+    const foreignSelect = h.makeInteraction(member, 'cc:auto_roles:color_roles:select:0');
+    foreignSelect.values = ['ice'];
+    foreignSelect.guild = foreignGuild;
+    foreignSelect.guildId = foreignGuild.id;
+    assert.equal(await command.handleSelect(foreignSelect), true);
+    assert.match(foreignSelect.replies.at(-1)[1].content, /only works inside the server/);
+
+    const foreignModal = h.makeInteraction(member, 'cc:auto_roles:color_roles:modal_submit:solid');
+    foreignModal.fields = { getTextInputValue: () => '#5865F2' };
+    foreignModal.guild = foreignGuild;
+    foreignModal.guildId = foreignGuild.id;
+    assert.equal(await command.handleModal(foreignModal), true);
+    assert.match(foreignModal.replies.at(-1)[1].content, /only works inside the server/);
+
+    // Button controls (page, modal, random, dismiss) also reject DMs (guild: null) and wrong guilds cleanly.
+    const modalSpy = [];
+    for (const badGuild of [null, foreignGuild]) {
+        for (const customId of [
+            'cc:auto_roles:color_roles:page:1',
+            'cc:auto_roles:color_roles:modal:solid',
+            'cc:auto_roles:color_roles:modal:gradient',
+            'cc:auto_roles:color_roles:random:solid',
+            'cc:auto_roles:color_roles:dismiss'
+        ]) {
+            const badInteraction = h.makeInteraction(member, customId);
+            badInteraction.guild = badGuild;
+            badInteraction.guildId = badGuild?.id ?? null;
+            badInteraction.showModal = async payload => { modalSpy.push(payload); };
+            badInteraction.message = { edit: async () => { assert.fail('panel must not refresh when blocked'); } };
+            await handleAutoRoleButton(badInteraction, null, h.colorOptions);
+            assert.match(badInteraction.replies.at(-1)[1].content, /only works inside the server/);
+        }
+    }
+    assert.equal(modalSpy.length, 0);
+    assert.equal(render.mock.calls.length, 0);
+
+    // Expired ACTIVE_COLOR_PREVIEWS entries are pruned when a new preview is recorded.
+    ACTIVE_COLOR_PREVIEWS.clear();
+    t.after(() => ACTIVE_COLOR_PREVIEWS.clear());
+    let fakeNow = Date.parse('2026-12-12T00:00:00.000Z');
+    t.mock.method(Date, 'now', () => fakeNow);
+
+    const preview1 = h.makeInteraction(member, 'cc:auto_roles:color_roles:select:0');
+    preview1.values = ['ice'];
+    preview1.message = { edit: async () => {} };
+    await command.handleSelect(preview1);
+    assert.equal(ACTIVE_COLOR_PREVIEWS.has(`${h.guild.id}:${member.id}`), true);
+
+    fakeNow += 15 * 60 * 1000;
+    const bob = h.addMember('102', 'bob');
+    const preview2 = h.makeInteraction(bob, 'cc:auto_roles:color_roles:select:0');
+    preview2.values = ['ice'];
+    preview2.message = { edit: async () => {} };
+    await command.handleSelect(preview2);
+
+    assert.equal(ACTIVE_COLOR_PREVIEWS.has(`${h.guild.id}:${member.id}`), false);
+    assert.equal(ACTIVE_COLOR_PREVIEWS.has(`${h.guild.id}:${bob.id}`), true);
 });

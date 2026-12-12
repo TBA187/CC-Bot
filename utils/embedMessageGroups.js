@@ -164,6 +164,20 @@ class EmbedMessageGroupStore {
         return this.registerGroup({ channelId: channel, primaryIds: [anchor], childIds: children });
     }
 
+    getGroupForMessage(messageId) {
+        const key = String(messageId || '').trim();
+        if (!key) return null;
+        this.load();
+        const hit = this.byMessageId.get(key);
+        if (!hit) return null;
+        return {
+            channelId: hit.group.channelId,
+            primaryIds: [...hit.group.primaryIds],
+            childIds: [...hit.group.childIds],
+            createdAt: hit.group.createdAt
+        };
+    }
+
     consumeTriggeredDeletion(deletedMessageIds) {
         const rawIds = typeof deletedMessageIds === 'string'
             ? [deletedMessageIds]
@@ -224,12 +238,65 @@ class EmbedMessageGroupStore {
 
     async deleteGroupPeers(client, deletedMessageIds, { channel = null, shutdownSignal = null } = {}) {
         if (shutdownSignal?.aborted) return 0;
-        const batches = this.consumeTriggeredDeletion(deletedMessageIds);
-        if (!batches.length) return 0;
+        const rawIds = typeof deletedMessageIds === 'string'
+            ? [deletedMessageIds]
+            : [...(deletedMessageIds || [])];
+        const deletedSet = new Set(normalizeIds(rawIds));
+        const triggerIds = [...deletedSet].filter(id => !this.inFlightDeletes.has(id));
+        if (!triggerIds.length) return 0;
 
-        const allTargetIds = batches.flatMap(batch => batch.messageIds);
-        for (const id of allTargetIds) this.inFlightDeletes.add(id);
+        this.load();
+        const triggeredGroups = [];
+        const triggeredGroupSet = new Set();
+        const targetsByChannel = new Map();
 
+        for (const id of triggerIds) {
+            const hit = this.byMessageId.get(id);
+            if (hit?.role !== 'primary' || triggeredGroupSet.has(hit.group)) continue;
+            triggeredGroupSet.add(hit.group);
+            triggeredGroups.push(hit.group);
+            let channelTargets = targetsByChannel.get(hit.group.channelId);
+            if (!channelTargets) {
+                channelTargets = new Set();
+                targetsByChannel.set(hit.group.channelId, channelTargets);
+            }
+            for (const peerId of [...hit.group.primaryIds, ...hit.group.childIds]) {
+                if (!deletedSet.has(peerId) && !this.inFlightDeletes.has(peerId)) {
+                    channelTargets.add(peerId);
+                }
+            }
+        }
+
+        let childChanged = false;
+        const emptyChildGroups = new Set();
+        for (const id of triggerIds) {
+            const hit = this.byMessageId.get(id);
+            if (hit?.role !== 'child' || triggeredGroupSet.has(hit.group)) continue;
+            hit.group.childIds = hit.group.childIds.filter(childId => childId !== id);
+            childChanged = true;
+            if (hit.group.primaryIds.length + hit.group.childIds.length < 2) {
+                emptyChildGroups.add(hit.group);
+            }
+        }
+        if (childChanged) {
+            if (emptyChildGroups.size) {
+                this.groups = this.groups.filter(group => !emptyChildGroups.has(group));
+            }
+            this.save();
+        }
+
+        const batches = [...targetsByChannel.entries()]
+            .map(([channelId, messageIds]) => ({ channelId, messageIds: [...messageIds] }))
+            .filter(batch => batch.messageIds.length > 0);
+        if (!triggeredGroups.length && !batches.length) return 0;
+
+        const trackedIds = new Set([
+            ...triggerIds,
+            ...batches.flatMap(batch => batch.messageIds)
+        ]);
+        for (const id of trackedIds) this.inFlightDeletes.add(id);
+
+        const confirmedGone = new Set(deletedSet);
         let deletedCount = 0;
         try {
             for (const { channelId, messageIds } of batches) {
@@ -242,7 +309,10 @@ class EmbedMessageGroupStore {
                         targetChannel = client?.channels?.cache?.get?.(channelId)
                             || await client?.channels?.fetch?.(channelId);
                     } catch (error) {
-                        if (Number(error?.code) === 10003) continue;
+                        if (Number(error?.code) === 10003) {
+                            for (const messageId of messageIds) confirmedGone.add(messageId);
+                            continue;
+                        }
                         if (shutdownSignal?.aborted || error?.code === 'BOT_SHUTTING_DOWN') break;
                         if (temporaryFailure(error)) {
                             console.log(
@@ -265,15 +335,20 @@ class EmbedMessageGroupStore {
                         if (typeof targetChannel.messages?.delete === 'function') {
                             await targetChannel.messages.delete(messageId);
                             deletedCount += 1;
+                            confirmedGone.add(messageId);
                         } else if (typeof targetChannel.messages?.fetch === 'function') {
                             const existing = await targetChannel.messages.fetch(messageId);
                             if (existing?.delete) {
                                 await existing.delete();
                                 deletedCount += 1;
                             }
+                            confirmedGone.add(messageId);
                         }
                     } catch (error) {
-                        if (Number(error?.code) === 10008 || Number(error?.code) === 10003) continue;
+                        if (Number(error?.code) === 10008 || Number(error?.code) === 10003) {
+                            confirmedGone.add(messageId);
+                            continue;
+                        }
                         if (shutdownSignal?.aborted || error?.code === 'BOT_SHUTTING_DOWN') break;
                         if (temporaryFailure(error)) {
                             console.log(
@@ -289,7 +364,18 @@ class EmbedMessageGroupStore {
                 }
             }
         } finally {
-            for (const id of allTargetIds) this.inFlightDeletes.delete(id);
+            const groupSet = new Set(this.groups || []);
+            for (const group of triggeredGroups) {
+                if (!groupSet.has(group)) continue;
+                group.primaryIds = group.primaryIds.filter(id => !confirmedGone.has(id));
+                group.childIds = group.childIds.filter(id => !confirmedGone.has(id));
+            }
+            this.groups = (this.groups || []).filter(group => (
+                !triggeredGroupSet.has(group)
+                || (group.primaryIds.length >= 1 && group.primaryIds.length + group.childIds.length >= 2)
+            ));
+            this.save();
+            for (const id of trackedIds) this.inFlightDeletes.delete(id);
         }
         return deletedCount;
     }

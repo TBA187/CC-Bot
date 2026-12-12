@@ -39,12 +39,20 @@ module.exports = {
 
         client.on('channelDelete', channel => {
             if (config?.shutdownSignal?.aborted || !channel?.id) return;
-            getStore()?.removeChannel(channel.id);
+            try {
+                getStore()?.removeChannel(channel.id);
+            } catch (error) {
+                console.error('[CC LOG] Failed to remove deleted channel from embed message groups:', error);
+            }
         });
 
         client.on('threadDelete', thread => {
             if (config?.shutdownSignal?.aborted || !thread?.id) return;
-            getStore()?.removeChannel(thread.id);
+            try {
+                getStore()?.removeChannel(thread.id);
+            } catch (error) {
+                console.error('[CC LOG] Failed to remove deleted thread from embed message groups:', error);
+            }
         });
     }
 };

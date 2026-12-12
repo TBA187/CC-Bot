@@ -303,11 +303,11 @@ class AutoRoles {
     }
 
     async handleSelect(interaction) {
-        return handleAutoRoleSelect(interaction);
+        return handleAutoRoleSelect(interaction, this.colorOptions());
     }
 
     async handleModal(interaction) {
-        return handleAutoRoleModal(interaction);
+        return handleAutoRoleModal(interaction, this.colorOptions());
     }
 }
 

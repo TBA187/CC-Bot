@@ -1,9 +1,13 @@
 'use strict';
 
 // Splits oversized embed text and embeds across continuation fields, embeds, and messages within Discord's limits.
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { ChannelType, EmbedBuilder, embedLength } = require('discord.js');
 
+const TITLE_LIMIT = 256;
+const AUTHOR_NAME_LIMIT = 256;
+const FOOTER_TEXT_LIMIT = 2048;
 const FIELD_NAME_LIMIT = 256;
 const FIELD_VALUE_LIMIT = 1024;
 const DESCRIPTION_LIMIT = 4096;
@@ -13,13 +17,46 @@ const EMBEDS_PER_MESSAGE = 10;
 const MESSAGE_EMBED_TEXT_LIMIT = 6000;
 const CLOSING_FENCE = '\n```';
 
+function stepBackSurrogate(text, index) {
+    if (index > 0 && index < text.length) {
+        const high = text.charCodeAt(index - 1);
+        const low = text.charCodeAt(index);
+        if (high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF) {
+            return index - 1;
+        }
+    }
+    return index;
+}
+
+function clampFieldName(value) {
+    const base = String(value || '\u200B');
+    if (base.length <= FIELD_NAME_LIMIT) return base;
+    return base.slice(0, stepBackSurrogate(base, FIELD_NAME_LIMIT));
+}
+
+function clampMetadata(value, limit) {
+    const text = String(value ?? '');
+    if (text.length <= limit) return text;
+    if (limit <= 1) return text.slice(0, stepBackSurrogate(text, limit));
+    const cut = stepBackSurrogate(text, limit - 1);
+    return `${text.slice(0, cut).trimEnd()}…`;
+}
+
+function partNonce(nonce, index) {
+    if (nonce === undefined || nonce === null) return undefined;
+    if (index === 0) return nonce;
+    return crypto.createHash('sha256').update(`${nonce}\x1f${index}`).digest('hex').slice(0, 24);
+}
+
 function continuedFieldName(name) {
     const base = String(name || '\u200B');
-    if (/\(continued\):?$/i.test(base)) return base.slice(0, FIELD_NAME_LIMIT);
+    if (/\(continued\):?$/i.test(base)) return clampFieldName(base);
     const hasColon = base.endsWith(':');
     const stem = hasColon ? base.slice(0, -1) : base;
     const suffix = hasColon ? ' (continued):' : ' (continued)';
-    return `${stem.slice(0, FIELD_NAME_LIMIT - suffix.length)}${suffix}`;
+    const maxStem = FIELD_NAME_LIMIT - suffix.length;
+    const clampedStem = stem.length <= maxStem ? stem : stem.slice(0, stepBackSurrogate(stem, maxStem));
+    return `${clampedStem}${suffix}`;
 }
 
 function scanOpenFence(text) {
@@ -55,17 +92,6 @@ function validHead(remaining, index) {
     if (!head) return false;
     const fence = scanOpenFence(head);
     return !fence || head.slice(fence.bodyStart).trim().length > 0;
-}
-
-function stepBackSurrogate(text, index) {
-    if (index > 1 && index < text.length) {
-        const high = text.charCodeAt(index - 1);
-        const low = text.charCodeAt(index);
-        if (high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF) {
-            return index - 1;
-        }
-    }
-    return index;
 }
 
 function findCutIndex(remaining, maxLen) {
@@ -174,7 +200,7 @@ function addSplitField(embed, name, value, options = false) {
     const { inline = false, emptyValue = '*N/A*' } = typeof options === 'boolean'
         ? { inline: options }
         : (options || {});
-    const fieldName = String(name || '\u200B').slice(0, FIELD_NAME_LIMIT);
+    const fieldName = clampFieldName(name);
     const normalized = String(value ?? '').replace(/\r\n?/g, '\n').trim() || emptyValue;
     const fields = splitText(normalized, FIELD_VALUE_LIMIT).map((part, index) => ({
         name: index === 0 ? fieldName : continuedFieldName(fieldName),
@@ -201,6 +227,9 @@ function fitsOneMessage(embedOrData) {
     const data = toEmbedData(embedOrData);
     return (
         embedLength(data) <= MESSAGE_EMBED_TEXT_LIMIT
+        && (data.title?.length || 0) <= TITLE_LIMIT
+        && (data.author?.name?.length || 0) <= AUTHOR_NAME_LIMIT
+        && (data.footer?.text?.length || 0) <= FOOTER_TEXT_LIMIT
         && (data.fields?.length || 0) <= FIELDS_PER_EMBED
         && (data.description?.length || 0) <= DESCRIPTION_LIMIT
         && (data.fields || []).every(field => (
@@ -216,6 +245,10 @@ function splitEmbed(embed) {
         return [[embed instanceof EmbedBuilder ? embed : EmbedBuilder.from(data)]];
     }
 
+    const title = data.title ? clampMetadata(data.title, TITLE_LIMIT) : null;
+    const authorName = data.author?.name ? clampMetadata(data.author.name, AUTHOR_NAME_LIMIT) : null;
+    const footerText = data.footer?.text ? clampMetadata(data.footer.text, FOOTER_TEXT_LIMIT) : null;
+
     const messages = [];
     let messageUsed = 0;
 
@@ -223,11 +256,11 @@ function splitEmbed(embed) {
         const part = new EmbedBuilder();
         if (data.color !== undefined && data.color !== null) part.setColor(data.color);
         if (isHeader) {
-            if (data.title) part.setTitle(data.title);
+            if (title) part.setTitle(title);
             if (data.url) part.setURL(data.url);
             if (data.author) {
                 part.setAuthor({
-                    name: data.author.name,
+                    name: authorName || '',
                     ...(data.author.url ? { url: data.author.url } : {}),
                     ...(data.author.icon_url ? { iconURL: data.author.icon_url } : {})
                 });
@@ -238,7 +271,7 @@ function splitEmbed(embed) {
     };
 
     const startEmbed = (incomingSize, isHeader = false) => {
-        const baseSize = isHeader ? (data.title?.length || 0) + (data.author?.name?.length || 0) : 0;
+        const baseSize = isHeader ? (title?.length || 0) + (authorName?.length || 0) : 0;
         if (
             !messages.length
             || messages.at(-1).length >= EMBEDS_PER_MESSAGE
@@ -265,7 +298,7 @@ function splitEmbed(embed) {
     }
 
     for (const field of data.fields || []) {
-        const baseName = String(field.name || '\u200B').slice(0, FIELD_NAME_LIMIT);
+        const baseName = clampFieldName(field.name);
         const rawValue = String(field.value ?? '');
         const parts = splitText(rawValue || '\u200B', FIELD_VALUE_LIMIT);
         for (const [index, value] of parts.entries()) {
@@ -283,9 +316,9 @@ function splitEmbed(embed) {
         }
     }
 
-    const hasTrailer = Boolean(data.footer?.text || data.footer?.icon_url || data.timestamp || data.image?.url);
+    const hasTrailer = Boolean(footerText || data.footer?.icon_url || data.timestamp || data.image?.url);
     if (hasTrailer) {
-        const footerSize = data.footer?.text ? data.footer.text.length : (data.footer?.icon_url ? 1 : 0);
+        const footerSize = footerText ? footerText.length : (data.footer?.icon_url ? 1 : 0);
         let lastMessage = messages.at(-1);
         let last = lastMessage.at(-1);
         if (messageUsed + footerSize > MESSAGE_EMBED_TEXT_LIMIT) {
@@ -298,9 +331,9 @@ function splitEmbed(embed) {
                 last = startEmbed(footerSize, false);
             }
         }
-        if (data.footer?.text || data.footer?.icon_url) {
+        if (footerText || data.footer?.icon_url) {
             last.setFooter({
-                text: data.footer.text || '\u200B',
+                text: footerText || '\u200B',
                 ...(data.footer.icon_url ? { iconURL: data.footer.icon_url } : {})
             });
         }
@@ -420,6 +453,8 @@ async function sendEmbedMessages(target, options = {}) {
             if (isFirst && options.content !== undefined) payload.content = options.content;
             if (isFirst && options.reply !== undefined) payload.reply = options.reply;
             if (isFirst && options.flags !== undefined) payload.flags = options.flags;
+            if (options.nonce !== undefined && options.nonce !== null) payload.nonce = partNonce(options.nonce, index);
+            if (options.enforceNonce !== undefined) payload.enforceNonce = options.enforceNonce;
             if (isLast && options.components !== undefined) payload.components = options.components;
 
             const names = perMessageNames[index];
@@ -447,6 +482,9 @@ async function sendEmbedMessages(target, options = {}) {
 }
 
 module.exports = {
+    TITLE_LIMIT,
+    AUTHOR_NAME_LIMIT,
+    FOOTER_TEXT_LIMIT,
     FIELD_NAME_LIMIT,
     FIELD_VALUE_LIMIT,
     DESCRIPTION_LIMIT,

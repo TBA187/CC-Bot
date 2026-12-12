@@ -183,20 +183,71 @@ class GuildApplicationNotifier {
     async sendRemainingAttachments(officerMessage, downloadedImages) {
         const remainingImages = (downloadedImages || []).slice(1);
         const replies = [];
-        for (let index = 0; index < remainingImages.length; index += ADDITIONAL_IMAGE_BATCH_LIMIT) {
-            const batch = remainingImages.slice(index, index + ADDITIONAL_IMAGE_BATCH_LIMIT);
-            const files = batch
-                .filter(image => image.buffer)
-                .map(image => ({ attachment: image.buffer, name: image.name }));
-            const publicUrls = batch.filter(image => !image.buffer && image.url).map(image => image.url);
-            replies.push(await officerMessage.reply({
-                content: `**Additional Images:**${publicUrls.length ? `\n${publicUrls.join('\n')}` : ''}`,
-                files,
-                allowedMentions: { parse: [] },
-                failIfNotExists: false
-            }));
+        try {
+            for (let index = 0; index < remainingImages.length; index += ADDITIONAL_IMAGE_BATCH_LIMIT) {
+                const batch = remainingImages.slice(index, index + ADDITIONAL_IMAGE_BATCH_LIMIT);
+                const files = batch
+                    .filter(image => image.buffer)
+                    .map(image => ({ attachment: image.buffer, name: image.name }));
+                const publicUrls = batch.filter(image => !image.buffer && image.url).map(image => image.url);
+                replies.push(await officerMessage.reply({
+                    content: `**Additional Images:**${publicUrls.length ? `\n${publicUrls.join('\n')}` : ''}`,
+                    files,
+                    allowedMentions: { parse: [] },
+                    failIfNotExists: false
+                }));
+            }
+        } catch (error) {
+            for (const reply of replies) {
+                try {
+                    await reply?.delete?.();
+                } catch {
+                    // Best-effort cleanup so a retried send does not leave duplicate image batches behind.
+                }
+            }
+            throw error;
         }
         return replies;
+    }
+
+    async resolveAttachmentReplyTarget(channel, officerMessage) {
+        const group = this.groupStore()?.getGroupForMessage?.(officerMessage?.id);
+        const lastPrimaryId = group?.primaryIds?.at(-1);
+        if (!lastPrimaryId || lastPrimaryId === officerMessage?.id) return officerMessage;
+        try {
+            return (await this.fetchExistingMessage(channel, lastPrimaryId)) || officerMessage;
+        } catch {
+            return officerMessage;
+        }
+    }
+
+    async hasExistingAttachmentReplies(channel, officerMessageId, targetIds) {
+        const existingGroup = this.groupStore()?.getGroupForMessage?.(officerMessageId);
+        if (existingGroup?.childIds?.length) return true;
+        if (typeof channel?.messages?.fetch !== 'function') return false;
+
+        const targetSet = new Set((targetIds || [officerMessageId]).filter(Boolean).map(String));
+        const botUserId = String(this.client.user?.id || '');
+        try {
+            const recent = await channel.messages.fetch({ limit: 50 });
+            if (!recent || typeof recent.values !== 'function') return false;
+            const foundIds = [];
+            for (const message of recent.values()) {
+                if (botUserId && String(message.author?.id || '') !== botUserId) continue;
+                const referencedId = String(message.reference?.messageId || '');
+                if (!targetSet.has(referencedId)) continue;
+                if (String(message.content || '').startsWith('**Additional Images:**') && message.id) {
+                    foundIds.push(message.id);
+                }
+            }
+            if (foundIds.length) {
+                this.groupStore()?.attachChildren(officerMessageId, channel.id, foundIds);
+                return true;
+            }
+        } catch {
+            return false;
+        }
+        return false;
     }
 
     async fetchExistingMessage(channel, messageId) {
@@ -235,6 +286,8 @@ class GuildApplicationNotifier {
         if (record.officerMessageId && !officerMessage) {
             await this.groupStore()?.deleteGroupPeers(this.client, record.officerMessageId, { channel: officerChannel });
         }
+        let justSentOfficer = false;
+        let recoveredOfficer = false;
         if (!officerMessage) {
             officerMessage = await this.findRecoveredMessage(
                 officerChannel,
@@ -246,8 +299,7 @@ class GuildApplicationNotifier {
                 record.officerMessageId = officerMessage.id;
                 record.officerMessageUrl = officerMessage.url
                     || messageUrl(this.guildId, officerChannel.id, officerMessage.id);
-                record.notificationStatus = 'officer_sent';
-                if (options.onOfficerMessage) await options.onOfficerMessage(record);
+                recoveredOfficer = true;
             }
         }
 
@@ -265,8 +317,7 @@ class GuildApplicationNotifier {
             officerMessage = sentMessages[0];
             record.officerMessageId = officerMessage.id;
             record.officerMessageUrl = messageUrl(this.guildId, officerChannel.id, officerMessage.id);
-            record.notificationStatus = 'officer_sent';
-            if (options.onOfficerMessage) await options.onOfficerMessage(record);
+            justSentOfficer = true;
             const extraReplies = await this.sendRemainingAttachments(sentMessages.at(-1), options.downloadedImages);
             if (extraReplies.length) {
                 this.groupStore()?.attachChildren(
@@ -275,6 +326,27 @@ class GuildApplicationNotifier {
                     extraReplies.map(reply => reply?.id).filter(Boolean)
                 );
             }
+            record.notificationStatus = 'officer_sent';
+            if (options.onOfficerMessage) await options.onOfficerMessage(record);
+        } else if ((options.downloadedImages || []).length > 1 && record.notificationStatus !== 'officer_sent') {
+            const group = this.groupStore()?.getGroupForMessage?.(officerMessage.id);
+            const targetIds = group?.primaryIds?.length ? group.primaryIds : [officerMessage.id];
+            if (!(await this.hasExistingAttachmentReplies(officerChannel, officerMessage.id, targetIds))) {
+                const replyTarget = await this.resolveAttachmentReplyTarget(officerChannel, officerMessage);
+                const extraReplies = await this.sendRemainingAttachments(replyTarget, options.downloadedImages);
+                if (extraReplies.length) {
+                    this.groupStore()?.attachChildren(
+                        officerMessage.id,
+                        officerChannel.id,
+                        extraReplies.map(reply => reply?.id).filter(Boolean)
+                    );
+                }
+            }
+            record.notificationStatus = 'officer_sent';
+            if (options.onOfficerMessage) await options.onOfficerMessage(record);
+        } else if (recoveredOfficer && !justSentOfficer) {
+            record.notificationStatus = 'officer_sent';
+            if (options.onOfficerMessage) await options.onOfficerMessage(record);
         }
 
         if (!record.ign || record.ignConfidence < 0.78) {

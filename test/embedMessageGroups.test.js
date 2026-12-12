@@ -302,3 +302,213 @@ test('GuildApplicationNotifier links attachment replies and cleans up surviving 
     assert.equal(store.groups.length, 1);
     assert.notEqual(store.groups[0].primaryIds[0], firstResult.officerMessageId);
 });
+
+test('GuildApplicationNotifier retries failed attachment replies without duplicating the alert or batches', async t => {
+    const filePath = tempStorePath(t);
+    const store = new EmbedMessageGroupStore({ filePath });
+    const messagesById = new Map();
+    const sentMessages = [];
+    const client = new EventEmitter();
+    client.user = { id: 'bot-1' };
+    client.embedMessageGroups = store;
+
+    let failSecondReplyBatch = true;
+    const channel = {
+        id: 'officer-chan',
+        type: ChannelType.GuildText,
+        isTextBased: () => true,
+        client,
+        messages: {
+            async fetch(arg) {
+                if (typeof arg === 'string') {
+                    return messagesById.get(arg) || null;
+                }
+                return messagesById;
+            }
+        },
+        async send(payload) {
+            const id = `officer-${sentMessages.length + 1}`;
+            const message = {
+                id,
+                channelId: channel.id,
+                channel,
+                client,
+                author: client.user,
+                url: `https://discord.com/channels/g/officer-chan/${id}`,
+                payload,
+                content: payload.content || '',
+                embeds: payload.embeds || [],
+                replyCount: 0,
+                deleted: false,
+                async edit(patch) {
+                    this.content = patch.content;
+                    return this;
+                },
+                async reply(replyPayload) {
+                    this.replyCount += 1;
+                    if (failSecondReplyBatch && this.replyCount === 2) {
+                        throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+                    }
+                    const replyId = `reply-${id}-${messagesById.size + 1}`;
+                    const replyMsg = {
+                        id: replyId,
+                        channelId: channel.id,
+                        channel,
+                        author: client.user,
+                        reference: { messageId: id },
+                        content: replyPayload.content,
+                        payload: replyPayload,
+                        deleted: false,
+                        async delete() {
+                            this.deleted = true;
+                            messagesById.delete(this.id);
+                        }
+                    };
+                    messagesById.set(replyId, replyMsg);
+                    return replyMsg;
+                },
+                async delete() {
+                    this.deleted = true;
+                    messagesById.delete(this.id);
+                }
+            };
+            sentMessages.push(message);
+            messagesById.set(id, message);
+            return message;
+        }
+    };
+    client.channels = { cache: new Map([[channel.id, channel]]), fetch: async id => channel };
+
+    const notifier = new GuildApplicationNotifier({
+        client,
+        guildId: 'guild',
+        officerChannelID: channel.id,
+        officerRoleID: 'officer-role',
+        messageGroupStore: store
+    });
+
+    const record = {
+        postId: '777',
+        postUrl: 'https://example.com/forum/#findComment-777',
+        ign: null,
+        ignConfidence: 0,
+        interests: 'Word '.repeat(1600)
+    };
+    // 15 images => 1 main embed image + 14 remaining (2 reply batches of 10 and 4).
+    const images = Array.from({ length: 15 }, (_, index) => ({
+        buffer: Buffer.from(`img-${index}`),
+        name: `img-${index}.png`
+    }));
+
+    let officerSavedCount = 0;
+    await assert.rejects(
+        notifier.notify(record, {
+            downloadedImages: images,
+            onOfficerMessage: async () => { officerSavedCount += 1; }
+        }),
+        /Service Unavailable/
+    );
+
+    assert.equal(officerSavedCount, 0);
+    assert.notEqual(record.notificationStatus, 'officer_sent');
+    assert.ok(sentMessages.length >= 2);
+    // Partial first attachment batch must be rolled back on second batch failure.
+    assert.equal([...messagesById.values()].filter(m => String(m.content).startsWith('**Additional Images:**')).length, 0);
+    assert.deepEqual(store.groups[0].childIds, []);
+
+    // Retry after monitor marks notificationStatus = 'error': skips resending the alert, sends the missing attachment batches once.
+    record.notificationStatus = 'error';
+    failSecondReplyBatch = false;
+    const countBeforeRetry = sentMessages.length;
+    await notifier.notify(record, {
+        downloadedImages: images,
+        onOfficerMessage: async () => { officerSavedCount += 1; }
+    });
+
+    assert.equal(sentMessages.length, countBeforeRetry);
+    assert.equal(officerSavedCount, 1);
+    assert.equal(record.notificationStatus, 'notified_no_poll');
+    const attachedChildren = store.groups[0].childIds;
+    assert.equal(attachedChildren.length, 2);
+    assert.equal(messagesById.get(attachedChildren[0]).reference.messageId, sentMessages.at(-1).id);
+
+    // Another retry with childIds absent from memory still detects recent Discord replies without duplicating.
+    store.groups[0].childIds = [];
+    store.save();
+    await notifier.notify({ ...record, notificationStatus: 'error' }, { downloadedImages: images });
+    assert.equal(
+        [...messagesById.values()].filter(m => String(m.content).startsWith('**Additional Images:**')).length,
+        2
+    );
+});
+
+test('EmbedMessageGroupStore retains unconfirmed peers on transient failures and shutdown, and delete listeners catch corrupt store errors', async t => {
+    const filePath = tempStorePath(t);
+    const store = new EmbedMessageGroupStore({ filePath });
+    store.registerGroup({ channelId: 'chan-fail', primaryIds: ['f1', 'f2', 'f3'] });
+    store.registerGroup({ channelId: 'chan-partial', primaryIds: ['p1', 'p2', 'p3', 'p4'] });
+
+    const logs = [];
+    const errors = [];
+    t.mock.method(console, 'log', (...args) => logs.push(args));
+    t.mock.method(console, 'error', (...args) => errors.push(args));
+
+    let failRemaining = true;
+    const deleted = [];
+    const partialChannel = {
+        id: 'chan-partial',
+        messages: {
+            async delete(id) {
+                if (id === 'p2') {
+                    deleted.push(id);
+                    return;
+                }
+                if (failRemaining) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+                deleted.push(id);
+            }
+        }
+    };
+    const client = {
+        channels: {
+            cache: new Map([['chan-partial', partialChannel]]),
+            async fetch(id) {
+                if (id === 'chan-fail') throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+                return null;
+            }
+        }
+    };
+
+    // Transient channel fetch failure retains surviving primary peers for later cleanup.
+    await store.deleteGroupPeers(client, 'f1');
+    assert.deepEqual(store.getGroupForMessage('f2')?.primaryIds, ['f2', 'f3']);
+
+    // Partial peer deletion removes confirmed p2 while retaining unconfirmed p3 and p4.
+    await store.deleteGroupPeers(client, 'p1');
+    assert.deepEqual(deleted, ['p2']);
+    assert.deepEqual(store.getGroupForMessage('p3')?.primaryIds, ['p3', 'p4']);
+
+    // Shutdown abort before remaining deletes also retains unconfirmed peers on disk.
+    const abortController = new AbortController();
+    abortController.abort();
+    await store.deleteGroupPeers(client, 'p3', { shutdownSignal: abortController.signal });
+    assert.deepEqual(store.getGroupForMessage('p3')?.primaryIds, ['p3', 'p4']);
+
+    // Once transient error clears, deleting p3 removes p4 and retires the group.
+    failRemaining = false;
+    await store.deleteGroupPeers(client, 'p3');
+    assert.deepEqual(deleted, ['p2', 'p4']);
+    assert.equal(store.getGroupForMessage('p3'), null);
+    assert.equal(store.getGroupForMessage('p4'), null);
+
+    // channelDelete and threadDelete catch synchronous store errors cleanly.
+    const listenerClient = new EventEmitter();
+    const throwingStore = {
+        removeChannel() {
+            throw Object.assign(new Error('Corrupt JSON'), { code: 'JSON_STORE_CORRUPT' });
+        }
+    };
+    embedMessageGroupsEvent.register(listenerClient, { embedMessageGroups: throwingStore });
+    listenerClient.emit('channelDelete', { id: 'chan-1' });
+    listenerClient.emit('threadDelete', { id: 'thread-1' });
+    assert.equal(errors.length, 2);
+});

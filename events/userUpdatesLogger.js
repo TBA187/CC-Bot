@@ -304,6 +304,7 @@ module.exports = {
                 const member = guild?.members.cache.get(newUser.id);
                 if (member && !member.nickname) {
                     await syncMemberColorRoleName(member, newUser, {
+                        guildId: config.guildId,
                         colorRoleStore: config.colorRoleStore,
                         colorRoleLifecycle: config.colorRoleLifecycle
                     }).catch(error => {
@@ -315,6 +316,7 @@ module.exports = {
     },
 
     async handleGuildMemberUpdate(oldMember, newMember, config) {
+        if (config?.guildId && String(newMember?.guild?.id) !== String(config.guildId)) return;
         try {
             const logChannel = await getLogChannel(config, newMember.guild);
             // Discord account-name changes can arrive here before userUpdate is useful from cache.
@@ -331,6 +333,7 @@ module.exports = {
             if (normalizeNickname(oldMember.nickname) !== normalizeNickname(newMember.nickname)) {
                 const currentMember = newMember.guild.members.cache.get(newMember.id) ?? newMember;
                 await syncMemberColorRoleName(currentMember, currentMember.user, {
+                    guildId: config.guildId,
                     colorRoleStore: config.colorRoleStore,
                     colorRoleLifecycle: config.colorRoleLifecycle
                 }).catch(error => {

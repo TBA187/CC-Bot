@@ -40,6 +40,7 @@ let fallbackColorStore = null;
 const activeColorContext = {
     store: null,
     lifecycle: null,
+    guildId: null,
     presetAnchorId: COLOR_ROLE_ANCHOR_ID,
     customAnchorId: CUSTOM_COLOR_ROLE_ANCHOR_ID
 };
@@ -1102,9 +1103,26 @@ function buildGradientColorModal(source = null) {
 }
 
 
+function discordErrorCode(error) {
+    return Number(error?.code ?? error?.rawError?.code);
+}
+
+
+function isColorRoleGuild(guild, ctx) {
+    return Boolean(guild) && (!ctx.guildId || String(guild.id) === String(ctx.guildId));
+}
+
+
 async function fetchRoleById(guild, roleId) {
     if (!roleId) return null;
-    return guild.roles.cache.get(roleId) ?? await guild.roles.fetch(roleId).catch(() => null);
+    const cached = guild.roles.cache.get(roleId);
+    if (cached !== undefined) return cached;
+    try {
+        return (await guild.roles.fetch(roleId)) ?? null;
+    } catch (error) {
+        if (discordErrorCode(error) === 10011) return null;
+        throw error;
+    }
 }
 
 
@@ -1125,7 +1143,13 @@ async function maybePositionRoleUnderAnchor(guild, role, anchorRoleId, anchorLab
         return false;
     }
 
-    const anchorRole = await fetchRoleById(guild, anchorRoleId);
+    let anchorRole = null;
+    try {
+        anchorRole = await fetchRoleById(guild, anchorRoleId);
+    } catch (err) {
+        console.warn(`[CC LOG] Could not look up ${anchorLabel} role ${anchorRoleId}:`, err);
+        return false;
+    }
     if (anchorRole === null) {
         console.warn(`[CC LOG] ${anchorLabel} role not found: ${anchorRoleId}`);
         return false;
@@ -1160,6 +1184,7 @@ async function maybePositionRoleUnderAnchor(guild, role, anchorRoleId, anchorLab
 
 function resolveColorContext(options = null) {
     const opts = options || {};
+    const hasExplicitStore = Boolean(opts.colorRoleStore);
     let store = opts.colorRoleStore || activeColorContext.store;
     if (!store) {
         if (!fallbackColorStore) {
@@ -1167,9 +1192,12 @@ function resolveColorContext(options = null) {
         }
         store = fallbackColorStore;
     }
+    const lifecycle = opts.colorRoleLifecycle ?? (hasExplicitStore ? null : activeColorContext.lifecycle) ?? null;
+    const guildId = opts.guildId ?? lifecycle?.guildId ?? (hasExplicitStore ? null : activeColorContext.guildId) ?? null;
     return {
         store,
-        lifecycle: opts.colorRoleLifecycle ?? activeColorContext.lifecycle ?? null,
+        lifecycle,
+        guildId: guildId ? String(guildId) : null,
         presetAnchorId: opts.colorRoleAnchorID ?? activeColorContext.presetAnchorId ?? COLOR_ROLE_ANCHOR_ID,
         customAnchorId: opts.customColorRoleAnchorID ?? activeColorContext.customAnchorId ?? CUSTOM_COLOR_ROLE_ANCHOR_ID
     };
@@ -1339,7 +1367,7 @@ async function findMatchingPresetRole(guild, preset, presetStyle, store) {
     const cached = matchInCache();
     if (cached !== null) return cached;
     if (typeof guild.roles?.fetch === 'function') {
-        await guild.roles.fetch().catch(() => null);
+        await guild.roles.fetch();
         return matchInCache();
     }
     return null;
@@ -1388,7 +1416,9 @@ async function resolveOrCreatePresetRole(guild, preset, ctx) {
 }
 
 
-async function deleteCustomColorRole(guild, role, user, store = resolveColorContext().store) {
+async function deleteCustomColorRole(guild, role, user, ctxOrStore = resolveColorContext()) {
+    const ctx = ctxOrStore?.store ? ctxOrStore : { store: ctxOrStore, lifecycle: null };
+    const { store, lifecycle } = ctx;
     if (role === null || isPresetColorRole(role, store)) {
         return false;
     }
@@ -1399,6 +1429,10 @@ async function deleteCustomColorRole(guild, role, user, store = resolveColorCont
             'keeping it and removing it from managed color roles.'
         );
         store.setCustomRoleId(user.id, null);
+        return false;
+    }
+
+    if (lifecycle && !lifecycle.rosterLoaded) {
         return false;
     }
 
@@ -1416,7 +1450,7 @@ async function deleteCustomColorRole(guild, role, user, store = resolveColorCont
     try {
         await role.delete(`Delete removed custom color role for ${user.tag ?? user.username} (${user.id})`);
     } catch (error) {
-        if (error?.code !== 10011) throw error;
+        if (discordErrorCode(error) !== 10011) throw error;
     }
     store.setCustomRoleId(user.id, null);
     return true;
@@ -1425,6 +1459,9 @@ async function deleteCustomColorRole(guild, role, user, store = resolveColorCont
 
 async function syncMemberColorRoleName(member, user = member.user, colorOptions = null) {
     const ctx = resolveColorContext(colorOptions);
+    if (!isColorRoleGuild(member?.guild, ctx)) {
+        return false;
+    }
     return runWithMemberLock(ctx, member.id, async () => {
         const role = await getSavedPersonalColorRole(member.guild, member.id, ctx.store);
         if (role === null || isPresetColorRole(role, ctx.store)) {
@@ -1463,13 +1500,21 @@ async function removeActiveColorRoles(member, user, exceptRoleId = null, auditRe
         rolesToRemove.push(customRole);
     }
 
-    if (rolesToRemove.length > 0) {
-        for (const id of new Set(rolesToRemove.map(role => role.id))) await member.roles.remove(id,
+    const uniqueRolesToRemove = [...new Map(rolesToRemove.map(role => [role.id, role])).values()];
+    for (const roleToRemove of uniqueRolesToRemove) {
+        const roleError = await manageableRoleError(member.guild, roleToRemove);
+        if (roleError !== null) {
+            throw Object.assign(new Error(roleError), { code: 'COLOR_ROLE_MANAGE_BLOCKED' });
+        }
+    }
+
+    if (uniqueRolesToRemove.length > 0) {
+        for (const roleToRemove of uniqueRolesToRemove) await member.roles.remove(roleToRemove.id,
             auditReason || `Remove previous color roles for ${user.tag ?? user.username} (${user.id})`);
     }
 
     if (shouldDeleteCustomRole) {
-        await deleteCustomColorRole(member.guild, customRole, user, ctx.store);
+        await deleteCustomColorRole(member.guild, customRole, user, ctx);
     }
 }
 
@@ -1477,7 +1522,8 @@ async function removeActiveColorRoles(member, user, exceptRoleId = null, auditRe
 async function applyPresetColorRole(interaction, presetId, colorOptions = null) {
     await deferPreviewUpdate(interaction);
 
-    if (!interaction.guild) {
+    const ctx = resolveColorContext(colorOptions);
+    if (!interaction.guild || !isColorRoleGuild(interaction.guild, ctx)) {
         await editPreviewFeedback(interaction, 'This panel only works inside the server.');
         return;
     }
@@ -1500,8 +1546,6 @@ async function applyPresetColorRole(interaction, presetId, colorOptions = null) 
         return;
     }
 
-    const ctx = resolveColorContext(colorOptions);
-
     try {
         await runWithMemberLock(ctx, member.id, async () => {
             const resolved = await resolveOrCreatePresetRole(interaction.guild, preset, ctx);
@@ -1520,17 +1564,35 @@ async function applyPresetColorRole(interaction, presetId, colorOptions = null) 
             if (!member.roles.cache.has(role.id)) {
                 await member.roles.add(role, rolePanelReason(interaction, 'Select preset color role'));
             }
-            await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'), ctx);
-
-            await editPreviewFeedback(
-                interaction,
+            const assignedMessage =
                 `**✅  You have been assigned the ${role} color role!**\n` +
                 `- Selected preset: **${preset.emoji ?? '🎨'} ${preset.name}**\n` +
-                `- Color: **${styleText(presetStyle)}**`
-            );
+                `- Color: **${styleText(presetStyle)}**`;
+
+            try {
+                await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'), ctx);
+            } catch (removeErr) {
+                if (removeErr?.code === 'CUSTOM_COLOR_ROLE_DELETE_BLOCKED') {
+                    await editPreviewFeedback(
+                        interaction,
+                        `${assignedMessage}\n- ${removeErr.message} Your previous custom color role could not be deleted.`
+                    );
+                    return;
+                }
+                if (removeErr?.code === 'COLOR_ROLE_MANAGE_BLOCKED') {
+                    await editPreviewFeedback(
+                        interaction,
+                        `${assignedMessage}\n- ${removeErr.message} Your previous color role could not be removed.`
+                    );
+                    return;
+                }
+                throw removeErr;
+            }
+
+            await editPreviewFeedback(interaction, assignedMessage);
         });
     } catch (err) {
-        if (err?.code === 50013) {
+        if (discordErrorCode(err) === 50013) {
             await editPreviewFeedback(interaction, 'Role update blocked. Check bot permissions and role order.');
             return;
         }
@@ -1544,7 +1606,8 @@ async function applyPresetColorRole(interaction, presetId, colorOptions = null) 
 async function applyCustomColorRole(interaction, style, colorOptions = null) {
     await deferPreviewUpdate(interaction);
 
-    if (!interaction.guild) {
+    const ctx = resolveColorContext(colorOptions);
+    if (!interaction.guild || !isColorRoleGuild(interaction.guild, ctx)) {
         await editPreviewFeedback(interaction, 'This panel only works inside the server.');
         return;
     }
@@ -1571,7 +1634,6 @@ async function applyCustomColorRole(interaction, style, colorOptions = null) {
         return;
     }
 
-    const ctx = resolveColorContext(colorOptions);
     const roleName = getMemberColorRoleName(member, interaction.user);
     const reason = `Color role updated for ${interaction.user.tag ?? interaction.user.username} (${interaction.user.id})`;
 
@@ -1618,18 +1680,29 @@ async function applyCustomColorRole(interaction, style, colorOptions = null) {
             if (!member.roles.cache.has(role.id)) {
                 await member.roles.add(role, rolePanelReason(interaction, 'Select custom color role'));
             }
-            await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'), ctx);
-
-            await editPreviewFeedback(
-                interaction,
+            const updatedMessage =
                 `**✅  Your personal color role has been updated!**\n` +
                 `- Personal Role Name: ${role}\n` +
                 `- Role Color: **${styleText(style)}**` +
-                (positioned ? '' : '\n-# Role color was applied, but staff may need to adjust the role position.')
-            );
+                (positioned ? '' : '\n-# Role color was applied, but staff may need to adjust the role position.');
+
+            try {
+                await removeActiveColorRoles(member, interaction.user, role.id, rolePanelReason(interaction, 'Replace active color role'), ctx);
+            } catch (removeErr) {
+                if (removeErr?.code === 'COLOR_ROLE_MANAGE_BLOCKED') {
+                    await editPreviewFeedback(
+                        interaction,
+                        `${updatedMessage}\n- ${removeErr.message} Your previous color role could not be removed.`
+                    );
+                    return;
+                }
+                throw removeErr;
+            }
+
+            await editPreviewFeedback(interaction, updatedMessage);
         });
     } catch (err) {
-        if (err?.code === 50013) {
+        if (discordErrorCode(err) === 50013) {
             await editPreviewFeedback(interaction, 'Role update blocked. Check bot permissions and role order.');
             return;
         }
@@ -1643,7 +1716,8 @@ async function applyCustomColorRole(interaction, style, colorOptions = null) {
 async function clearMemberColorRole(interaction, colorOptions = null) {
     await deferHidden(interaction);
 
-    if (!interaction.guild) {
+    const ctx = resolveColorContext(colorOptions);
+    if (!interaction.guild || !isColorRoleGuild(interaction.guild, ctx)) {
         await sendHiddenFeedback(interaction, 'This panel only works inside the server.');
         return;
     }
@@ -1653,8 +1727,6 @@ async function clearMemberColorRole(interaction, colorOptions = null) {
         await sendHiddenFeedback(interaction, 'Server profile not found.');
         return;
     }
-
-    const ctx = resolveColorContext(colorOptions);
 
     try {
         await runWithMemberLock(ctx, member.id, async () => {
@@ -1667,15 +1739,24 @@ async function clearMemberColorRole(interaction, colorOptions = null) {
                 rolesToRemove.push(customRoleToDelete);
             }
 
-            if (rolesToRemove.length > 0) {
-                for (const id of new Set(rolesToRemove.map(role => role.id))) {
-                    await member.roles.remove(id, rolePanelReason(interaction, 'Clear active color roles'));
+            const uniqueRolesToRemove = [...new Map(rolesToRemove.map(role => [role.id, role])).values()];
+            for (const roleToRemove of uniqueRolesToRemove) {
+                const roleError = await manageableRoleError(interaction.guild, roleToRemove);
+                if (roleError !== null) {
+                    await sendHiddenFeedback(interaction, roleError);
+                    return;
+                }
+            }
+
+            if (uniqueRolesToRemove.length > 0) {
+                for (const roleToRemove of uniqueRolesToRemove) {
+                    await member.roles.remove(roleToRemove.id, rolePanelReason(interaction, 'Clear active color roles'));
                 }
             }
 
             if (customRoleToDelete !== null) {
                 try {
-                    await deleteCustomColorRole(interaction.guild, customRoleToDelete, interaction.user, ctx.store);
+                    await deleteCustomColorRole(interaction.guild, customRoleToDelete, interaction.user, ctx);
                 } catch (deleteErr) {
                     if (deleteErr?.code === 'CUSTOM_COLOR_ROLE_DELETE_BLOCKED') {
                         await sendHiddenFeedback(interaction, `${deleteErr.message}\n- Your active color role was removed, but the custom role could not be deleted.`);
@@ -1689,7 +1770,7 @@ async function clearMemberColorRole(interaction, colorOptions = null) {
             await sendHiddenFeedback(interaction, '**❌  Your active color role has been removed.**');
         });
     } catch (err) {
-        if (err?.code === 50013) {
+        if (discordErrorCode(err) === 50013) {
             await sendHiddenFeedback(interaction, 'Role update blocked. Check bot permissions and role order.');
             return;
         }
@@ -2338,12 +2419,25 @@ function register(client, config) {
     config.colorRoleLifecycle = lifecycle;
     activeColorContext.store = store;
     activeColorContext.lifecycle = lifecycle;
+    activeColorContext.guildId = config.guildId ? String(config.guildId) : null;
     activeColorContext.presetAnchorId = config.colorRoleAnchorID || COLOR_ROLE_ANCHOR_ID;
     activeColorContext.customAnchorId = config.customColorRoleAnchorID || CUSTOM_COLOR_ROLE_ANCHOR_ID;
 
-    client.on(Events.GuildMemberRemove, member => { void lifecycle.handleMemberRemove(member); });
-    client.on(Events.GuildMemberUpdate, (oldMember, newMember) => { void lifecycle.handleMemberUpdate(oldMember, newMember); });
-    client.on(Events.GuildRoleDelete, role => { void lifecycle.handleRoleDeleted(role); });
+    client.on(Events.GuildMemberRemove, member => {
+        lifecycle.handleMemberRemove(member).catch(error => {
+            console.error('[CC LOG] Color role member remove handler error:', error);
+        });
+    });
+    client.on(Events.GuildMemberUpdate, (oldMember, newMember) => {
+        lifecycle.handleMemberUpdate(oldMember, newMember).catch(error => {
+            console.error('[CC LOG] Color role member update handler error:', error);
+        });
+    });
+    client.on(Events.GuildRoleDelete, role => {
+        lifecycle.handleRoleDeleted(role).catch(error => {
+            console.error('[CC LOG] Color role deleted handler error:', error);
+        });
+    });
     lifecycle.start();
 }
 

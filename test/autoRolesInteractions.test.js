@@ -553,6 +553,7 @@ function createColorHarness(t, { features = ['ENHANCED_ROLE_COLORS'], presetAnch
     }
 
     const colorOptions = {
+        guildId,
         colorRoleStore: store,
         colorRoleAnchorID: presetAnchorId,
         customColorRoleAnchorID: customAnchorId
@@ -879,4 +880,324 @@ test('register wires color role lifecycle listeners on the client', t => {
     assert.equal(client.listenerCount(Events.GuildMemberRemove), 1);
     assert.equal(client.listenerCount(Events.GuildMemberUpdate), 1);
     assert.equal(client.listenerCount(Events.GuildRoleDelete), 1);
+});
+
+test('cross-guild nickname updates and foreign panel interactions do not touch main-guild personal color roles', async t => {
+    const h = createColorHarness(t);
+    const member = h.addMember('296447098298171393', 'kaasfondue', { nickname: 'MainName' });
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    const savedId = h.store.getCustomRoleId(member.id);
+    assert.ok(savedId);
+
+    const foreignGuild = {
+        id: '999999999999999999',
+        features: ['ENHANCED_ROLE_COLORS'],
+        channels: {
+            cache: new Collection(),
+            async fetch() {
+                assert.fail('foreign guild member update must not fetch main guild log channel');
+            }
+        },
+        roles: {
+            cache: new Collection(),
+            async fetch() {
+                return null;
+            }
+        },
+        members: { cache: new Collection() }
+    };
+    const oldForeign = {
+        id: member.id,
+        user: { ...member.user },
+        nickname: 'Before',
+        avatar: null,
+        guild: foreignGuild,
+        displayAvatarURL: () => 'https://example.com/avatar.png'
+    };
+    const newForeign = { ...oldForeign, nickname: 'After' };
+    foreignGuild.members.cache.set(member.id, newForeign);
+
+    await userUpdatesLogger.handleGuildMemberUpdate(oldForeign, newForeign, {
+        guildId: h.guild.id,
+        logChannelID: 'log',
+        colorRoleStore: h.store
+    });
+    assert.equal(h.store.getCustomRoleId(member.id), savedId);
+    assert.equal(h.roles.get(savedId).name, 'MainName');
+
+    assert.equal(await syncMemberColorRoleName(newForeign, newForeign.user, h.colorOptions), false);
+    assert.equal(h.store.getCustomRoleId(member.id), savedId);
+
+    for (const customId of [
+        'cc:auto_roles:color_roles:apply:preset:ice:none',
+        'cc:auto_roles:color_roles:apply:solid:445566:none',
+        'cc:auto_roles:color_roles:clear'
+    ]) {
+        const foreignInteraction = h.makeInteraction(newForeign, customId);
+        foreignInteraction.guild = foreignGuild;
+        foreignInteraction.guildId = foreignGuild.id;
+        await handleAutoRoleButton(foreignInteraction, null, h.colorOptions);
+        assert.match(foreignInteraction.replies.at(-1)[1].content, /only works inside the server/);
+    }
+    assert.equal(h.store.getCustomRoleId(member.id), savedId);
+
+    // Main-guild nickname update still renames the saved role.
+    const oldMain = { ...member, nickname: 'MainName', avatar: null, displayAvatarURL: () => 'https://example.com/a.png' };
+    member.displayAvatarURL = () => 'https://example.com/a.png';
+    member.nickname = 'UpdatedMain';
+    await userUpdatesLogger.handleGuildMemberUpdate(oldMain, member, {
+        guildId: h.guild.id,
+        logChannelID: null,
+        colorRoleStore: h.store
+    });
+    assert.equal(h.roles.get(savedId).name, 'UpdatedMain');
+});
+
+test('transient guild.roles.fetch errors preserve saved preset and custom role IDs while 10011 forgets deleted roles', async t => {
+    const errors = [];
+    const warnings = [];
+    t.mock.method(console, 'error', (...args) => errors.push(args));
+    t.mock.method(console, 'warn', (...args) => warnings.push(args));
+
+    const h = createColorHarness(t);
+    const member = h.addMember('101', 'alice');
+    await handleAutoRoleButton(h.makeInteraction(member, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    const customId = h.store.getCustomRoleId(member.id);
+
+    const sunsetRole = h.makeRole({ id: '777', name: 'Sunset Gradient', position: 60 });
+    h.roles.set(sunsetRole.id, sunsetRole);
+    h.store.setPresetRoleId('sunset', sunsetRole.id);
+
+    const transientError = new HTTPError(503, 'Service Unavailable', 'GET', 'https://discord.com/api/v10/guilds/1/roles', {});
+    const originalFetch = h.guild.roles.fetch;
+    const uncachedGuild = {
+        ...h.guild,
+        roles: {
+            ...h.guild.roles,
+            cache: new Collection(),
+            async fetch() {
+                throw transientError;
+            }
+        }
+    };
+    const uncachedMember = { ...member, guild: uncachedGuild };
+
+    await assert.rejects(syncMemberColorRoleName(uncachedMember, member.user, h.colorOptions), err => err === transientError);
+    assert.equal(h.store.getCustomRoleId(member.id), customId);
+
+    const applyPresetInteraction = h.makeInteraction(uncachedMember, 'cc:auto_roles:color_roles:apply:preset:sunset:none');
+    applyPresetInteraction.guild = uncachedGuild;
+    await handleAutoRoleButton(applyPresetInteraction, null, h.colorOptions);
+    assert.match(applyPresetInteraction.replies.at(-1)[1].content, /Role update failed/);
+    assert.equal(h.store.getPresetRoleId('sunset'), sunsetRole.id);
+
+    const createCalledBefore = errors.length;
+    const roseInteraction = h.makeInteraction(uncachedMember, 'cc:auto_roles:color_roles:apply:preset:rose:none');
+    roseInteraction.guild = uncachedGuild;
+    await handleAutoRoleButton(roseInteraction, null, h.colorOptions);
+    assert.equal(h.store.getPresetRoleId('rose'), null);
+    assert.equal(errors.length, createCalledBefore + 1);
+
+    const lifecycle = new ColorRoleLifecycle({
+        client: new EventEmitter(),
+        guildId: h.guild.id,
+        store: h.store,
+        manageableRoleError: async () => null,
+        fetchRoster: async () => h.members
+    });
+    await assert.rejects(lifecycle.deleteIfUnused(uncachedGuild, member.id), err => err === transientError);
+    assert.equal(h.store.getCustomRoleId(member.id), customId);
+
+    // Anchor lookup remains best-effort on transient fetch error when creating a personal color role.
+    const bob = h.addMember('102', 'bob');
+    h.roles.delete(h.customAnchorId);
+    h.guild.roles.fetch = async id => {
+        if (String(id) === h.customAnchorId) throw transientError;
+        return originalFetch.call(h.guild.roles, id);
+    };
+    const bobInteraction = h.makeInteraction(bob, 'cc:auto_roles:color_roles:apply:solid:445566:none');
+    await handleAutoRoleButton(bobInteraction, null, h.colorOptions);
+    assert.ok(h.store.getCustomRoleId(bob.id));
+    assert.match(bobInteraction.replies.at(-1)[1].content, /staff may need to adjust the role position/);
+    assert.ok(warnings.some(args => String(args[0]).includes('Custom Color Roles anchor')));
+
+    // Unknown Role (10011) forgets the missing custom role in both auto_roles and ColorRoleLifecycle.
+    const missingRoleError = Object.assign(new Error('Unknown Role'), { code: 10011 });
+    h.roles.delete(customId);
+    h.guild.roles.fetch = async id => {
+        if (String(id) === customId) throw missingRoleError;
+        return originalFetch.call(h.guild.roles, id);
+    };
+    const result = await lifecycle.deleteIfUnused(h.guild, member.id);
+    assert.equal(result.status, 'forgotten');
+    assert.equal(h.store.getCustomRoleId(member.id), null);
+
+    h.store.setCustomRoleId(bob.id, '999999999999999999');
+    h.guild.roles.cache.delete('999999999999999999');
+    h.guild.roles.fetch = async () => {
+        throw missingRoleError;
+    };
+    assert.equal(await syncMemberColorRoleName(bob, bob.user, h.colorOptions), false);
+    assert.equal(h.store.getCustomRoleId(bob.id), null);
+});
+
+test('deleteCustomColorRole waits for ColorRoleLifecycle roster load before deleting unused roles', async t => {
+    const h = createColorHarness(t);
+    const client = new EventEmitter();
+    client.isReady = () => true;
+    client.guilds = { cache: new Collection([[h.guild.id, h.guild]]) };
+
+    const alice = h.addMember('101', 'alice');
+    const carol = h.addMember('103', 'carol');
+    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h.colorOptions);
+    await handleAutoRoleButton(h.makeInteraction(carol, 'cc:auto_roles:color_roles:apply:solid:445566:none'), null, h.colorOptions);
+    const aliceRoleId = h.store.getCustomRoleId(alice.id);
+    const carolRoleId = h.store.getCustomRoleId(carol.id);
+
+    // Bob holds Alice's personal role, but is not in guild.members.cache yet before roster load.
+    const uncachedBob = h.addMember('102', 'bob', { roleIds: [aliceRoleId] });
+    h.members.delete(uncachedBob.id);
+    const fullRoster = new Collection([
+        [alice.id, alice],
+        [uncachedBob.id, uncachedBob],
+        [carol.id, carol]
+    ]);
+
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const lifecycle = new ColorRoleLifecycle({
+        client,
+        guildId: h.guild.id,
+        store: h.store,
+        manageableRoleError: async () => null,
+        signal: controller.signal,
+        fetchRoster: async () => fullRoster
+    });
+    const options = { ...h.colorOptions, colorRoleLifecycle: lifecycle };
+
+    // Before rosterLoaded, switching to a preset removes Alice's role without deleting it.
+    await handleAutoRoleButton(h.makeInteraction(alice, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, options);
+    assert.equal(alice.roles.cache.has(aliceRoleId), false);
+    assert.equal(h.roles.has(aliceRoleId), true);
+    assert.equal(h.store.getCustomRoleId(alice.id), aliceRoleId);
+
+    // Clearing Carol before rosterLoaded removes Carol's role without deleting it either.
+    await handleAutoRoleButton(h.makeInteraction(carol, 'cc:auto_roles:color_roles:clear'), null, options);
+    assert.equal(carol.roles.cache.has(carolRoleId), false);
+    assert.equal(h.roles.has(carolRoleId), true);
+    assert.equal(h.store.getCustomRoleId(carol.id), carolRoleId);
+
+    // Once sweep loads the full roster, Bob keeps Alice's shared role while Carol's unused role is deleted.
+    await lifecycle.sweep();
+    assert.equal(lifecycle.rosterLoaded, true);
+    assert.equal(h.roles.has(aliceRoleId), true);
+    assert.equal(h.store.getCustomRoleId(alice.id), aliceRoleId);
+    assert.equal(h.roles.has(carolRoleId), false);
+    assert.equal(h.store.getCustomRoleId(carol.id), null);
+});
+
+test('ColorRoleLifecycle catches corrupt store errors cleanly and applyPresetColorRole/clear handle blocked roles', async t => {
+    const errors = [];
+    t.mock.method(console, 'error', (...args) => errors.push(args));
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    t.after(() => process.off('unhandledRejection', onUnhandled));
+
+    const h = createColorHarness(t);
+    const client = new EventEmitter();
+    client.isReady = () => false;
+    client.guilds = { cache: new Collection([[h.guild.id, h.guild]]) };
+
+    const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-corrupt-lifecycle-'));
+    t.after(() => fs.rmSync(brokenDir, { recursive: true, force: true }));
+    const corruptPath = path.join(brokenDir, 'color_roles.json');
+    fs.writeFileSync(corruptPath, '{');
+    const corruptStore = new ColorRoleStore({ filePath: corruptPath });
+
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const config = {
+        client,
+        guildId: h.guild.id,
+        colorRoleStore: corruptStore,
+        shutdownSignal: controller.signal
+    };
+    register(client, config);
+    const lifecycle = config.colorRoleLifecycle;
+    lifecycle.schedule = () => ({ unref() {} });
+
+    const member101 = h.addMember('101', 'alice');
+    const member102 = h.addMember('102', 'ben');
+
+    // First call triggers real JSON_STORE_CORRUPT from disk and logs through failureStreak without rejecting.
+    await lifecycle.handleRoleDeleted({ id: '777', guild: h.guild });
+    assert.equal(errors.length, 1);
+
+    // Subsequent listener errors on member handlers also log through failureStreak cleanly.
+    const persistentCorruptError = Object.assign(new Error('Corrupt JSON'), { code: 'JSON_STORE_CORRUPT' });
+    corruptStore.state = null;
+    t.mock.method(corruptStore, 'getCustomRoleId', () => { throw persistentCorruptError; });
+    await lifecycle.handleMemberRemove(member101);
+    await lifecycle.handleMemberUpdate({ ...member102, partial: true }, member102);
+    assert.equal(errors.length, 3);
+
+    // Client listeners attached by register() catch even unexpected rejections.
+    t.mock.method(lifecycle, 'handleRoleDeleted', async () => { throw new Error('unexpected role hook error'); });
+    t.mock.method(lifecycle, 'handleMemberRemove', async () => { throw new Error('unexpected remove hook error'); });
+    t.mock.method(lifecycle, 'handleMemberUpdate', async () => { throw new Error('unexpected update hook error'); });
+    client.emit(Events.GuildRoleDelete, { id: '778', guild: h.guild });
+    client.emit(Events.GuildMemberRemove, member101);
+    client.emit(Events.GuildMemberUpdate, member102, member102);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(unhandled.length, 0);
+    assert.equal(errors.length, 6);
+    errors.length = 0;
+
+    // Fresh isolated harness after register() verified corrupt store handling.
+    const h2 = createColorHarness(t);
+    const bob = h2.addMember('102', 'bob');
+    await handleAutoRoleButton(h2.makeInteraction(bob, 'cc:auto_roles:color_roles:apply:solid:112233:none'), null, h2.colorOptions);
+    const bobRoleId = h2.store.getCustomRoleId(bob.id);
+    const bobRole = h2.roles.get(bobRoleId);
+
+    // Simulate a saved personal color role that was moved above the bot's top role and is no longer worn.
+    bob.roles.cache.delete(bobRoleId);
+    bobRole.position = 150;
+    const presetReply = h2.makeInteraction(bob, 'cc:auto_roles:color_roles:apply:preset:ice:none');
+    await handleAutoRoleButton(presetReply, null, h2.colorOptions);
+    const presetText = presetReply.replies.at(-1)[1].content;
+    assert.match(presetText, /You have been assigned the/);
+    assert.match(presetText, /The bot role must be higher than/);
+    assert.match(presetText, /previous custom color role could not be deleted/);
+    assert.equal(errors.length, 0);
+
+    // When a held role is above the bot's top role, manageableRoleError runs before member.roles.remove.
+    const removeCalls = [];
+    const carol = h2.addMember('103', 'carol');
+    await handleAutoRoleButton(h2.makeInteraction(carol, 'cc:auto_roles:color_roles:apply:preset:ice:none'), null, h2.colorOptions);
+    const iceId = h2.store.getPresetRoleId('ice');
+    const iceRole = h2.roles.get(iceId);
+    const originalRemove = carol.roles.remove;
+    carol.roles.remove = async (...args) => {
+        removeCalls.push(args);
+        return originalRemove(...args);
+    };
+    iceRole.position = 150;
+
+    const clearReply = h2.makeInteraction(carol, 'cc:auto_roles:color_roles:clear');
+    await handleAutoRoleButton(clearReply, null, h2.colorOptions);
+    assert.equal(removeCalls.length, 0);
+    assert.match(clearReply.replies.at(-1)[1].content, /The bot role must be higher than/);
+    assert.equal(carol.roles.cache.has(iceId), true);
+
+    const switchReply = h2.makeInteraction(carol, 'cc:auto_roles:color_roles:apply:preset:rose:none');
+    await handleAutoRoleButton(switchReply, null, h2.colorOptions);
+    assert.equal(removeCalls.length, 0);
+    assert.match(switchReply.replies.at(-1)[1].content, /You have been assigned the/);
+    assert.match(switchReply.replies.at(-1)[1].content, /The bot role must be higher than/);
+    assert.match(switchReply.replies.at(-1)[1].content, /previous color role could not be removed/);
+    assert.equal(errors.length, 0);
 });

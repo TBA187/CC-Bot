@@ -5,7 +5,11 @@ const { Events } = require('discord.js');
 const { fetchGuildMemberRoster } = require('./guildMemberRoster.js');
 const { runtimeActivity } = require('./runtimeActivity.js');
 const { FailureStreak } = require('./failureStreak.js');
-const { isTransientDiscordError } = require('./networkErrors.js');
+const { temporaryFailure } = require('./networkErrors.js');
+
+function discordErrorCode(error) {
+    return Number(error?.code ?? error?.rawError?.code);
+}
 
 class ColorRoleLifecycle {
     constructor({
@@ -73,7 +77,15 @@ class ColorRoleLifecycle {
             if (!roleId) return { status: 'none' };
             if (this.store.getAllPresetRoleIds().includes(roleId)) return { status: 'protected_preset' };
 
-            const role = guild.roles.cache.get(roleId) ?? await guild.roles.fetch(roleId).catch(() => null);
+            let role = guild.roles.cache.get(roleId);
+            if (role === undefined) {
+                try {
+                    role = (await guild.roles.fetch(roleId)) ?? null;
+                } catch (error) {
+                    if (discordErrorCode(error) !== 10011) throw error;
+                    role = null;
+                }
+            }
             if (!role) {
                 this.store.setCustomRoleId(targetMemberId, null);
                 return { status: 'forgotten' };
@@ -119,7 +131,7 @@ class ColorRoleLifecycle {
 
             if (rosterOwner || cachedOwner) {
                 const liveOwner = await guild.members.fetch({ user: targetMemberId, force: true, cache: false }).catch(error => {
-                    if (error?.code === 10007) return null;
+                    if (discordErrorCode(error) === 10007) return null;
                     throw error;
                 });
                 if (this.stopped) return { status: 'stopped' };
@@ -138,7 +150,7 @@ class ColorRoleLifecycle {
             try {
                 await role.delete(reason || `Delete unused personal color role for user ${targetMemberId}`);
             } catch (error) {
-                if (error?.code !== 10011) throw error;
+                if (discordErrorCode(error) !== 10011) throw error;
             }
             this.store.setCustomRoleId(targetMemberId, null);
             return { status: 'deleted', roleId };
@@ -148,27 +160,39 @@ class ColorRoleLifecycle {
     async handleRoleDeleted(role) {
         if (this.stopped || !role?.guild || String(role.guild.id) !== String(this.guildId)) return;
         const roleId = String(role.id);
-        await this.withPresetLock(async () => {
-            for (const [presetId, savedId] of this.store.getPresetEntries()) {
-                if (savedId === roleId) this.store.setPresetRoleId(presetId, null);
-            }
-        });
-        const customHolders = this.store.getCustomEntries()
-            .filter(([, savedId]) => savedId === roleId)
-            .map(([memberId]) => memberId);
-        for (const memberId of customHolders) {
-            await this.withMemberLock(memberId, async () => {
-                if (this.store.getCustomRoleId(memberId) === roleId) {
-                    this.store.setCustomRoleId(memberId, null);
+        try {
+            await this.withPresetLock(async () => {
+                for (const [presetId, savedId] of this.store.getPresetEntries()) {
+                    if (savedId === roleId) this.store.setPresetRoleId(presetId, null);
                 }
             });
+            const customHolders = this.store.getCustomEntries()
+                .filter(([, savedId]) => savedId === roleId)
+                .map(([memberId]) => memberId);
+            for (const memberId of customHolders) {
+                await this.withMemberLock(memberId, async () => {
+                    if (this.store.getCustomRoleId(memberId) === roleId) {
+                        this.store.setCustomRoleId(memberId, null);
+                    }
+                });
+            }
+            this.failureStreak.forget(`role:${roleId}`);
+        } catch (error) {
+            if (!this.stopped) {
+                this.failureStreak.fail(
+                    `role:${roleId}`,
+                    `[CC LOG] Could not update saved color roles after role ${roleId} was deleted:`,
+                    error,
+                    { expected: temporaryFailure(error) }
+                );
+            }
         }
     }
 
     async handleMemberRemove(member) {
         if (this.stopped || !member?.guild || String(member.guild.id) !== String(this.guildId)) return;
-        if (!this.store.getCustomRoleId(member.id)) return;
         try {
+            if (!this.store.getCustomRoleId(member.id)) return;
             await this.deleteIfUnused(member.guild, member.id, {
                 reason: `Delete unused personal color role after user ${member.id} left`
             });
@@ -179,7 +203,7 @@ class ColorRoleLifecycle {
                     `member:${member.id}`,
                     `[CC LOG] Could not clean up personal color role for departed member ${member.id}:`,
                     error,
-                    { expected: isTransientDiscordError(error) }
+                    { expected: temporaryFailure(error) }
                 );
             }
         }
@@ -187,11 +211,11 @@ class ColorRoleLifecycle {
 
     async handleMemberUpdate(oldMember, newMember) {
         if (this.stopped || !newMember?.guild || String(newMember.guild.id) !== String(this.guildId)) return;
-        const roleId = this.store.getCustomRoleId(newMember.id);
-        if (!roleId) return;
-        if (newMember.roles?.cache?.has(roleId)) return;
-        if (!oldMember?.partial && oldMember?.roles?.cache && !oldMember.roles.cache.has(roleId)) return;
         try {
+            const roleId = this.store.getCustomRoleId(newMember.id);
+            if (!roleId) return;
+            if (newMember.roles?.cache?.has(roleId)) return;
+            if (!oldMember?.partial && oldMember?.roles?.cache && !oldMember.roles.cache.has(roleId)) return;
             await this.deleteIfUnused(newMember.guild, newMember.id, {
                 reason: `Delete unused personal color role removed from user ${newMember.id}`
             });
@@ -202,7 +226,7 @@ class ColorRoleLifecycle {
                     `member:${newMember.id}`,
                     `[CC LOG] Could not clean up personal color role removed from member ${newMember.id}:`,
                     error,
-                    { expected: isTransientDiscordError(error) }
+                    { expected: temporaryFailure(error) }
                 );
             }
         }
@@ -243,7 +267,7 @@ class ColorRoleLifecycle {
                     'sweep',
                     '[CC LOG] Color role cleanup failed:',
                     error,
-                    { expected: isTransientDiscordError(error) }
+                    { expected: temporaryFailure(error) }
                 );
             }
         } finally {

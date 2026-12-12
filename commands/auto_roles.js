@@ -288,8 +288,9 @@ class AutoRoles {
     }
 
     colorOptions() {
-        if (!this.config?.colorRoleStore) return null;
+        if (!this.config?.colorRoleStore && !this.config?.guildId) return null;
         return {
+            guildId: this.config.guildId,
             colorRoleStore: this.config.colorRoleStore,
             colorRoleLifecycle: this.config.colorRoleLifecycle,
             colorRoleAnchorID: this.config.colorRoleAnchorID,

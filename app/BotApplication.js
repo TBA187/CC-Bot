@@ -81,6 +81,7 @@ class BotApplication {
             await this.startupStep('member audit history', () => memberHistory.restore());
             memberHistory.startSyncLoop();
             await this.startupStep('translation data', () => this.translation.restore());
+            await this.startupStep('invite tracking data', () => this.invites.restore());
             // Saved suggestions remain usable while a cold database load finishes in the background.
             await lifecycle.preload(() => scoutServers.warmAutocomplete(), {
                 timeoutCode: 'AUTOCOMPLETE_PRELOAD_TIMEOUT',
@@ -136,6 +137,7 @@ class BotApplication {
         this.auctionMonitor.start().catch(error => this.console.error('[CC LOG] Auction monitor failed to start:', error));
         this.scoutServers.start().catch(error => this.console.error('[CC LOG] PvP scouting ingestion failed to start:', error));
         this.translation.start();
+        this.invites.start();
         require('../events/userUpdatesLogger.js').primeUserProfileCache(commandConfig);
         require('../tasks/cooldownNotifier.js').execute(client, commandConfig);
         require('../tasks/proNotifications.js').execute(client, appConfig, notificationStore);
@@ -178,6 +180,7 @@ class BotApplication {
         stop(() => this.tbaForumShopMonitor.stop?.());
         stop(() => this.auctionMonitor.stop?.());
         stop(() => this.translation.stop());
+        stop(() => this.invites.stop());
         stop(() => this.scoutServers.stop());
         stop(() => this.discordTransport.stop());
         stop(() => this.botDiagnostics.stop());

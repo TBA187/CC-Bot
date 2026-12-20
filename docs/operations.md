@@ -24,7 +24,7 @@ Optional database connection settings:
 | `DB_RETRY_MAX_COOLDOWN_MS` | `60000` |
 | `DB_STATUS_LOG_INTERVAL_MS` | `300000` |
 
-An unreadable guild-settings, dungeon or notification recovery file is preserved with a `.corrupt-*` suffix and is not reset to empty state. Resolve the file error or restore a verified backup before restarting. Pending local updates must be retained when repairing a file.
+An unreadable guild-settings, dungeon, notification or invite recovery file is preserved with a `.corrupt-*` suffix and is not reset to empty state. Resolve the file error or restore a verified backup before restarting. Pending local updates must be retained when repairing a file.
 
 ## Server configuration
 
@@ -143,6 +143,38 @@ Translations are posted as replies, combine rapid consecutive lines from the sam
 
 Apply [the translation schema](../sql/create_translation_tables.sql) before enabling auto-translation. Rules, usage counters, learned channels and the phrase cache also mirror into `data/translation.json`, which is replayed when MySQL returns.
 
+## Invite tracking
+
+MySQL is the primary store: apply [the invite schema](../sql/create_invite_tracking_tables.sql), or let startup create its tables. `data/invites.json` retains pending writes until MySQL confirms them and holds all invite data in JSON mode. Keep a nonempty fallback file during outages and host changes. Starting during an outage without pending data shows incomplete history until MySQL recovers.
+
+The bot needs **Manage Server** to read invite links. With **View Audit Log** it also credits links that disappear during a join; without it, staff confirm the possible inviter.
+
+| Command | Access | Purpose |
+| --- | --- | --- |
+| `/invites rank [member] [start_time] [end_time]` | Everyone | Member totals for all time or between optional start and end times. Additional pending details are visible to that member and staff. |
+| `/invites leaderboard [start_time] [end_time]` | Everyone, unless limited to staff | Rankings for all time or between optional start and end times. |
+| `/invites review [member]` | Leaders, Admins, Officers | Private panel for cases needing review, all cases, join history and referrals. `member` also accepts the user ID of someone who left. Approve or exclude a case or a single join, or correct an original referral's inviter. Retains reasons, reviewer and original evidence. |
+| `/invites config` | Leaders, Admins | Risk detection, thresholds, inviter-pattern limits, trusted inviters, exclusions, leaderboard access, health and live-board unregistration. |
+| `/invites perm [channel] [description] [start_time] [end_time] [required_roles] [board]` | Leaders, Admins | Post a live board, or update the board selected in `board`; new boards default to the current channel. |
+
+For `/invites rank` and `/invites leaderboard`, `start_time` accepts `all`, a past duration such as `5m` (five minutes) or `1mo` (one calendar month), or a UTC datetime. `end_time` accepts `now` (the default), a past duration such as `5m` for a cutoff five minutes ago, or a UTC datetime such as `2026-12-01 18:00`.
+
+`/invites perm` posts a permanent leaderboard embed showing the top 20 ranked members. When more members are ranked, a **Show More** button opens a private, paged copy for the member who pressed it. After the board ends, the private pages keep the standings saved at finalization. Up to three live boards can be active. `start_time` counts only invites from that point: `now` for the moment the command runs, a time ago such as `7 days`, `2w`, `1mo` or `1y` (months and years follow the calendar), a UTC date and time such as `2026-11-20 18:00`, or `all` for all time. A relative start is fixed when the command runs. `end_time` ends the board automatically: a time from now such as `7d` or `1mo`, a UTC date and time, or `never` to remove the end. At that time the board stops counting, turns into its final standings and frees its slot; `/invites config` shows each board's date range. `description` adds text above the standings. `required_roles` lists only members who currently hold at least one of the selected roles (type `@` to select them); invites are still counted for everyone, and the final standings use the roles held when the board ends. To change a board's settings or refresh it, select it in `board`; the list shows each board's channel and start. Empty options keep the current values, `description: none` removes the description and `required_roles: all` shows everyone again. Without `board`, `/invites perm` never changes an existing board: it refreshes a board in that channel only when the start, end, description and required roles are all the same, and otherwise posts a new one. Boards update automatically, including their footer timestamp, resume after restarts, and include a **Refresh** button to redraw the board on demand. Deleting a board's message or channel automatically unregisters it. To stop a board, or to move it to another channel, use **Unregister live board** in `/invites config`: **Unregister** turns its message into the final standings for the dates it covered, and **Unregister & Delete** also deletes the message.
+
+Referral invite totals are categorized as `regular - left - fake + bonus`. Matched, low-risk referrals count immediately once Discord membership screening is complete. Pending reports identify staff review, screening or history reconciliation as the reason. Deductions are never doubled. “Fake” means credit excluded by staff review or self-invites, not proven fraud. Bonus is currently zero. Rejoins retain the original referral owner without creating another referral invite count.
+
+Leaderboards sort by total invites, then by the earliest time a member most recently reached that total. Dropping below a total and later returning to it gives a new tie-break date.
+
+Risk review starts at 30/100. Account age contributes 15 points below 24 hours or 10 points below the configured young-account age (seven days by default). Three joins by the same account within an hour contribute 10 points. Age or repeated joins alone do not hold referral credit. Suspicious bursts require 10 joins in 60 seconds with at least 60% young accounts by default. One inviter is also flagged for staff when 3 young-account referrals within 24 hours, 5 within 7 days or 10 within 30 days have no staff decision and young accounts are at least 60% of that inviter's referrals in the same period, or when 3 accounts they referred within 30 days were created within 24 hours of each other (defaults). These flags do not hold referral credit, and inviters marked as trusted in `/invites config` are not checked for them. Discord spam flags, names blocked by AutoMod, creation clusters and rapid departures also inform risk; avatars and similar names are weaker evidence.
+No automatic punishment occurs. Approval does not establish an unknown inviter or bypass Discord membership screening. Correcting an inviter does not approve unresolved risk findings.
+Change detection thresholds with `/invites config`.
+
+**Risk detection** in `/invites config` turns these checks on or off; it is on by default. While it is off, join bursts, risky joins, inviter patterns and rapid departures are not checked, risk scores do not hold referral credit, and no new risk cases or alerts are created. Invite counting, inviter confirmations and cases opened earlier continue. Turning it back on checks every recorded join again.
+
+Cases that need a staff decision go to `logChannelID` and mention `ownerID`; updates edit the existing message without repeated pings. Each alert's **Review** button opens that case in the review panel and keeps working after restarts. Once staff approve, exclude or correct a case, its alert shows the decision and reason and the button is turned off; the case remains under **All cases** in `/invites review`. Unknown inviters are recorded as information notices under **All cases** in `/invites review` without a log-channel message; they are not open reviews and do not count as fake. Restarts or connection gaps can prevent a reliable invite match; already confirmed inviters remain saved. An unknown original inviter cannot receive referral credit unless staff correct the record using independent evidence. `/invites review` shows whether credit counts, why it is held, and the next step.
+
+Discord provides no invite code in join events. Usage comparisons can remain ambiguous. When a link disappears during a join, the bot checks the audit log: a link that ran out of uses is credited to its owner, and a manually deleted link counts only the uses its audit entry records. Staff confirm the possible inviter only when the audit log cannot be read or the link's channel was deleted. Joins still waiting for that confirmation are checked against the audit log again while Discord keeps it (45 days); staff decisions are never replaced.
+
 ## Runtime files and backups
 
 Stop the old bot instance before moving hosts. Back up MySQL and preserve the feature state below, particularly pending updates that have not reached the database.
@@ -163,6 +195,7 @@ Stop the old bot instance before moving hosts. Back up MySQL and preserve the fe
 | `tba_forum_shops.json` | Forum shop recovery checkpoints. |
 | `translation.json` | Translation rules, usage counters, learned languages, the phrase cache and pending database writes. |
 | `forum_auctions.json` | Pending auction database operations and any outage snapshot; full auction state when using JSON-only storage. Do not switch a healthy MySQL journal to JSON-only mode without first exporting a full snapshot. |
+| `invites.json` | Pending invite writes, cleared after confirmed MySQL synchronization; all invite data in JSON mode. |
 | `scout-autocomplete-cache.json`, `scout-autocomplete-silver-cache.json` | Gold and Silver search indexes, rebuildable from the database. |
 | `tesseract-cache/` | Reusable OCR language data. |
 | `logs/cc-YYYY-MM.log` | Runtime diagnostic output. |

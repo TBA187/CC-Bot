@@ -287,7 +287,9 @@ test('recoverable warnings get a reply only after the same subsystem reports rec
         ['[PRO NOTIFICATIONS] MySQL storage unavailable (ETIMEDOUT). Using JSON; pending settings and subscriptions will retry automatically.',
             '[PRO NOTIFICATIONS] MySQL storage restored; pending JSON data is synchronizing.'],
         ['[TRANSLATION] MySQL storage unavailable; using the JSON recovery file: Error: connect ECONNREFUSED',
-            '[TRANSLATION] MySQL storage recovered and synchronized.']
+            '[TRANSLATION] MySQL storage recovered and synchronized.'],
+        ['[CC LOG] Invite MySQL storage unavailable; the local fallback retains pending work. Retrying in 30 seconds: ECONNREFUSED',
+            '[CC LOG] Invite MySQL storage restored.']
     ];
     for (const [warning, recovery] of scenarios) {
         consoleObject.warn(warning);

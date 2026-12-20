@@ -16,7 +16,7 @@ function fixture(error, { command = true, canAcknowledge = true, privateReply = 
     const interaction = {
         id: '1', commandName: 'forlorn', deferred: false, replied: false,
         isAutocomplete: () => false, isButton: () => !command, isStringSelectMenu: () => false, isUserSelectMenu: () => false,
-        isChannelSelectMenu: () => false, isModalSubmit: () => false, isMessageContextMenuCommand: () => false,
+        isChannelSelectMenu: () => false, isRoleSelectMenu: () => false, isModalSubmit: () => false, isMessageContextMenuCommand: () => false,
         isChatInputCommand: () => command, isCommand: () => command,
         customId: command ? undefined : 'dgn:run:room1',
         async reply(payload) { calls.push(['reply', payload]); return privateReply(payload); },

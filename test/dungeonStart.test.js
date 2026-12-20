@@ -20,7 +20,7 @@ function fixture(options = {}) {
         user: { id: 'leader', username: 'Leader' }, member: { displayName: 'Leader' },
         options: { getString: name => ({ dungeon_start: '5h', ...options })[name] ?? null },
         isAutocomplete: () => false, isButton: () => false, isStringSelectMenu: () => false,
-        isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isModalSubmit: () => false,
+        isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isRoleSelectMenu: () => false, isModalSubmit: () => false,
         isMessageContextMenuCommand: () => false, isChatInputCommand: () => true,
         async deferReply(payload) { calls.push(['deferReply', payload]); this.deferred = true; },
         async reply(payload) { calls.push(['reply', payload]); Object.assign(shown, payload); this.replied = true; },

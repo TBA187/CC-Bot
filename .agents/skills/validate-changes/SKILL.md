@@ -33,6 +33,7 @@ Map each changed file to its tests. With Node 22+, `node --test` expands quoted 
 | Changed code | Start with |
 | --- | --- |
 | `features/auctions/` | `"test/auction*.test.js"` (see the `pro-auctions` skill) |
+| `features/invites/`, `commands/invites.js`, `events/invites.js` | `"test/invite*.test.js"` (see the `invites` skill) |
 | `utils/discordEditPacer.js` | `test/discordEditPacer.test.js "test/auction*.test.js" test/giveawayRefresh.test.js` |
 | `features/pvp-scouting/`, `commands/scout*.js`, `events/pvpScouting.js`, `events/scoutRoster.js` | `"test/scout*.test.js" "test/pvpScout*.test.js" test/pvpScouting.test.js test/pokemonScoutDetails.test.js test/guildMemberSettings.test.js` (see the `pvp-scouting` skill) |
 | `commands/pvp-king/`, `tasks/cooldownNotifier.js` | `"test/pvpKing*.test.js" test/pvpHelper.test.js test/pvpHistoryMessages.test.js test/cooldownNotifier.test.js` |
@@ -44,7 +45,7 @@ Map each changed file to its tests. With Node 22+, `node --test` expands quoted 
 | `features/pro-notifications/`, `tasks/proNotifications.js`, `commands/notifications.js`, `commands/admin.js` | `test/proNotifications.test.js test/notificationStore.test.js test/notificationCommands.test.js` |
 | `features/guild-settings/`, `commands/cc-settings.js` | `test/guildSettingsStore.test.js test/ccSettings.test.js` |
 | `commands/dungeon_recruitment.js`, `events/dungeonRecruitmentReminder.js` | `"test/dungeon*.test.js"` |
-| `utils/durations.js` | `test/durations.test.js test/giveaways.test.js test/dungeonStart.test.js` |
+| `utils/durations.js` | `test/durations.test.js test/giveaways.test.js test/dungeonStart.test.js test/inviteCommands.test.js` |
 | `utils/guildMemberRoster.js` | `test/guildMemberRoster.test.js test/serverTagRoleManager.test.js test/scoutRoster.test.js test/memberTimeoutEvents.test.js test/pvpHelper.test.js test/pvpKingServers.test.js` |
 | Audit log events, `utils/memberAudit*.js`, `utils/logHelpers.js` | `"test/memberAudit*.test.js" test/memberTimeoutEvents.test.js test/threadLogs.test.js test/loggingReliability.test.js test/boostVoiceEvents.test.js test/messageCreateWrite.test.js` |
 | `commands/auto_roles.js`, `events/auto_roles.js`, `utils/colorRoleStore.js`, `utils/colorRoleLifecycle.js`, `utils/serverTagRoleManager.js`, `utils/serverTagWelcomes.js`, `events/roleDetector.js` | `test/autoRolesInteractions.test.js test/serverTagRoleManager.test.js test/memberAuditEvents.test.js` |

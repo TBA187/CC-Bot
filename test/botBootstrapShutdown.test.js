@@ -83,6 +83,9 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
             settings: {}, store: {}, service: {}, router: {}, alerts: {},
             async restore() {}, start() {}, async stop() {}
         }) },
+        './features/invites/index.js': { createInviteFeature: () => ({
+            tracker: {}, async restore() {}, start() {}, async stop() {}
+        }) },
         './features/auctions/AuctionDiscord.js': { handleAuctionButton: async () => false, temporaryAuctionFailure: () => false },
         './features/pvp-scouting/ScoutServerRegistry.js': { ScoutServerRegistry: class {
             get() { return { store: new FakeStore(), ingestor: new FakeIngestor() }; }

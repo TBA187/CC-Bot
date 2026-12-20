@@ -60,6 +60,11 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
                     const settings = commandMap.get('cc-settings');
                     if (settings && await settings.handleButton(interaction)) return true;
                 }
+                // Invite alert Review buttons and live leaderboard buttons are public and stay on messages after restarts.
+                if (interaction.customId?.startsWith('invites:')) {
+                    const invites = commandMap.get('invites');
+                    if (invites && await invites.handleButton(interaction)) return true;
+                }
                 if (interaction.customId?.startsWith('pvp-scout:')) {
                     const scout = commandMap.get('scout');
                     if (scout && await scout.handleButton(interaction)) return true;
@@ -88,10 +93,15 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
             }
 
             // Select Menu Handling
-            if (interaction.isStringSelectMenu() || interaction.isUserSelectMenu() || interaction.isChannelSelectMenu()) {
+            if (interaction.isStringSelectMenu() || interaction.isUserSelectMenu() || interaction.isChannelSelectMenu()
+                || interaction.isRoleSelectMenu()) {
                 if (interaction.customId?.startsWith('send_message:')) {
                     const builder = commandMap.get('send_message');
                     if (builder && await builder.handleSelect(interaction)) return true;
+                }
+                if (interaction.customId?.startsWith('invites:')) {
+                    const invites = commandMap.get('invites');
+                    if (invites && await invites.handleSelect(interaction)) return true;
                 }
                 if (interaction.customId?.startsWith('scout-settings:')) {
                     const settings = commandMap.get('scout-settings');
@@ -122,6 +132,10 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
                 if (interaction.customId?.startsWith('pvp-scout-review:modal:')) {
                     const review = commandMap.get('scout-review');
                     if (review && await review.handleModal(interaction)) return true;
+                }
+                if (interaction.customId?.startsWith('invites:')) {
+                    const invites = commandMap.get('invites');
+                    if (invites && await invites.handleModal(interaction)) return true;
                 }
                 for (const command of new Set(commandMap.values())) {
                     if (typeof command.handleModal === 'function') {

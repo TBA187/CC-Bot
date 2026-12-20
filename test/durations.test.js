@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseRelativeDuration, addRelativeDuration, MAX_SUPPORTED_MS } = require('../utils/durations.js');
+const { parseRelativeDuration, addRelativeDuration, MAX_SUPPORTED_MS, MIN_SUPPORTED_MS } = require('../utils/durations.js');
 
 const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, DAY = 24 * HOUR, WEEK = 7 * DAY;
 const after = (text, start = '2026-01-31T12:00:00.000Z') => addRelativeDuration(new Date(start), parseRelativeDuration(text)).toISOString();
@@ -87,4 +87,15 @@ test('results past the supported date range are refused instead of producing Inv
     assert.throws(() => addRelativeDuration(new Date(MAX_SUPPORTED_MS), { months: 0, ms: 1 }), /supported date range/);
     assert.equal(addRelativeDuration(new Date(MAX_SUPPORTED_MS - 1), { months: 0, ms: 1 }).getTime(), MAX_SUPPORTED_MS);
     assert.equal(addRelativeDuration(Date.UTC(2026, 0, 1), { months: 0, ms: HOUR }).toISOString(), '2026-01-01T01:00:00.000Z');
+});
+
+test('negative durations shift back by calendar months and stop at year 1', () => {
+    const start = Date.parse('2026-03-31T12:00:00.000Z');
+    assert.equal(addRelativeDuration(start, { months: -1, ms: 0 }).toISOString(), '2026-02-28T12:00:00.000Z');
+    assert.equal(addRelativeDuration(start, { months: -12, ms: -HOUR }).toISOString(), '2025-03-31T11:00:00.000Z');
+    assert.equal(addRelativeDuration(start, { months: 0, ms: -WEEK }).toISOString(), '2026-03-24T12:00:00.000Z');
+    assert.equal(new Date(MIN_SUPPORTED_MS).toISOString(), '0001-01-01T00:00:00.000Z');
+    assert.equal(addRelativeDuration(new Date(MIN_SUPPORTED_MS + 1), { months: 0, ms: -1 }).getTime(), MIN_SUPPORTED_MS);
+    assert.throws(() => addRelativeDuration(new Date(MIN_SUPPORTED_MS), { months: 0, ms: -1 }), /supported date range/);
+    assert.throws(() => addRelativeDuration(start, { months: -2026 * 12, ms: 0 }), /supported date range/);
 });

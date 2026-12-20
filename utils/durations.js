@@ -21,7 +21,8 @@ const WORD_AMOUNTS = { a: 1, an: 1, one: 1 };
 const PART_RE = new RegExp(String.raw`(\d+(?:\.\d+)?|\.\d+|(?:an|a|one)(?=\s))\s*(`
     + [...UNITS.keys()].sort((first, second) => second.length - first.length).join('|') + ')(?![a-z])', 'giu');
 const SEPARATOR_RE = /^(?:[\s,+&]|and\b)*$/iu;
-// ISO 8601 four-digit years, which is also the MySQL DATETIME range.
+// ISO 8601 four-digit years. The upper bound is also the end of the MySQL DATETIME range.
+const MIN_SUPPORTED_MS = new Date(0).setUTCFullYear(1, 0, 1);
 const MAX_SUPPORTED_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 const RANGE_ERROR = 'That duration reaches past the supported date range.';
 
@@ -53,7 +54,7 @@ function parseRelativeDuration(value) {
 
 // Shifts by whole calendar months, keeping the time of day and clamping the day
 // to the target month (one month after January 31 is the end of February), then
-// adds the remaining milliseconds.
+// adds the remaining milliseconds. Negative months and milliseconds shift back.
 function addRelativeDuration(start, { months = 0, ms = 0 }) {
     const base = new Date(start instanceof Date ? start.getTime() : start);
     let result = base.getTime();
@@ -68,8 +69,8 @@ function addRelativeDuration(start, { months = 0, ms = 0 }) {
         result = shifted.getTime();
     }
     result += ms;
-    if (!Number.isFinite(result) || result > MAX_SUPPORTED_MS) throw new Error(RANGE_ERROR);
+    if (!Number.isFinite(result) || result < MIN_SUPPORTED_MS || result > MAX_SUPPORTED_MS) throw new Error(RANGE_ERROR);
     return new Date(result);
 }
 
-module.exports = { parseRelativeDuration, addRelativeDuration, MAX_SUPPORTED_MS };
+module.exports = { parseRelativeDuration, addRelativeDuration, MIN_SUPPORTED_MS, MAX_SUPPORTED_MS };

@@ -15,6 +15,7 @@ const { NOTIFICATION_DEFINITIONS } = require('../features/pro-notifications/noti
 const { createGuildApplicationMonitor } = require('../features/guild-applications/index.js');
 const { createTbaForumShopMonitor } = require('../features/tba-forum-shops/index.js');
 const { createAuctionMonitor } = require('../features/auctions/index.js');
+const { createInviteFeature } = require('../features/invites/index.js');
 const { ScoutServerRegistry } = require('../features/pvp-scouting/ScoutServerRegistry.js');
 const { ScoutRosterStore } = require('../features/pvp-scouting/ScoutRosterStore.js');
 const { createTranslationFeature } = require('../features/translation/index.js');
@@ -127,6 +128,8 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         storageMode: processObject.env.STORAGE_MODE, processObject, consoleObject: console,
         signal: lifecycle.signal
     });
+    const invites = createInviteFeature({ client, db, config: appConfig, filePath: path.join(rootPath, 'data', 'invites.json'),
+        storageMode: processObject.env.STORAGE_MODE, consoleObject: console });
 
     // Keep the command constructor contract shared by commands and event modules.
     const commandConfig = {
@@ -187,7 +190,8 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         onCooldown,
         commandMap,
         guildSettingsCache,
-        translation
+        translation,
+        invites
     };
 
     configureXpRecovery(commandConfig);
@@ -196,7 +200,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         token, clientId, client, commandConfig, commandMap, guildSettings, botDiagnostics,
         interactionDiagnostics, discordTransport, runtimeHealth, memberHistory, xpStore,
         pvpKingStores, notificationStore, giveawayStore, guildApplicationMonitor, tbaForumShopMonitor, auctionMonitor,
-        scoutServers, scoutServerSettings, scoutAuditLogger, embedMessageGroups, translation });
+        scoutServers, scoutServerSettings, scoutAuditLogger, embedMessageGroups, translation, invites });
 }
 
 module.exports = { createBotApplication };

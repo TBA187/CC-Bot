@@ -30,6 +30,7 @@ test('the application router dispatches message-builder buttons, channel selecti
             isStringSelectMenu: () => kind === 'string',
             isUserSelectMenu: () => false,
             isChannelSelectMenu: () => kind === 'channel',
+            isRoleSelectMenu: () => false,
             isModalSubmit: () => kind === 'modal'
         };
         await handler(interaction);
@@ -111,7 +112,7 @@ test('the actual router reports expired crowns with timing and retry guidance, a
         const interaction = {
             id: '123', commandName: 'pvp_crown', channelId: 'silver-channel', createdTimestamp: 807, user: { id: 'officer' },
             isAutocomplete: () => false, isButton: () => false, isStringSelectMenu: () => false,
-            isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isModalSubmit: () => false,
+            isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isRoleSelectMenu: () => false, isModalSubmit: () => false,
             isMessageContextMenuCommand: () => false, isChatInputCommand: () => true,
             deferReply: async () => {
                 elapsed = waitMs;

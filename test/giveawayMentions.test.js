@@ -200,7 +200,7 @@ test('a giveaway that cannot be saved or published keeps no announcement or Ente
             let deleted = false;
             Object.assign(interaction, {
                 commandName: 'giveaway', isAutocomplete: () => false, isButton: () => false, isStringSelectMenu: () => false,
-                isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isModalSubmit: () => false,
+                isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isRoleSelectMenu: () => false, isModalSubmit: () => false,
                 isMessageContextMenuCommand: () => false, isChatInputCommand: () => true,
                 async reply(payload) { Object.assign(shown, payload); this.replied = true; },
                 async deleteReply() { deleted = true; },

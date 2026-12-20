@@ -7,7 +7,7 @@ A Discord bot for the Crow Control guild, built with Node.js and discord.js. It 
 - Node.js 22 or later; Node.js 24 LTS is recommended.
 - MySQL or MariaDB for production storage and scouting.
 - A Discord application with a bot token and the **Server Members Intent** and **Message Content Intent** enabled.
-- Server permissions for the enabled features, including viewing channels, reading message history, sending messages, embedding links and attaching files. Role panels require **Manage Roles**; application polls require **Send Polls**; pinned giveaways require **Pin Messages**.
+- Server permissions for the enabled features, including viewing channels, reading message history, sending messages, embedding links and attaching files. Role panels require **Manage Roles**; application polls require **Send Polls**; pinned giveaways require **Pin Messages**; invite tracking requires **Manage Server**, and **View Audit Log** lets it credit invite links that disappear during a join.
 
 ## Setup
 
@@ -53,6 +53,7 @@ The bot registers its application commands in the configured guild at startup. K
 | Guild preferences | `/cc-settings` saves a preferred game server. `/notifications` manages notification subscriptions. |
 | XP and rewards | `/rank`, `/level` and `/leaderboard` show progress, with configurable activity tracking and role rewards. |
 | Recruitment and events | Dungeon commands create team panels and reminders; `/giveaway` manages draws and participation. |
+| Invite tracking | `/invites rank` and `/invites leaderboard` show referral totals and rankings. Leaders, Admins and Officers review suspicious joins with `/invites review`; Leaders and Admins configure risk detection and leaderboard access with `/invites config` and post live leaderboards with `/invites perm`. |
 | Server administration | Auto-role panels, welcome messages and configurable audit logging support server management. `/inspect` shows a member's Discord profile, roles and server status. |
 | Auto-translation | `/translate enable`, `disable`, `rules` and `usage` manage channel, member and role rules, while the **Translate Message** context menu translates one message privately. Credentials, emails, spoilers and code blocks are masked or skipped before text reaches a translation provider. |
 

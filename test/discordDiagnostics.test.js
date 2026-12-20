@@ -285,7 +285,9 @@ test('recoverable warnings get a reply only after the same subsystem reports rec
         ['[CC LOG] MySQL PvP King Gold storage unavailable (ECONNREFUSED). Using the synchronized JSON snapshot; writes will queue for recovery.',
             '[CC LOG] MySQL PvP King Gold storage restored; pending JSON operations will synchronize automatically.'],
         ['[PRO NOTIFICATIONS] MySQL storage unavailable (ETIMEDOUT). Using JSON; pending settings and subscriptions will retry automatically.',
-            '[PRO NOTIFICATIONS] MySQL storage restored; pending JSON data is synchronizing.']
+            '[PRO NOTIFICATIONS] MySQL storage restored; pending JSON data is synchronizing.'],
+        ['[TRANSLATION] MySQL storage unavailable; using the JSON recovery file: Error: connect ECONNREFUSED',
+            '[TRANSLATION] MySQL storage recovered and synchronized.']
     ];
     for (const [warning, recovery] of scenarios) {
         consoleObject.warn(warning);

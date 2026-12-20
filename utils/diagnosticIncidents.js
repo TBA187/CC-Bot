@@ -75,7 +75,11 @@ class DiagnosticIncidents {
             incident.retryAt = 0;
             incident.retryDelay = this.retryMs;
             if (recovery) this.pending.delete(incident);
-            else incident.messageId = String(message.id);
+            else if (incident.event.recoverable === false) {
+                // A one-off alert has no recovery to wait for, so the same key can alert again later.
+                this.pending.delete(incident);
+                if (this.active.get(incident.key) === incident) this.active.delete(incident.key);
+            } else incident.messageId = String(message.id);
         } catch {
             if (!this.stopped && this.pending.has(incident)) {
                 incident.retryAt = this.now() + incident.retryDelay;

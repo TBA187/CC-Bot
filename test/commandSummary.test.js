@@ -148,6 +148,7 @@ test('startup prints dynamic prefix metadata beneath registration before event l
             return { register() { hooks.push('group'); }, prefixCommands: [{ name: 'group', prefixes: ['!'] }] };
         },
         db: { initPromise: Promise.resolve(true), query: async () => [[]] },
+        translation: { async restore() {}, start() {}, async stop() {} },
         guildSettings: { async sync() {} }, xpStore: fakeStore, pvpKingStores: { gold: fakeStore, silver: fakeStore },
         giveawayStore: fakeStore, notificationStore: fakeStore, memberHistory: fakeStore,
         scoutServers: { async warmAutocomplete() {} }, scoutServerSettings: { async hydratePreferences() {} },

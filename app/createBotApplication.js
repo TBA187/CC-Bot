@@ -17,6 +17,7 @@ const { createTbaForumShopMonitor } = require('../features/tba-forum-shops/index
 const { createAuctionMonitor } = require('../features/auctions/index.js');
 const { ScoutServerRegistry } = require('../features/pvp-scouting/ScoutServerRegistry.js');
 const { ScoutRosterStore } = require('../features/pvp-scouting/ScoutRosterStore.js');
+const { createTranslationFeature } = require('../features/translation/index.js');
 const { ScoutServerSettings } = require('../features/pvp-scouting/ScoutServerSettings.js');
 const { ScoutAuditLogger } = require('../features/pvp-scouting/ScoutAuditLogger.js');
 const { DiscordDiagnosticLogger } = require('../utils/discordDiagnostics.js');
@@ -119,6 +120,12 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         dataPath: path.join(rootPath, 'data') });
     const { store: pvpScoutStore, ingestor: pvpScoutIngestor } = scoutServers.get('gold');
 
+    const translation = createTranslationFeature({
+        client, db, config: appConfig, rootPath,
+        storageMode: processObject.env.STORAGE_MODE, processObject, consoleObject: console,
+        signal: lifecycle.signal
+    });
+
     // Keep the command constructor contract shared by commands and event modules.
     const commandConfig = {
         client,
@@ -177,7 +184,8 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         pvpScoutIngestor,
         onCooldown,
         commandMap,
-        guildSettingsCache
+        guildSettingsCache,
+        translation
     };
 
     configureXpRecovery(commandConfig);
@@ -186,7 +194,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         token, clientId, client, commandConfig, commandMap, guildSettings, botDiagnostics,
         interactionDiagnostics, discordTransport, runtimeHealth, memberHistory, xpStore,
         pvpKingStores, notificationStore, giveawayStore, guildApplicationMonitor, tbaForumShopMonitor, auctionMonitor,
-        scoutServers, scoutServerSettings, scoutAuditLogger, embedMessageGroups });
+        scoutServers, scoutServerSettings, scoutAuditLogger, embedMessageGroups, translation });
 }
 
 module.exports = { createBotApplication };

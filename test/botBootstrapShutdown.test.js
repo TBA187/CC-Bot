@@ -78,6 +78,10 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
         './features/guild-applications/index.js': { createGuildApplicationMonitor: () => monitor },
         './features/tba-forum-shops/index.js': { createTbaForumShopMonitor: () => monitor },
         './features/auctions/index.js': { createAuctionMonitor: () => monitor },
+        './features/translation/index.js': { createTranslationFeature: () => ({
+            settings: {}, store: {}, service: {}, router: {}, alerts: {},
+            async restore() {}, start() {}, async stop() {}
+        }) },
         './features/auctions/AuctionDiscord.js': { handleAuctionButton: async () => false, temporaryAuctionFailure: () => false },
         './features/pvp-scouting/ScoutServerRegistry.js': { ScoutServerRegistry: class {
             get() { return { store: new FakeStore(), ingestor: new FakeIngestor() }; }

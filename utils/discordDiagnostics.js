@@ -45,6 +45,8 @@ const STATUS_EVENTS = [
         recovery: /^\[PRO NOTIFICATIONS\] MySQL storage restored\b/u },
     { key: 'database:giveaways', component: 'MySQL', warning: /^\[CC LOG\] MySQL giveaway storage unavailable\b/u,
         recovery: /^\[CC LOG\] MySQL giveaway storage restored\b/u },
+    { key: 'database:translation', component: 'MySQL', warning: /^\[TRANSLATION\] MySQL storage unavailable\b/u,
+        recovery: /^\[TRANSLATION\] MySQL storage recovered\b/u },
     ...['Gold', 'Silver'].map(server => ({ key: `database:pvp-king:${server.toLowerCase()}`, component: 'MySQL',
         warning: new RegExp(`^\\[CC LOG\\] MySQL PvP King ${server} storage unavailable\\b`, 'u'),
         recovery: new RegExp(`^\\[CC LOG\\] MySQL PvP King ${server} storage restored\\b`, 'u') })),

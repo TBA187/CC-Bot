@@ -1,0 +1,218 @@
+{
+  "aliases": {"bs": "hr", "cnr": "hr", "fil": "tl", "in": "id", "iw": "he", "ms": "id", "nb": "no", "nn": "no", "sk": "cs", "sr": "hr"},
+  "all_languages": {
+    "prefixes": ["fuck", "motherfuck", "mothafuck", "muthafuck", "mutherfuck", "phuck", "fvck", "shit", "bullshit", "horseshit", "dipshit", "chickenshit", "bitch", "biatch", "asshole", "arsehole", "cunt", "whore", "twat", "wanker", "dickhead", "cocksucker", "faggot"],
+    "words": ["nigga", "niggas", "niggaz", "nigger", "niggers", "fck", "fcking", "fckin", "fckn", "fcked", "fuk", "fuking", "fukin", "fukn", "fuked", "fuker", "fuq", "sht", "shyt", "btch", "cyka", "blyat", "blyad", "pizdec", "pizdets", "nahui", "nahuy"],
+    "exceptions": ["shitake", "shitakes", "shittim", "bitche", "twatt"]
+  },
+  "languages": {
+    "af": {
+      "prefixes": ["fokk"],
+      "words": ["fok", "fokof", "fokol", "gefok", "poes", "poese", "stront", "kont", "soutpiel", "bokker", "hoer", "hoere"]
+    },
+    "ar": {
+      "words": ["كس", "كسمك", "كسختك", "زب", "زبي", "زبك", "شرموطة", "شرموطه", "شرموط", "شراميط", "منيوك", "منيك", "متناك", "متناكة", "انيك", "نيكك", "خرا", "قحبة", "قحبه", "قحاب", "عرص", "معرص", "لوطي"]
+    },
+    "az": {
+      "prefixes": ["amcıq", "qəhbə", "oğraş", "peysər", "götvərən", "sikdir", "sikiş", "siktir", "gicdıllaq"],
+      "words": ["sik", "sikim", "sikimi", "sikmək", "pox", "poxlu", "daşşaq", "dıllaq", "dalbayob"]
+    },
+    "be": {
+      "contains": ["пізд", "пизд"],
+      "prefixes": ["хуй", "хуя", "хуе", "хуё", "бляд", "яба", "выеб", "заеб", "гаўн", "залуп", "курв", "мудак", "шлюх", "гандон"],
+      "words": ["бля", "блядзь", "сука", "сукі", "суку", "лайно"]
+    },
+    "bg": {
+      "prefixes": ["курв", "путк", "копеле", "педерас"],
+      "words": ["еба", "ебем", "ебеш", "ебе", "ебал", "ебала", "ебали", "ебана", "ебан", "ебано", "ебати", "лайно", "лайна"]
+    },
+    "bn": {
+      "words": ["খানকি", "খানকির", "চুদা", "চোদা", "চোদাচোদি", "চুদি", "চুদে", "চুদির", "বোকাচোদা", "মাগী", "মাগি", "হারামী", "হারামি", "হারামজাদা", "গাণ্ডু", "গান্ডু", "লেওড়া", "বাঁড়া", "ভোদা", "পুটকিচোদা", "মাদারচোদ", "বাঞ্চোত"]
+    },
+    "ca": {
+      "words": ["puta", "putes", "puto", "putos", "putana", "merda", "merdes", "merdós", "merdosa", "collons", "colló", "cony", "conys", "follar", "cabró", "cabrona", "cabrons", "marica", "maricó", "maricons", "carall", "verga", "xona", "meuca", "meuques", "bagassa", "barjaula", "torracollons", "gilipolles", "malparit", "malparida", "malparits", "encular", "enculat"]
+    },
+    "cs": {
+      "prefixes": ["kurv", "kurev", "píč", "pič", "zmrd", "mrd", "šuk", "jeb", "hovn", "srač", "kokot"],
+      "words": ["čurák", "čuráci", "čuráku", "čuráka", "děvka", "děvky", "děvko", "buzna", "buzno", "buzny", "buzerant", "negr", "negři", "negry", "chuj", "chuja", "chuje"]
+    },
+    "da": {
+      "prefixes": ["knepp", "kælling", "røvhul", "pikhoved"],
+      "words": ["fisse", "fissen", "fisser", "luder", "ludere", "kusse", "kussen", "neger"]
+    },
+    "de": {
+      "prefixes": ["scheiss", "fick", "arschloch", "arschlöcher", "arschgeige", "hurensohn", "hurensöhne", "fotze", "wichser", "missgeburt", "schwuchtel", "hundesohn", "hundesöhne"],
+      "words": ["gefickt", "abgefickt", "hure", "huren", "wichsen", "wichst", "schlampe", "schlampen", "spast", "spasti", "spasten", "spacko", "spackos", "neger"]
+    },
+    "el": {
+      "words": ["μαλάκας", "μαλάκα", "μαλάκες", "μαλακία", "μαλακίες", "μαλακισμένος", "μαλακισμένη", "μαλακισμένο", "μαλακισμένοι", "γαμώ", "γαμώτο", "γαμιέσαι", "γαμήσου", "γαμιέται", "γαμημένος", "γαμημένη", "γαμημένο", "γαμημένα", "γαμημένε", "πουτάνα", "πουτάνες", "πουτανιά", "πουτανάκι", "μουνί", "μουνιά", "σκατά", "σκατό", "πούστης", "πούστη", "πούστηδες", "καριόλης", "καριόλη", "καριόλα", "καριόλες", "κωλόπαιδο", "κωλόπαιδα", "αρχίδι", "αρχίδια"]
+    },
+    "en": {
+      "prefixes": ["slut", "bastard"],
+      "words": ["jackass", "jackasses", "retard", "retards", "retarded", "fag", "fags"]
+    },
+    "es": {
+      "prefixes": ["hijueput", "hijoput", "hijaput", "gilipoll", "chingad", "pendej", "jodid", "malparid", "cabron", "puñet"],
+      "words": ["puta", "putas", "puto", "putos", "putita", "putitas", "putada", "putadas", "hdp", "ptm", "ctm", "mierda", "mierdas", "joder", "jódete", "jodete", "jodiendo", "coño", "coños", "cabrón", "cojones", "verga", "vergas", "chingar", "chinga", "chingas", "chingue", "chinguen", "chingón", "chingona", "chingones", "culero", "culeros", "culera", "culeras", "maricón", "maricon", "maricones", "marica", "maricas", "carajo", "carajos", "follar", "follando", "follado", "follada", "folla", "follan", "mamada", "mamadas"]
+    },
+    "et": {
+      "prefixes": ["keppi", "nikku", "nussi", "sittu", "türapea"],
+      "words": ["hui", "pask", "türa", "türad", "tuss", "vitt", "vittu", "nahhui", "pohhui", "lits", "litsid", "hoor", "hoorad", "sitt", "sitta", "pede", "neeger"]
+    },
+    "fa": {
+      "words": ["کیر", "کیرم", "کیری", "کیرت", "کسکش", "کس‌کش", "کونی", "جنده", "حرومزاده", "حرامزاده", "مادرجنده", "گوه", "لاشی", "پدرسگ", "دیوث", "جاکش", "کسخل", "کس‌خل"]
+    },
+    "fi": {
+      "prefixes": ["vittu", "perkele", "saatana", "jumalaut", "kusipä", "mulkk", "kyrp", "huora", "runkk", "nussi", "pillu", "paska", "paskiai"],
+      "words": ["vitun", "vituiks", "vituttaa", "vitutti", "neekeri", "neekerit"]
+    },
+    "fr": {
+      "prefixes": ["merd", "encul", "connard", "connass"],
+      "words": ["putain", "putains", "pute", "putes", "conne", "connes", "salope", "salopes", "salopard", "salopards", "salaud", "salauds", "nique", "niquer", "niqué", "niquée", "niqués", "niques", "niquez", "niquent", "ntm", "fdp", "chier", "couille", "couilles", "foutre", "pédé", "pédés"]
+    },
+    "gl": {
+      "words": ["carallo", "carallos", "cona", "conas", "merda", "merdas", "puta", "putas", "foder", "fodido", "fodida", "foda", "cabrón", "cabróns", "collón", "collóns", "pirola", "pixa", "verga"]
+    },
+    "he": {
+      "words": ["שרמוטה", "שרמוטות", "זונה", "זונות", "בנזונה", "מניאק", "מניאקים", "מניאקית", "כוסאמק", "כוסאמא", "חרא", "מזדיין", "מזדיינת", "מזדיינים", "לזיין", "תזדיין", "תזדייני"]
+    },
+    "hi": {
+      "prefixes": ["मादरचोद", "बहनचोद", "भेनचोद", "बेहेनचोद", "भोसड़ी", "भोसडी", "चूतिय", "चुतिय", "हरामज़ाद", "हरामजाद", "रंडी", "गांडू", "गाँडू", "भड़व", "भडव", "छिनाल", "लौड़", "लौड"],
+      "words": ["चूत", "चोद", "चोदू", "चोदना", "चोदा", "लंड", "हरामी", "chutiya", "chutiye", "chutiyapa", "bhenchod", "behenchod", "madarchod", "maderchod", "bhosdike", "bhosadike", "bhosdi", "gandu", "harami", "haramzada", "haramzade"]
+    },
+    "hr": {
+      "prefixes": ["jeb", "zajeb", "najeb", "pojeb", "odjeb", "sjeb", "јеб", "зајеб", "најеб", "појеб", "одјеб", "сјеб", "kurc", "kurč", "pičk", "kurv", "sranj", "govn", "peder", "drolj", "šupk", "курц", "пичк", "курв", "срањ", "говн", "педер", "пизд"],
+      "words": ["kurac", "pizda", "pizde", "pizdu", "pizdo", "picka", "picke", "picku", "picko", "šupak", "šupci", "курац"],
+      "exceptions": ["kurcze"]
+    },
+    "hu": {
+      "prefixes": ["kurv", "fasz", "geci", "picsá", "picsa", "kibasz", "elbasz", "megbasz", "lebasz", "szétbasz", "ribanc", "seggfej", "bazdmeg", "bazmeg", "buzi"],
+      "words": ["baszd", "bassza", "baszom", "baszni", "baszod", "baszás", "baszódj", "baszik", "szar", "szarság", "szaros", "szarházi"]
+    },
+    "hy": {
+      "words": ["բոզ", "բոզի", "բոզեր", "քաք", "քունեմ", "քունած"]
+    },
+    "id": {
+      "prefixes": ["kontol", "memek", "ngentot", "ngentod", "ngewe", "entot", "bangsat", "bajingan", "jembut", "pukimak", "keparat", "brengsek", "jancok", "jancuk", "lonte", "bencong"],
+      "words": ["perek", "pepek", "pantek", "puki", "kimak", "peler", "lancau"]
+    },
+    "is": {
+      "words": ["fokk", "fokking", "hóra", "hóran", "hórur", "kunta", "kuntan", "píka", "píkan", "tussa", "tussan", "tussur", "sjitt", "negri", "negrar", "böllur", "göndull", "serða", "drullusokkur", "hommatittur"]
+    },
+    "it": {
+      "prefixes": ["vaffancul", "puttan", "coglion", "incazz", "minchi"],
+      "words": ["cazzo", "cazzi", "cazzata", "cazzate", "cazzone", "cazzoni", "merda", "merde", "stronzo", "stronza", "stronzi", "stronze", "stronzata", "stronzate", "fanculo", "affanculo", "bastardo", "bastarda", "bastardi", "bastarde", "frocio", "froci", "ricchione", "ricchioni", "zoccola", "zoccole", "mignotta", "mignotte"]
+    },
+    "ja": {
+      "substrings": ["くそったれ", "クソッタレ", "クソったれ", "クソ野郎", "くそ野郎", "糞野郎", "くそやろう", "クソやろう", "クソが", "くそが", "クソッ", "ファック", "ファッキン", "マザーファッカー", "ビッチ", "まんこ", "マンコ", "ちんぽ", "チンポ", "ちんこ", "チンコ", "ヤリマン", "淫売", "キチガイ"],
+      "substring_exceptions": ["ファックス", "ビッチリ", "がまんこ"]
+    },
+    "ka": {
+      "words": ["ბოზი", "ბოზო", "ბოზს", "ნაბიჭვარი", "ნაბიჭვარო", "ნაბიჭვრები", "ყლე", "ყლეო", "დედამოტყნული", "დედამოტყნულო"]
+    },
+    "kk": {
+      "contains": ["пизд"],
+      "prefixes": ["қотақ", "қотағ", "сігей", "сігем", "сігу", "сігім", "бляд", "хуй", "хуя", "жалап", "амбас"],
+      "words": ["бля", "сука", "суки"]
+    },
+    "ko": {
+      "prefixes": ["씨발", "씨팔", "시팔", "씨빨", "씹새", "씹할", "씹창", "개새끼", "개새기", "개색기", "개색히", "병신", "좆", "존나", "지랄", "미친놈", "미친년", "썅", "느금", "엿먹", "개놈", "쌍년", "쌍놈"],
+      "words": ["시발", "시발놈", "시발년", "시발아", "니미럴", "니미랄", "ㅅㅂ", "ㅆㅂ", "ㅂㅅ", "ㅈㄹ"]
+    },
+    "lt": {
+      "words": ["kurva", "kurvos", "kurvą", "kekšė", "kekšės", "bybys", "bybis", "pyzda", "pyzdos", "pisti", "šūdas", "šūdo", "šūdą", "blet", "bliat", "pyderas", "pyderai", "nachui", "nahui", "nachuj"]
+    },
+    "lv": {
+      "words": ["kurva", "kurvas", "mauka", "maukas", "pimpis", "pimpji", "pīzda", "pizda", "pizdec", "pediņš", "pediņi", "homiķis", "peža", "sūds", "sūdi", "sūda", "dirst", "nahuj", "bļaģ", "bļa", "pidars", "pidari"]
+    },
+    "mk": {
+      "prefixes": ["гомн", "пичк", "курв", "педер", "копил", "дркаџ", "дрољ", "лајн", "заеб", "изеб", "наеб"],
+      "words": ["кур", "курот", "курчи", "ебам", "ебеш", "ебе", "еби", "ебан", "ебана", "ебано", "ебати", "ебате", "ебач", "пизди", "дрка"]
+    },
+    "mr": {
+      "words": ["झवणे", "झवाड्या", "झवला", "लंड", "भडवा", "भडव्या", "रांड", "रांडेच्या", "आईघाल्या", "गांडू", "चुतिया", "चुत्या", "मादरचोद", "भोसडी", "लवडा"]
+    },
+    "ne": {
+      "words": ["चिक्नु", "माचिक्नी", "माचिक्ने", "मुजी", "रंडी", "रण्डी", "रन्डी", "लाँडो", "लाडो", "पुती", "जाँठो", "झाँट"]
+    },
+    "nl": {
+      "prefixes": ["klootzak", "hoerenzo", "godverdom", "neuk", "teringlijer", "kankerlijer"],
+      "words": ["kut", "kutwijf", "kutzooi", "kutje", "hoer", "hoeren", "geneukt", "slet", "sletten"]
+    },
+    "no": {
+      "prefixes": ["knull", "drittsekk", "rasshøl", "horung"],
+      "words": ["faen", "faens", "jævla", "jævel", "fitte", "fitta", "kuk", "kuken", "hore", "horer", "neger"]
+    },
+    "pa": {
+      "words": ["ਲੰਨ", "ਫੁੱਦੀ", "ਭੈਣਚੋਦ", "ਮਾਂਚੋਦ", "ਚੋਦ", "ਗਾਂਡੂ", "ਹਰਾਮੀ", "ਰੰਡੀ", "پھدی", "لن", "چود"]
+    },
+    "pl": {
+      "contains": ["kurw", "pierdol", "pierdal", "chuj"],
+      "prefixes": ["jeb", "wyjeb", "zajeb", "pojeb", "odjeb", "zjeb", "przyjeb", "rozjeb", "przejeb", "najeb", "ujeb", "dojeb", "objeb", "podjeb", "wjeb"],
+      "words": ["huj", "pizda", "pizdy", "pizdę", "pizdo", "pizdą", "cipa", "cipy", "cipę", "cipo", "kutas", "kutasy", "kutasa", "kutasem", "fiut", "fiuta", "fiuty", "dziwka", "dziwki", "dziwkę", "dziwko", "ciota", "cioty", "ciotą"]
+    },
+    "pt": {
+      "words": ["porra", "porras", "caralho", "caralhos", "krl", "crl", "foda", "fodas", "foder", "fode", "fodem", "fodeu", "fodam", "fodase", "fodasse", "fodendo", "fodido", "fodida", "fodidos", "fodidas", "merda", "merdas", "puta", "putas", "putaria", "putinha", "putinhas", "buceta", "bucetas", "xoxota", "xoxotas", "piroca", "pirocas", "viado", "viados", "cuzão", "cuzao", "cuzões", "vadia", "vadias", "fdp", "pqp", "vsf", "tnc"]
+    },
+    "ro": {
+      "words": ["pula", "pulă", "pulii", "pizda", "pizdă", "pizdei", "pizde", "muie", "muist", "muiști", "muisti", "futu", "fut", "futut", "fute", "futi", "futeți", "futui", "căcat", "cacat", "curvă", "curva", "curvelor", "târfă", "tarfa", "târfe", "târfelor", "bulangiu", "bulangii", "poponar", "poponari", "labagiu", "labagii"]
+    },
+    "ru": {
+      "contains": ["пизд"],
+      "prefixes": ["бляд", "хуй", "хуе", "хуё", "хуя", "ебат", "ебан", "ебал", "ебло", "ёб", "еби", "мудак", "мудил", "пидор", "пидар", "пидр", "гандон", "шлюх", "залуп", "сучар", "уеб", "уёб", "заеб", "заёб", "наеб", "наёб", "выеб", "выёб", "отъеб", "отъёб", "въеб", "подъеб", "поеб", "поёб", "разъеб", "съеб", "съёб", "долбоеб", "долбоёб", "охуе", "охуи", "нахуй", "нахуя", "похуй", "похуи", "нихуя", "дерьм", "говн"],
+      "words": ["бля", "блять", "сука", "суки", "суке", "суку", "сукой", "суками", "сучка", "хуи", "манда"]
+    },
+    "sl": {
+      "contains": ["pizd"],
+      "prefixes": ["jeb", "kurb", "kurv", "govn", "sranj"],
+      "words": ["kurec", "kurca", "kurcu", "kurac", "drek", "fukati", "fukam", "pofukati", "drkati", "drkanje", "drkač", "peder", "pička", "pičke", "pičko"]
+    },
+    "sq": {
+      "words": ["kurvë", "kurva", "kurvat", "kurvar", "pidh", "pidhi", "pidhin", "qifsha", "qifsh", "qij", "mut", "muti"]
+    },
+    "sv": {
+      "prefixes": ["fitt", "knull", "kuksug", "horung", "rövhål"],
+      "words": ["jävla", "jävlar", "jävel", "jävlas", "kuk", "kukar", "kuken", "horan", "horor", "slyna", "slynor", "neger"]
+    },
+    "sw": {
+      "words": ["kuma", "kumamako", "kumamake", "kumanina", "kumanyoko", "mkundu", "mwanaharamu", "nyoko", "tomba", "kutomba", "kutombana", "nakutomba", "msenge", "malaya", "mboro", "mavi"]
+    },
+    "ta": {
+      "words": ["ஊம்பு", "கூதி", "சுண்ணி", "சுன்னி", "தாயோளி", "தேவடியாள்", "தேவடியா", "தேவிடியா", "புண்டை", "பூள்", "ஓம்மால", "ஒம்மால", "ஓத்தா"]
+    },
+    "te": {
+      "prefixes": ["దెంగ"],
+      "words": ["పూకు", "మొడ్డ", "ముండ", "ఱంకుముండ", "గుద్దబొక్క", "వెర్రిపూకు", "లంజ", "లంజకొడుకు", "నీయమ్మ"]
+    },
+    "th": {
+      "substrings": ["เหี้ย", "ควย", "สัส", "เย็ด", "ไอ้สัตว์", "อีสัตว์", "อีดอก", "อีกะหรี่", "ระยำ", "ชาติหมา", "เชี่ย", "หน้าหี"],
+      "substring_exceptions": ["สัสดี", "เชี่ยว", "เหี้ยม", "หน้าหีบ"]
+    },
+    "tl": {
+      "prefixes": ["putangina", "putang", "tangina", "potangina", "kantot", "punyeta", "hinayupak", "tarantad"],
+      "words": ["puta", "taena", "gago", "ulol", "ulul", "kupal", "pakyu", "pakshet", "pekpek", "burat", "bilat", "pota", "kantutan"]
+    },
+    "tr": {
+      "prefixes": ["orospu", "siktir", "siker", "sikey", "sikiş", "pezevenk", "yavşak", "kahpe", "ibne", "yarrak", "yarrağ", "amcık", "amcığ", "götveren", "kaltak", "puşt", "hassiktir"],
+      "words": ["amk", "aq", "amına", "amını", "sik", "sikim", "sikimi", "sikiyim", "sikik", "sikicem", "piç", "piçler", "piçin", "yarak", "yarağı", "yarağım", "gavat"]
+    },
+    "uk": {
+      "contains": ["пизд"],
+      "prefixes": ["бляд", "хуй", "хує", "хуя", "їба", "їбан", "єба", "єбан", "заїб", "наїб", "виїб", "розїб", "мудак", "мудил", "підор", "підар", "гандон", "залуп", "шльондр", "курв", "гівн"],
+      "words": ["бля", "блять", "сука", "суки", "суко", "суку", "сукою", "лайно", "лайна"]
+    },
+    "ur": {
+      "words": ["بھوسڑی", "بھوسڑیکے", "چود", "چودنا", "چودو", "بہنچود", "مادرچود", "حرامزادہ", "حرامزادے", "حرامی", "رنڈی", "لنڈ", "لوڑا", "لوڑے", "پھدی", "چوت", "چوتیا", "گانڈو", "گشتی", "دیوث", "کھسرا", "بھڑوا"]
+    },
+    "uz": {
+      "words": ["jalab", "jalablar", "qotoq", "dalbayob", "dalbayoblar", "sikay", "sikaman", "sikdim", "siktir", "suka", "blyat"]
+    },
+    "vi": {
+      "words": ["đụ", "địt", "đéo", "lồn", "cặc", "buồi", "đĩ", "đmm", "đcm", "đcmm", "cứt", "đm"]
+    },
+    "zh": {
+      "substrings": ["他妈的", "他媽的", "去你妈的", "去你媽的", "操你妈", "操你媽", "操你", "肏", "屄", "傻逼", "傻屄", "婊子", "王八蛋", "混蛋", "狗屎", "鸡巴", "雞巴", "贱人", "賤人", "贱货", "賤貨", "骚货", "騷貨", "狗日的", "干你娘", "幹你娘", "卧槽", "臥槽", "草泥马", "草泥馬", "妈了个逼", "媽了個逼"],
+      "substring_exceptions": ["体操你", "體操你", "鸡巴西", "雞巴西", "混蛋白"]
+    }
+  }
+}

@@ -110,6 +110,39 @@ node scripts/test_guild_application_notification.js
 
 The script's `--send` and other `--send-*` modes publish previews to its configured test destinations. Review the options in [the script](../scripts/test_guild_application_notification.js) before using a delivery mode.
 
+## Auto-translation
+
+The guild leader, Admins and Officers can set member, role and channel rules with `/translate enable` and `/translate disable`, manage every rule with `/translate rules`, and inspect UTC quotas with `/translate usage`. Select a rule to view its settings, edit it, pause it, resume it or remove it; in the editor, use the language menus, **Rule Options** and **Filter Options**, then press **Save** to apply the draft. Automatic translation needs the Message Content intent and at least one configured provider.
+
+A member or role rule without a `channel` applies in every channel but translates only messages written by that member or a member of the role, so it must stay bidirectional unless it uses `Auto-Detect`. With a `channel`, it applies only there, in any text channel, voice channel chat or thread, and also translates everyone else's messages there into the target language. A rule without a member or role covers everyone in its channel, and channel-scoped rules are removed when the channel is deleted. A bidirectional member or role rule translates the target's messages into the counterpart language only when written in their configured language; enable `translate_other_languages` to include their other non-counterpart languages.
+
+Choose `Auto-Detect` to translate non-counterpart languages into the counterpart language and remember the detected language across restarts for bidirectional replies. The `provider` option defaults to `Auto` (`Azure → Google → MyMemory → DeepL`) or selects a preset (`Smart`, `Secure`, `Fast`, `Cheap`, `Unlimited First`) or a preferred primary provider with automatic fallback. `Secure` uses only Azure, which neither stores nor logs the text it translates; when Azure cannot translate, a Secure rule posts no translation instead of using a service that may keep the text. The **Translate Message** menu also uses Secure when a Secure rule covers the channel or the message's author.
+
+The `sensitivity` option defaults to **Standard**; **Less Chatter** skips messages made only of chat replies, greetings, reactions, laughter and emoticons in about 30 languages, such as `ok`, `thanks`, `gracias`, `tamam`, `wkwk` or `:v`, in both directions. These optional filters are off until you set them and work with either sensitivity:
+
+- `min_letters`: messages with fewer letters are not translated. Emoji, links, mentions and game terms do not count, and characters in scripts such as Chinese, Japanese, Korean or Thai count as two or three letters.
+- `short_check`: a message below this many letters, without accented or non-Latin letters, is translated only when it is detected as one of the rule's languages, the language learned for an Auto-Detect rule or the member's usual language. The bot learns that usual language in memory from each member's longer messages, so it starts again after a restart.
+- `ignore_languages`: a comma-separated list, such as `Javanese, Sundanese`, of languages that are never translated from.
+- `skip_words`: your own comma-separated words or phrases; a message made only of them, plus Less Chatter's words when it is on, is not translated.
+- `typo_tolerance`: accepts two swapped letters in chat words and skip words of five or more letters, such as `thnaks`, and keeps long game terms typed with a swapped or repeated letter, such as `Charizzard`, untranslated.
+
+Select a rule in `/translate rules` to see these settings, and press **Filter Options** in the editor to change them; its sensitivity menu also turns typo tolerance on or off. Set `TRANSLATE_SKIP_MARKER`, such as `--nt`, to let members keep one message untranslated by starting or ending it with the marker; separate several markers with commas, such as `--nt,--i`.
+
+Turn on `profanity_filter` on `/translate enable`, or **Profanity filter** in **Rule Options**, to hide swear words in that rule's translations, such as `s**t`. Every translation service uses the same word lists, which cover about 60 languages plus English swear words left untranslated, and also catch disguised spellings such as `sh1t` or `fuuuck`; Azure also marks the swear words it finds. Original messages and the **Translate Message** menu are not changed.
+
+| Provider | Environment | Notes |
+| --- | --- | --- |
+| Azure AI Translator | `AZURE_TRANSLATOR_KEY`, `AZURE_TRANSLATOR_REGION`, `AZURE_TRANSLATOR_MONTHLY_CHAR_LIMIT` | Primary provider. `AZURE_TRANSLATOR_ENDPOINT` overrides the public endpoint. |
+| Google Apps Script | `TRANSLATE_APPS_SCRIPT_URL`, `TRANSLATE_APPS_SCRIPT_TOKEN`, `TRANSLATE_APPS_SCRIPT_DAILY_CALL_LIMIT` | Deploy [the translation Web App](../scripts/google_apps_script_translate.gs) and store the same secret in its `TRANSLATE_SECRET_TOKEN` script property. |
+| MyMemory | `TRANSLATE_MYMEMORY_ENABLED`, `TRANSLATE_MYMEMORY_EMAIL`, `TRANSLATE_MYMEMORY_DAILY_CHAR_LIMIT` | Free public service, tried before DeepL; a contact email raises its daily ceiling. |
+| DeepL | `DEEPL_API_KEY`, `DEEPL_MONTHLY_CHAR_LIMIT` | One-time free pool, used only after the other providers fail or run out. |
+
+`TRANSLATE_PROVIDER_ORDER` sets the Auto fallback order. When a provider crosses a threshold in `TRANSLATE_QUOTA_ALERT_THRESHOLDS` (default `80,90,100`; `0` turns these alerts off), hits an authentication failure or leaves all providers unavailable, the bot alerts `logChannelID`, mentioning `ownerID`. Another bot that uses the same provider keys draws on the same provider quotas, so set each bot's limits to its share of them. By default, the bot checks a message's language with Azure's Detect call, which Azure does not bill, before translating it, so a message already in the target language uses no characters. It adds one request per message and protects every service in a rule's provider chain that includes Azure, whichever service would translate the message; Google and MyMemory, which do not detect languages themselves, then translate from the language Azure detected. Set `TRANSLATE_AZURE_DETECT_FIRST=false` to turn this check off. DeepL translates first for rules using the **DeepL First** or **Smart** provider, and otherwise only as the last fallback. When DeepL translates a message, the bot also sends it the three earlier messages from the channel, from the last half hour, as background it does not bill, which helps short replies such as "Same" or "Yes it is"; no other service receives them, and messages that look like credentials are never included. Set `TRANSLATE_DEEPL_CONTEXT_MESSAGES` (0–5) to change how many, or `0` to turn this off. Set `TRANSLATE_DEEPL_FORMALITY` to `less` for casual or `more` for formal wording where the target language supports it. `/translate usage` shows daily and monthly usage per provider, cache hits and cooldowns; `reset_cooldown` clears one provider after a credential or quota change. Daily counters reset at UTC midnight and monthly counters on the first day of each UTC month.
+
+Translations are posted as replies, combine rapid consecutive lines from the same speaker, and update on edits within `TRANSLATE_EDIT_SYNC_SECONDS`. Account credentials, including username and password pairs sent in one message or two, emails, spoilers and code blocks are masked or skipped before text reaches a translation provider or the cache. `TRANSLATE_GLOSSARY_TERMS` keeps extra comma-separated terms unchanged, and the built-in game terms always apply. `TRANSLATE_CHANNEL_RATE_LIMIT_COUNT` and `TRANSLATE_CHANNEL_RATE_LIMIT_SECONDS` limit automatic translations per channel, and the bot posts one notice when it pauses. Anyone in the server can right-click a message and choose **Apps -> Crow Control -> Translate Message** for a private translation.
+
+Apply [the translation schema](../sql/create_translation_tables.sql) before enabling auto-translation. Rules, usage counters, learned channels and the phrase cache also mirror into `data/translation.json`, which is replayed when MySQL returns.
+
 ## Runtime files and backups
 
 Stop the old bot instance before moving hosts. Back up MySQL and preserve the feature state below, particularly pending updates that have not reached the database.
@@ -128,6 +161,7 @@ Stop the old bot instance before moving hosts. Back up MySQL and preserve the fe
 | `notifications.json` | Subscription settings and recovery state. |
 | `guild_applications.json` | Forum scan checkpoint, application records and pending delivery state. |
 | `tba_forum_shops.json` | Forum shop recovery checkpoints. |
+| `translation.json` | Translation rules, usage counters, learned languages, the phrase cache and pending database writes. |
 | `forum_auctions.json` | Pending auction database operations and any outage snapshot; full auction state when using JSON-only storage. Do not switch a healthy MySQL journal to JSON-only mode without first exporting a full snapshot. |
 | `scout-autocomplete-cache.json`, `scout-autocomplete-silver-cache.json` | Gold and Silver search indexes, rebuildable from the database. |
 | `tesseract-cache/` | Reusable OCR language data. |

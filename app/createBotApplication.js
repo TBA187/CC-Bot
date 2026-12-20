@@ -23,6 +23,7 @@ const { ScoutAuditLogger } = require('../features/pvp-scouting/ScoutAuditLogger.
 const { DiscordDiagnosticLogger } = require('../utils/discordDiagnostics.js');
 const { InteractionDiagnostics } = require('../utils/interactionDiagnostics.js');
 const { createDiscordTransport } = require('../utils/discordTransport.js');
+const { createGatewayStrategy } = require('../utils/discordGateway.js');
 const { createCallbackRecovery } = require('../utils/interactionCallbackRecovery.js');
 const { RuntimeHealth } = require('../utils/runtimeHealth.js');
 const { MemberAuditHistory } = require('../utils/memberAuditHistory.js');
@@ -67,6 +68,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         partials: [Partials.GuildMember, Partials.User, Partials.Message, Partials.Reaction],
         // Features fetch messages they need; partials cover edits, deletions and reactions on swept ones.
         sweepers: { ...Options.DefaultSweeperSettings, messages: { interval: 3600, lifetime: 6 * 3600 } },
+        ws: { buildStrategy: createGatewayStrategy({ signal: lifecycle.signal }) },
         rest: { makeRequest: createCallbackRecovery(discordTransport.makeRequest) }
     });
     const runtimeHealth = new RuntimeHealth({ client, ocrSnapshot: () => sharedOcrWorkerPool.healthSnapshot() });

@@ -926,14 +926,39 @@ test('the Discord gateway, interaction warmup and tag checks share one Discord c
     const f = fixture(), client = new EventEmitter(); t.after(() => f.logger.stop());
     f.logger.watchGateway(client); f.logger.start();
     client.emit(Events.ShardDisconnect, { code: 1006 }, 0);
+    f.consoleObject.warn('[CC LOG] Discord gateway bootstrap unavailable (ETIMEDOUT); retrying automatically.');
     f.consoleObject.warn('[CC LOG] Discord interaction connection warmup failed (ETIMEDOUT). Initial responses may need a new connection.');
     f.consoleObject.warn('[CC TAG] Discord verification unavailable (ENOTFOUND). Tag checks will retry automatically.');
     await f.clock.advance(15 * 60_000);
     assert.deepEqual(f.sent.map(event => [event.statusKey, event.component]), [['discord:connection', 'Discord connection']]);
     client.emit(Events.ShardReady, 0);
+    f.consoleObject.log('[CC LOG] Discord gateway bootstrap restored.');
     f.consoleObject.log('[CC LOG] Discord interaction connection warmup recovered.');
     await settle();
     assert.equal(f.sent.length, 1);
     f.consoleObject.log('[CC TAG] Discord verification restored. Pending tag checks have completed.'); await settle();
     assert.deepEqual(f.sent.map(event => event.status), ['unavailable', 'recovered']);
+});
+
+test('transient shard errors join the delayed Discord connection incident while fatal shard errors alert immediately', async t => {
+    const f = fixture(), client = new EventEmitter(); t.after(() => f.logger.stop());
+    f.logger.watchGateway(client); f.logger.start();
+    client.emit(Events.ShardError, new Error('Opening handshake has timed out'), 0);
+    client.emit(Events.ShardError, Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }), 0);
+    assert.equal(f.sent.length, 0);
+    await f.clock.advance(15 * 60_000 - 1);
+    assert.equal(f.sent.length, 0);
+    await f.clock.advance(1);
+    assert.deepEqual(f.sent.map(event => [event.statusKey, event.component, event.status]),
+        [['discord:connection', 'Discord connection', 'unavailable']]);
+    client.emit(Events.ShardResume, 0, 1); await settle();
+    assert.equal(f.sent[1].status, 'recovered');
+    assert.equal(f.sent[1].replyTo, 'message-1');
+    client.emit(Events.ShardError, new Error('Used disallowed intents'), 0);
+    assert.equal(f.sent.length, 3);
+    assert.equal(f.sent[2].level, 'error');
+    assert.equal(f.sent[2].component, 'Discord');
+    assert.match(f.sent[2].message, /Used disallowed intents/u);
+    f.logger.stop();
+    assert.equal(client.eventNames().length, 0);
 });

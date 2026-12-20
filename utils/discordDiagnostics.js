@@ -7,9 +7,10 @@ const { escapeMarkdown, Events, GatewayCloseCodes } = require('discord.js');
 const { stripBotLogPrefix } = require('./logFormat.js');
 const { DiagnosticIncidents } = require('./diagnosticIncidents.js');
 const { forumTopicMove } = require('./forumTopicRequest.js');
+const { isTransientGatewayError } = require('./networkErrors.js');
 
 const TRANSIENT_CONNECTION_CODES = /^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENOTFOUND|PROTOCOL_CONNECTION_LOST|ER_CON_COUNT_ERROR)$/u;
-const DISCORD_CONNECTION_KEYS = new Set(['discord:gateway', 'discord:interaction-warmup', 'discord:tag-verification']);
+const DISCORD_CONNECTION_KEYS = new Set(['discord:gateway', 'discord:gateway-bootstrap', 'discord:interaction-warmup', 'discord:tag-verification']);
 
 // Pair known outage and recovery messages by subsystem. Other console logs stay local.
 const STATUS_EVENTS = [
@@ -27,6 +28,8 @@ const STATUS_EVENTS = [
         recovery: /^\[CC TAG\] Discord verification restored\./u },
     { key: 'discord:gateway', component: 'Discord connection', warning: /^\[CC LOG\] Discord gateway shard \d+ disconnected\b/u,
         recovery: /^\[CC LOG\] Discord gateway shard \d+ connection restored\./u },
+    { key: 'discord:gateway-bootstrap', component: 'Discord connection', warning: /^\[CC LOG\] Discord gateway bootstrap unavailable\b/u,
+        recovery: /^\[CC LOG\] Discord gateway bootstrap restored\./u },
     { key: 'discord:command-registration', component: 'Command registration', warning: /^\[CC LOG\] ❌ ERROR: Command registration failed:/u,
         recovery: /^\[CC LOG\] ✅ Guild slash commands registered to Discord/u },
     { key: 'runtime:memory-pressure', component: 'Bot runtime', warning: /^\[RUNTIME MEMORY\] (?:WARNING|CRITICAL):/u,
@@ -263,8 +266,15 @@ class DiscordDiagnosticLogger {
         };
         const resumed = shardId => up(shardId, 'previous session resumed');
         const ready = shardId => up(shardId, 'new session ready');
+        const error = (failure, shardId = 0) => {
+            if (isTransientGatewayError(failure)) {
+                down(null, shardId);
+                return;
+            }
+            this.console.error(`[CC LOG] Discord gateway shard ${shardId} error:`, failure);
+        };
         const listeners = [[Events.ShardDisconnect, down], [Events.ShardReconnecting, reconnecting],
-            [Events.ShardReady, ready], [Events.ShardResume, resumed]];
+            [Events.ShardReady, ready], [Events.ShardResume, resumed], [Events.ShardError, error]];
         for (const [event, handler] of listeners) client.on(event, handler);
         this.gatewayCleanup = () => {
             for (const [event, handler] of listeners) client.removeListener(event, handler);

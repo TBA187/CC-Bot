@@ -1,6 +1,7 @@
 // Archives scouting messages and OCR, then groups replies and short follow-up runs together.
 'use strict';
 
+const { Events } = require('discord.js');
 const { PvpScoutOcr, SCAN_VERSION } = require('./PvpScoutOcr.js');
 const { extractScoutData, extractRating, candidateFromText, canonicalIgn, cleanIgn, isClearlySpamTeam, normalizeIgn, hasImageEvidence,
     isClearlyOffTopicText, nameOnlyHeader } = require('./PvpScoutParser.js');
@@ -393,8 +394,11 @@ class PvpScoutIngestor {
         this.started = false;
         this.queue = Promise.resolve();
         this.catchupPromise = null;
+        this.catchupRunning = false;
+        this.catchupQueued = false;
         this.catchupReady = false;
         this.catchupFailureRevision = 0;
+        this.onShardReady = null;
         this.failureCount = 0;
         this.diagnostics = options.diagnostics || null;
         this.feedback = options.feedback || new ScoutMessageFeedback({ client: this.client, store: this.store,
@@ -485,6 +489,12 @@ class PvpScoutIngestor {
                 if (this.stopped) return;
                 console.log(`${this.logPrefix} Archive ready: ${archivedMessages} messages, ${updatedRecords} updated (${((Date.now() - refreshStartedAt) / 1000).toFixed(1)}s).`);
                 this.failureCount = 0;
+                if (!this.onShardReady && typeof this.client?.on === 'function') {
+                    this.onShardReady = () => {
+                        if (!this.stopped) void this.startCatchup();
+                    };
+                    this.client.on(Events.ShardReady, this.onShardReady);
+                }
                 this.startCatchup();
                 return;
             } catch (error) {
@@ -500,7 +510,16 @@ class PvpScoutIngestor {
 
     async stop() {
         this.stopped = true;
-        await this.catchupPromise?.catch(() => {});
+        this.catchupQueued = false;
+        if (this.onShardReady && typeof this.client?.removeListener === 'function') {
+            this.client.removeListener(Events.ShardReady, this.onShardReady);
+        }
+        this.onShardReady = null;
+        while (this.catchupPromise) {
+            const pending = this.catchupPromise;
+            await pending.catch(() => {});
+            if (this.catchupPromise === pending) break;
+        }
         await this.queue.catch(() => {});
         if (this.feedback.stop) await this.feedback.stop();
         else await this.feedback.drain();
@@ -1116,9 +1135,15 @@ class PvpScoutIngestor {
 
     startCatchup() {
         if (this.stopped) return;
+        if (this.catchupRunning) {
+            this.catchupQueued = true;
+            return this.catchupPromise;
+        }
+        this.catchupRunning = true;
+        this.catchupQueued = false;
         this.catchupReady = false;
         const finishActivity = this.activity.begin(`PvP Scout ${this.server}: catch-up`);
-        this.catchupPromise = this.catchUpMessages().then(async () => {
+        const run = this.catchUpMessages().then(async () => {
             // Resume saved timers after missed follow-ups have been archived and grouped.
             if (this.stopped) return;
             try { await this.feedback.restorePending?.(); }
@@ -1127,9 +1152,18 @@ class PvpScoutIngestor {
             catch (error) { console.warn(`${this.logPrefix} Deleted scout alert restore failed: ${error.message}`); }
         }).catch(error => {
             this.catchupReady = false;
-            if (!this.stopped) console.warn(`${this.logPrefix} Catch-up paused: ${error.message}; retry on restart.`);
-        }).finally(finishActivity);
-        return this.catchupPromise;
+            if (!this.stopped) console.warn(`${this.logPrefix} Catch-up paused: ${error.message}; retry on reconnect or restart.`);
+        }).finally(() => {
+            finishActivity();
+            this.catchupRunning = false;
+            if (this.catchupPromise === run) this.catchupPromise = null;
+            if (this.catchupQueued && !this.stopped) {
+                this.catchupQueued = false;
+                void this.startCatchup();
+            }
+        });
+        this.catchupPromise = run;
+        return run;
     }
 
     async catchUpMessages() {

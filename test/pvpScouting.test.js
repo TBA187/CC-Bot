@@ -671,3 +671,65 @@ test('a name posted alone heads the Pokémon messages posted after it live, as t
     await other.post(ids[1], 40, lines[0], { author: 'another-member' });
     assert.deepEqual([other.rows.get(ids[0]).classification, other.links], ['ignored', []]);
 });
+
+test('PvpScoutIngestor runs non-overlapping catch-up on ShardReady, ignores ShardResume and removes listener on stop', async t => {
+    const EventEmitter = require('node:events');
+    const { Events } = require('discord.js');
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'warn', () => {});
+
+    const client = new EventEmitter();
+    const store = {
+        ensureSchema: async () => {},
+        autocomplete: async () => [],
+        refreshAutomaticRecords: async () => 0,
+        listMessagesAfter: async () => [],
+        promoteRootIgn: async () => {},
+        setRootLinks: async () => {}
+    };
+    const ingestor = new PvpScoutIngestor({
+        client,
+        store,
+        ocr: {},
+        channelId: '9',
+        feedback: { restorePending: async () => {}, stop: async () => {} }
+    });
+    let catchupCalls = 0;
+    let maxConcurrent = 0;
+    let active = 0;
+    let releaseFirst = null;
+    ingestor.catchUpMessages = async () => {
+        catchupCalls++;
+        active++;
+        maxConcurrent = Math.max(maxConcurrent, active);
+        if (catchupCalls === 1) {
+            await new Promise(resolve => { releaseFirst = resolve; });
+        }
+        active--;
+    };
+
+    await ingestor.start();
+    assert.equal(catchupCalls, 1);
+    assert.equal(client.listenerCount(Events.ShardReady), 1);
+
+    client.emit(Events.ShardResume, 0, 1);
+    await new Promise(setImmediate);
+    assert.equal(catchupCalls, 1, 'ShardResume must not trigger history catch-up');
+
+    client.emit(Events.ShardReady, 0);
+    client.emit(Events.ShardReady, 0);
+    await new Promise(setImmediate);
+    assert.equal(catchupCalls, 1, 'overlapping ShardReady events must not start concurrent catch-ups');
+
+    releaseFirst();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(catchupCalls, 2, 'multiple overlapping ShardReady events coalesce into one follow-up catch-up');
+    assert.equal(maxConcurrent, 1);
+
+    await ingestor.stop();
+    assert.equal(client.listenerCount(Events.ShardReady), 0);
+    client.emit(Events.ShardReady, 0);
+    await new Promise(setImmediate);
+    assert.equal(catchupCalls, 2);
+});

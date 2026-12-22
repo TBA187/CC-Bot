@@ -3,6 +3,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { Events } = require('discord.js');
 const { ScoutRosterStore } = require('../features/pvp-scouting/ScoutRosterStore.js');
 const rosterEvent = require('../events/scoutRoster.js');
 const { normalizeIgn } = require('../features/pvp-scouting/PvpScoutParser.js');
@@ -282,6 +284,47 @@ test('startup logs meaningful reconciliation changes and stays quiet when unchan
     } finally {
         console.log = originalLog;
     }
+});
+
+test('a new gateway session refreshes the member list again, and connection problems raise no alert', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = Object.assign(new EventEmitter(), { guilds: { cache: new Map([['guild', { id: 'guild' }]]) } });
+    const results = [
+        { added: 0, restored: 0, former: 0, updated: 0, alreadySeeded: true },
+        Object.assign(new Error('MySQL is temporarily unavailable'), { code: 'DATABASE_UNAVAILABLE' }),
+        { added: 0, restored: 0, former: 1, updated: 0, alreadySeeded: true },
+        new Error('Unexpected column')
+    ];
+    let runs = 0;
+    rosterEvent.register(client, { guildId: 'guild', guildMemberRoleID: 'member-role', scoutRosterStore: {
+        async seedCurrentGuildMembers() {
+            const result = results[runs++];
+            if (result instanceof Error) throw result;
+            return result;
+        }
+    } });
+    const logs = [], errors = [];
+    t.mock.method(console, 'log', value => logs.push(value));
+    t.mock.method(console, 'error', value => errors.push(value));
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+
+    client.emit(Events.ShardReady, 0);
+    client.emit(Events.ClientReady);
+    await settle();
+    assert.equal(runs, 1, 'startup refreshes once');
+
+    client.emit(Events.ShardReady, 0);
+    await settle();
+    assert.equal(runs, 2);
+    assert.deepEqual([logs, errors], [['[CC LOG] Scout member list is waiting for a connection (DATABASE_UNAVAILABLE); trying again in 1m.'], []]);
+    t.mock.timers.tick(60_000);
+    await settle();
+    assert.match(logs[1], /^\[CC LOG\] Scout reconnect: reconciled .*1 marked former/u);
+    assert.equal(logs[2], '[CC LOG] Scout member list succeeded after 1 failed attempt(s).');
+
+    client.emit(Events.ShardReady, 0);
+    await settle();
+    assert.deepEqual(errors, ['[CC LOG] Scout member list failed; trying again in 1m:']);
 });
 
 test('startup logs the MySQL source, member ID and saved old/new values, then stays quiet on the next startup', async t => {

@@ -5,7 +5,7 @@
 'use strict';
 
 const { StringDecoder } = require('node:string_decoder');
-const { formatTimestamp, stripBotLogPrefix } = require('./logFormat.js');
+const { formatDuration, formatTimestamp, stripBotLogPrefix } = require('./logFormat.js');
 const { createMonthlyFileHandler } = require('./logFiles.js');
 
 const DEFAULT_LOG_PATH = 'data/logs/cc.log';
@@ -216,7 +216,8 @@ function installRuntimeLogging({
         }
     };
     const onFatalError = error => {
-        if (!fileHandler || stopped) return;
+        // The bot's own exception handler logs through the console once it is installed.
+        if (!fileHandler || stopped || processImpl.listenerCount?.('uncaughtException')) return;
         // Node's default fatal-error printer can bypass stream.write; observe it
         // without handling the exception or changing the process's exit behavior.
         flush();
@@ -238,6 +239,11 @@ function installRuntimeLogging({
     processImpl.on?.('uncaughtExceptionMonitor', onFatalError);
     if (fileHandler) {
         stdout.write('Detailed logs are being saved to ' + fileHandler.baseFilename + '\n');
+        const { previousEntryAt } = fileHandler;
+        if (previousEntryAt) {
+            stdout.write(`Previous log entry: ${formatTimestamp(new Date(previousEntryAt)).slice(1, -1)} UTC, `
+                + `${formatDuration(now().getTime() - previousEntryAt)} before this start.\n`);
+        }
         maintenance();
         maintenanceTimer = setIntervalImpl(maintenance, LOG_MAINTENANCE_CHECK_MS);
         maintenanceTimer.unref?.();

@@ -9,6 +9,7 @@ const { fetchGuildMemberRoster, rosterUserPrimaryGuild } = require('../utils/gui
 const { ServerTagRoleManager } = require('../utils/serverTagRoleManager.js');
 const { ScoutRosterStore } = require('../features/pvp-scouting/ScoutRosterStore.js');
 const exits = require('../events/memberExit.js');
+const { catchUpMembers } = require('../features/missed-events/members.js');
 
 function deferred() {
     let resolve, reject;
@@ -199,13 +200,13 @@ test('timeout recovery, CC tag startup, and the real scout seed share REST inste
         lookups++; return { primary_guild: null };
     } };
     const policy = new ServerTagRoleManager({ client, guildId: 'guild', roleId: 'cc-role', signal: controller.signal, spacingMs: 0 });
-    exits.initializeTimeoutTracking(client, { guildId: 'guild', shutdownSignal: controller.signal,
-        memberHistory: { seedMembers: members => { seeded++; assert.equal(members.has('1'), true); } } });
+    exits.initializeTimeoutTracking(client, { guildId: 'guild', shutdownSignal: controller.signal });
+    const memberHistory = { seedMembers: members => { seeded++; assert.equal(members.has('1'), true); return { joined: [], left: [] }; } };
     const store = new ScoutRosterStore({ db: { query: async sql => {
         assert.match(sql.trim(), /^SELECT/); return [[]];
     } } });
     store.schemaReady = true; store.hasSeededGuild = async () => true;
-    const tasks = [client.listeners(Events.ClientReady)[0](), policy.sweep({ startup: true }),
+    const tasks = [client.listeners(Events.ClientReady)[0](), catchUpMembers(guild, { memberHistory }), policy.sweep({ startup: true }),
         store.seedCurrentGuildMembers(guild, 'guild-role', { signal: controller.signal })];
     await nextTurn(); assert.equal(lists, 1);
     pending.resolve([{ user: { id: '1', primary_guild: null } }]);

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Collection } = require('discord.js');
-const { XpStore } = require('../utils/xpStore');
+const { XpStore, messageOperationId } = require('../utils/xpStore');
 const { processXp, configureXpRecovery } = require('../utils/xpEngine');
 const { recordRawActivity, fetchSpecialTracks } = require('../utils/xpDbHelper');
 const { getTotalXpForLevel, getLevelFromTotalXp } = require('../utils/xpMath');
@@ -27,6 +27,7 @@ class Database {
         this.users = new Map();
         this.receipts = new Map();
         this.schema = true;
+        this.newestReceiptAt = null;
         this.offline = false;
         this.fault = null;
         this.calls = [];
@@ -46,6 +47,8 @@ class Database {
             return [[{ id: 1, level: 1, role_id: 'reward-one', description: 'First reward' },
                 { id: 2, level: 2, role_id: 'reward-two', description: 'Second reward' }]];
         }
+        if (/MAX\(created_at\)/u.test(sql)) return [[{ at: this.newestReceiptAt }]];
+        if (/SELECT operation_id/u.test(sql)) return [params.filter(id => this.receipts.has(id)).map(id => ({ operation_id: id }))];
         throw new Error(`Unexpected pool SQL: ${sql}`);
     }
     async getConnection() {
@@ -222,6 +225,44 @@ test('an uncertain committed award survives restart and retains its original lev
     assert.equal(restarted.pendingCount, 0);
 });
 
+test('a message that is read again counts once, whether its update is still queued or already applied', async t => {
+    const f = fixture(t), id = messageOperationId('award', '1583583369592307914', 'global');
+    const awardMessage = () => processXp('user', f.guild, 'channel', f.member, 20, globalTrack(), f.config, 'message', 1, id);
+    f.db.offline = true;
+    await awardMessage(); await awardMessage();
+    assert.equal(f.store.pendingCount, 1);
+    f.db.offline = false; f.store.nextAttemptAt = 0;
+    await f.store.flush(); await awardMessage();
+    assert.equal(f.store.pendingCount, 0);
+    assert.equal(f.db.users.get(KEY).xp_amount, 20);
+
+    f.db.offline = true;
+    await recordRawActivity(f.db, 'user', 'guild', 'Player', 'global', 'message', 1, messageOperationId('activity', '2', 'global'));
+    f.db.offline = false;
+    const ids = ['1583583369592307914', '2', '3'].flatMap(message => ['award', 'activity'].map(kind => messageOperationId(kind, message, 'global')));
+    assert.deepEqual([...await f.store.recorded(ids)].sort(), [ids[0], ids[3]].sort());
+});
+
+test('the time of the last update before a start is read before the first new write', async t => {
+    const f = fixture(t), earlier = Date.parse('2026-12-18T08:49:00Z');
+    f.db.newestReceiptAt = String(earlier);
+    await award(f);
+    f.db.newestReceiptAt = String(Date.now());
+    assert.equal(await f.store.lastActivityAt(), earlier);
+    assert.match(f.db.calls[0].sql, /MAX\(created_at\)/u);
+
+    // Updates that a previous process could not write yet are newer than the last written one.
+    f.db.offline = true;
+    await award(f);
+    const [queued] = JSON.parse(fs.readFileSync(f.filePath)).operations;
+    const restarted = new XpStore({ db: f.db, filePath: f.filePath });
+    await assert.rejects(restarted.lastActivityAt(), { code: 'ECONNRESET' });
+    f.db.offline = false; f.db.newestReceiptAt = String(earlier);
+    assert.equal(await restarted.lastActivityAt(), Date.parse(queued.occurredAt));
+    const empty = fixture(t);
+    assert.equal(await empty.store.lastActivityAt(), null);
+});
+
 test('two stores replaying the same saved operation share one receipt and increment', async t => {
     const f = fixture(t);
     f.db.offline = true;
@@ -286,6 +327,19 @@ for (const stage of ['track-read', 'reward-read']) {
         assert.equal(f.store.pendingCount, 0);
     });
 }
+
+test('a reward role that Discord could not assign during an outage is assigned later, before the level-up message', async t => {
+    const f = fixture(t);
+    const add = f.member.roles.add;
+    let failures = 1;
+    f.member.roles.add = async id => { if (failures-- > 0) throw fail('ECONNRESET'); return add(id); };
+    const track = { ...trackRow(), type: 'both_role_channel', dbTrackName: '7', xpType: '7' };
+    await award(f, getTotalXpForLevel(1), track);
+    assert.deepEqual([f.roles, f.messages.length, f.store.pendingCount], [[], 0, 1]);
+    f.store.nextAttemptAt = 0;
+    await f.store.flush();
+    assert.deepEqual([f.roles, f.messages.length, f.store.pendingCount], [['reward-one'], 1, 0]);
+});
 
 test('saved special-track settings survive an offline restart and keep role/channel eligibility', async t => {
     const f = fixture(t);
@@ -405,8 +459,8 @@ test('message cooldowns, raw counts and role/channel eligibility remain unchange
         channelId: 'channel', content: 'hello', attachments: new Collection(),
         channel: { isThread: () => false, isVoiceBased: () => false } };
     const handler = require('../events/levels/xpMessageHandler');
-    await handler.execute(message, f.config);
-    await handler.execute(message, f.config);
+    await handler.execute({ ...message, id: '1' }, f.config);
+    await handler.execute({ ...message, id: '2' }, f.config);
     const pending = JSON.parse(fs.readFileSync(f.filePath)).operations;
     const awards = pending.filter(operation => operation.kind === 'award');
     assert.equal(awards.length, 2);

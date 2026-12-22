@@ -1,4 +1,6 @@
 // Tracks database outages and spaces recovery probes without repeating status logs.
+const { formatDuration } = require('../utils/logFormat.js');
+
 class DatabaseUnavailableError extends Error {
     constructor(lastError, retryAfterMs = 0) {
         const causeCode = lastError?.causeCode || lastError?.code || 'UNKNOWN';
@@ -13,15 +15,6 @@ class DatabaseUnavailableError extends Error {
         this.cause = lastError;
         this.isCircuitOpen = true;
     }
-}
-
-function formatDuration(ms) {
-    const seconds = Math.max(1, Math.round(ms / 1000));
-    if (seconds < 60) return `${seconds}s`;
-
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = seconds % 60;
-    return remainingSeconds ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
 }
 
 class DatabaseHealthTracker {
@@ -140,6 +133,5 @@ class DatabaseHealthTracker {
 
 module.exports = {
     DatabaseHealthTracker,
-    DatabaseUnavailableError,
-    formatDuration
+    DatabaseUnavailableError
 };

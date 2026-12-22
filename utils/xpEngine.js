@@ -3,14 +3,17 @@ const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
 const { getTotalXpForLevel } = require('./xpMath');
 const { getXpStore } = require('./xpStore');
 const { fetchTrackById, fetchRewardsByIds, getXpTypeFromTrackInfo, reportXpDatabaseError } = require('./xpDbHelper');
+const { temporaryFailure } = require('./networkErrors');
 const xpSettings = require('../config/xpConfig');
 
 /**
  * Shared logic to process XP, update DB, and handle level-ups.
  * Accepts 'actionType' (message, reaction, command, voice) 
  * and 'statCount' (usually 1, but for voice it represents minutes).
+ * An operationId that was already recorded is not awarded again.
  */
-async function processXp(userId, guild, channelId, member, xpGained, trackInfo, commandConfig, actionType, statCount = 1) {
+async function processXp(userId, guild, channelId, member, xpGained, trackInfo, commandConfig, actionType, statCount = 1,
+    operationId = undefined) {
     const track = getXpTypeFromTrackInfo(trackInfo);
     if (!track) {
         console.error(`[XP ENGINE] Refusing to process ${actionType} XP for ${userId} without a valid xp_type.`);
@@ -27,7 +30,7 @@ async function processXp(userId, guild, channelId, member, xpGained, trackInfo, 
 
     try {
         await getXpStore(commandConfig.db).record({
-            kind: 'award', userId, guildId, username: displayName, xpType: track,
+            id: operationId, kind: 'award', userId, guildId, username: displayName, xpType: track,
             actionType, xpGained, statCount, channelId, trackInfo
         }, (operation, result) => finishXpAward(operation, result, guild, member, commandConfig));
     } catch (err) {
@@ -86,6 +89,8 @@ async function finishXpAward(operation, currentData, guild, member, commandConfi
                             // Push object to reference the level and role together in the embed
                             rolesEarned.push({ id: reward.roleId, level: reward.level });
                         } catch (roleErr) {
+                            // The saved award is finished again once Discord can be reached.
+                            if (temporaryFailure(roleErr)) throw roleErr;
                             console.error(`[XP ENGINE] 🚨 Failed to assign role ${reward.roleId} to ${userId} :`, roleErr);
                         }
                     }

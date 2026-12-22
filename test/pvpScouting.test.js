@@ -501,12 +501,14 @@ test('a shutdown is not logged as a failed scout ingestion, while other failures
     assert.match(errors.mock.calls[0].arguments[0], /Gold: Ingestion failed:$/);
 });
 
-test('the archive refresh retries a storage failure with a warning, a shutdown silently, and stops once stopped', async t => {
+test('the archive refresh retries every storage failure, reports each cause once and stops once stopped', async t => {
     const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
     const { shutdownError } = require('../utils/abortable.js');
     const warnings = t.mock.method(console, 'warn', () => {});
+    const logs = t.mock.method(console, 'log', () => {});
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const failures = [new Error('connection lost'), shutdownError()];
+    const outage = () => Object.assign(new Error('MySQL is temporarily unavailable.'), { code: 'DATABASE_UNAVAILABLE' });
+    const failures = [new Error('unknown column'), new Error('unknown column'), outage(), outage(), shutdownError()];
     let attempts = 0;
     const ingestor = new PvpScoutIngestor({ ocr: {}, channelId: '9', store: { ensureSchema: async () => {
         attempts++;
@@ -514,14 +516,18 @@ test('the archive refresh retries a storage failure with a warning, a shutdown s
         throw failures.shift() || shutdownError();
     } } });
     const started = ingestor.start();
-    for (let step = 0; step < 5; step++) {
+    for (let step = 0; step < 8; step++) {
         await new Promise(setImmediate);
         t.mock.timers.tick(5000);
     }
     await started;
-    assert.equal(attempts, 3);
+    assert.equal(attempts, 6);
     assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]),
-        ['[CC LOG] [PvP Scout] Gold: Storage unavailable (connection lost); retrying in 1s.']);
+        ['[CC LOG] [PvP Scout] Gold: Storage unavailable (unknown column); retrying automatically.'],
+        'a failure that repeats is reported once');
+    assert.deepEqual(logs.mock.calls.map(call => call.arguments[0]),
+        ['[CC LOG] [PvP Scout] Gold: Storage unavailable (MySQL is temporarily unavailable.); retrying automatically.'],
+        'a database outage raises no alert of its own');
 });
 
 // Rows as the archive saves them: a name posted alone, then one parsed message per Pokémon.
@@ -670,6 +676,91 @@ test('a name posted alone heads the Pokémon messages posted after it live, as t
     await other.post(ids[0], 0, '-YKHTSU');
     await other.post(ids[1], 40, lines[0], { author: 'another-member' });
     assert.deepEqual([other.rows.get(ids[0]).classification, other.links], ['ignored', []]);
+});
+
+test('a catch-up applies edits that no event reported, but not those that are already saved or decided', async t => {
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    const { contentHash } = require('../features/pvp-scouting/PvpScoutStore.js');
+    const lines = [];
+    for (const level of ['log', 'warn']) t.mock.method(console, level, line => lines.push(line));
+    const postedAt = Date.parse('2026-12-18T08:00:00Z'), editedAt = postedAt + 60 * 60_000;
+    const posted = (id, content, { edited = true, author = 'member' } = {}) => ({ id, channelId: '9', content, attachments: new Map(), embeds: [],
+        author: { id: author }, createdAt: new Date(postedAt), createdTimestamp: postedAt, editedTimestamp: edited ? editedAt : null });
+    const messages = [posted('101', 'new text'), posted('102', 'known edit'), posted('103', 'same text'), posted('104', 'waiting'),
+        posted('105', 'removed'), posted('106', 'original', { edited: false }), posted('107', 'broken'), posted('108', 'not archived')];
+    const row = (content, extra = {}) => ({ content_hash: contentHash({ content, attachments: [] }), edited_at: null, is_deleted: 0, ...extra });
+    const rows = new Map([['101', row('old text')], ['102', row('older text', { edited_at: new Date(editedAt - 400) })], ['103', row('same text')],
+        ['104', row('old text')], ['105', row('old text', { is_deleted: 1 })], ['106', row('imported with other rules')], ['107', row('old text')]]);
+    const reviews = new Map([['104', { status: 'rejected', after: { contentHash: contentHash({ content: 'waiting', attachments: [] }) } }]]);
+    const cursors = [];
+    const ingestor = new PvpScoutIngestor({ client: {}, ocr: {}, channelId: '9', feedback: {}, store: {
+        getCatchupCursor: async () => '200', saveCatchupCursor: async id => { cursors.push(id); },
+        getMessage: async id => rows.get(id) || null, getEditReview: async id => reviews.get(id) || null } });
+    ingestor.getChannel = async () => ({ messages: { fetch: async () => new Map(messages.map(message => [message.id, message])) } });
+    const applied = [];
+    ingestor.handleUpdate = async message => {
+        if (message.id === '107') throw new Error('unreadable message');
+        applied.push(message.id);
+    };
+    await ingestor.catchUpMessages();
+    assert.deepEqual(applied, ['101']);
+    assert.deepEqual(cursors, ['108']);
+    assert.match(lines[0], /Missed edit of 107 could not be applied: unreadable message$/u);
+    assert.match(lines[1], /Catch-up complete: 8 checked, 0 new, 1 edited, 1 page /u);
+
+    ingestor.handleUpdate = async () => { throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); };
+    await assert.rejects(ingestor.catchUpMessages(), { code: 'ECONNRESET' });
+    assert.equal(cursors.length, 1, 'the whole catch-up is repeated after a connection failure');
+});
+
+test('a failed catch-up runs again with growing waits until it succeeds, and raises one alert per cause', async t => {
+    const EventEmitter = require('node:events');
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const warnings = [];
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'warn', line => warnings.push(line));
+    const store = { ensureSchema: async () => {}, autocomplete: async () => [], refreshAutomaticRecords: async () => 0,
+        listMessagesAfter: async () => [], promoteRootIgn: async () => {}, setRootLinks: async () => {} };
+    const ingestor = new PvpScoutIngestor({ client: new EventEmitter(), store, ocr: {}, channelId: '9',
+        feedback: { restorePending: async () => {}, stop: async () => {} } });
+    const failures = [Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), new Error('Unknown column'), new Error('Unknown column')];
+    let runs = 0;
+    ingestor.catchUpMessages = async () => {
+        const failure = failures[runs++];
+        if (failure) throw failure;
+        ingestor.catchupReady = true;
+    };
+    const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+    await ingestor.start();
+    await settle();
+    for (const [minutes, expectedRuns] of [[1, 2], [2, 3], [4, 4]]) {
+        t.mock.timers.tick(minutes * 60_000 - 1);
+        await settle();
+        assert.equal(runs, expectedRuns - 1, `waits ${minutes} minute(s)`);
+        t.mock.timers.tick(1);
+        await settle();
+        assert.equal(runs, expectedRuns);
+    }
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Catch-up paused: Unknown column; retrying automatically\.$/u);
+    t.mock.timers.tick(24 * 60 * 60_000);
+    await settle();
+    assert.equal(runs, 4, 'a completed catch-up does not repeat');
+
+    // A live message that could not be archived leaves a gap for the next catch-up.
+    ingestor.saveMessage = async () => { throw new Error('MySQL is temporarily unavailable'); };
+    await assert.rejects(ingestor.handleCreate({ id: '10', attachments: new Map(), embeds: [] }), /temporarily unavailable/u);
+    t.mock.timers.tick(60_000);
+    await settle();
+    assert.equal(runs, 5);
+    ingestor.catchupReady = false;
+    ingestor.retryCatchup();
+    await ingestor.stop();
+    t.mock.timers.tick(24 * 60 * 60_000);
+    await settle();
+    assert.equal(runs, 5, 'no catch-up starts after stop()');
 });
 
 test('PvpScoutIngestor runs non-overlapping catch-up on ShardReady, ignores ShardResume and removes listener on stop', async t => {

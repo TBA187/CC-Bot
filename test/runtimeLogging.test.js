@@ -17,6 +17,8 @@ const {
     formatTimestamp, createFileLogHandler, TimestampedConsole,
     installTimestampedConsole, installRuntimeLogging
 } = require('../utils/runtimeLogging.js');
+const { MonthlyFileHandler } = require('../utils/logFiles.js');
+const { formatDuration, formatTimeSpan } = require('../utils/logFormat.js');
 
 const now = () => new Date(Date.UTC(2026, 9, 8, 13, 4, 5));
 const timestamp = '[2026-10-08 13:04:05]';
@@ -442,6 +444,31 @@ test('hourly maintenance timer does not keep a finished process alive', t => {
     const filename = fs.readdirSync(directory).find(name => /^cc-\d{4}-\d{2}\.log$/u.test(name));
     const saved = fs.readFileSync(path.join(directory, filename), 'utf8');
     assert.match(saved, /Clean exit/u);
+});
+
+test('a start shows when the previous run last wrote to its log', t => {
+    const directory = temporaryDirectory(t);
+    const firstLines = () => {
+        const instance = runtime({ fileHandler: new MonthlyFileHandler(path.join(directory, 'cc.log'), 12, { now }) });
+        instance.logging.stop();
+        return instance.stdout.text.split('\n').slice(1, -1);
+    };
+    assert.deepEqual(firstLines(), []);
+    const lastRun = new Date('2026-10-08T02:55:00Z');
+    for (const name of fs.readdirSync(directory)) fs.rmSync(path.join(directory, name));
+    for (const [name, at] of [['cc-2026-09.log', lastRun], ['cc-2026-08.log', new Date('2026-08-31T00:00:00Z')], ['other.log', now()]]) {
+        fs.writeFileSync(path.join(directory, name), 'entry\n');
+        fs.utimesSync(path.join(directory, name), at, at);
+    }
+    assert.deepEqual(firstLines(), [timestamp + ' Previous log entry: 2026-10-08 02:55:00 UTC, 10h 9m before this start.']);
+});
+
+test('durations and time spans stay short and show the date of both days', () => {
+    assert.deepEqual([400, 45_000, 60_000, 69_000, 3_600_000, 36_540_000, 90_000_000].map(formatDuration),
+        ['1s', '45s', '1m', '1m 9s', '1h', '10h 9m', '25h']);
+    const at = text => Date.parse(text);
+    assert.equal(formatTimeSpan(at('2026-12-18T08:49:21Z'), at('2026-12-18T18:58:20Z')), '2026-12-18 08:49:21 to 18:58:20 UTC (10h 8m)');
+    assert.equal(formatTimeSpan(at('2026-12-18T22:29:53Z'), at('2026-12-19T02:05:49Z')), '2026-12-18 22:29:53 to 2026-12-19 02:05:49 UTC (3h 35m)');
 });
 
 test('timestamps use UTC across offsets and calendar boundaries', () => {

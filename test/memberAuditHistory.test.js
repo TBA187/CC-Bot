@@ -98,6 +98,32 @@ test('a late startup roster cannot overwrite a completed rejoin', () => {
     assert.equal(history.recordJoin(member('1', 3000), 3000), null);
 });
 
+test('a complete member list reveals who joined and left without an event, once', () => {
+    const history = new MemberAuditHistory(), hour = 3_600_000, now = Date.now();
+    const list = (...members) => new Map(members.map(entry => [entry.id, entry]));
+    const changes = members => {
+        const { joined, left } = history.seedMembers(members);
+        return [joined.map(({ member: { id }, context }) => [id, context.kind]), left.map(entry => entry.userId)];
+    };
+    const stays = member('stays', now - 48 * hour), leaves = member('leaves', now - 40 * hour);
+    assert.deepEqual(changes(list(stays, leaves, member('recent', now - hour))), [[], []], 'the first list only fills the history');
+
+    const newcomer = member('newcomer', now - 2 * hour), returned = member('recent', now - hour / 2);
+    // Member lists give join times with less precision than join events.
+    const listed = list({ ...stays, joinedTimestamp: stays.joinedTimestamp + 400 }, newcomer, returned, member('long ago', now - 30 * hour));
+    assert.deepEqual(changes(listed), [[['newcomer', 'new'], ['recent', 'unknown']], ['leaves']]);
+    assert.equal(history.entry('guild', 'leaves').inServer, false);
+    assert.equal(history.entry('guild', 'long ago').inServer, true, 'joins older than a day are stored without an announcement');
+    assert.deepEqual(changes(listed), [[], []]);
+
+    // Joining after the list was requested is no departure, and a join that is being handled is left to its event.
+    const guild = { id: 'guild', members: { cache: new Map([['live', {}]]) } };
+    history.recordJoin({ ...member('live', now), guild }, now);
+    history.beginJoin(member('joining', now));
+    const late = new Map([...listed].map(([id, entry]) => [id, { ...entry, guild }]));
+    assert.deepEqual(changes(late.set('joining', { ...member('joining', now), guild })), [[], []]);
+});
+
 test('outage history survives JSON restart, retains pending writes, and recovers into MySQL', async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-history-storage-'));
     const filePath = path.join(directory, 'history.json');

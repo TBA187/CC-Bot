@@ -252,7 +252,7 @@ async function fetchXpTrackAutocompleteChoices(db, focusedValue) {
  * Increment raw per-track activity counters. These counters represent eligible
  * XP-system activity before cooldown checks, while processXp tracks awarded XP.
  */
-async function recordRawActivity(db, userId, guildId, username, xpType, actionType, statCount = 1) {
+async function recordRawActivity(db, userId, guildId, username, xpType, actionType, statCount = 1, operationId = undefined) {
     const columnByAction = {
         message: 'total_messages_sent',
         reaction: 'total_reactions_added',
@@ -270,7 +270,7 @@ async function recordRawActivity(db, userId, guildId, username, xpType, actionTy
     }
 
     try {
-        await getXpStore(db).record({ kind: 'activity', userId, guildId, username,
+        await getXpStore(db).record({ id: operationId, kind: 'activity', userId, guildId, username,
             xpType: safeXpType, actionType, statCount });
     } catch (err) {
         reportXpDatabaseError(db, err, { context: `Error recording raw ${actionType} activity`, write: true });

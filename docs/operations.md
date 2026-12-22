@@ -235,6 +235,8 @@ Console and monthly logs record failures immediately; Discord waits for persiste
 Memory monitoring logs pressure, recovery and changes in container accounting, plus a memory summary 15 minutes after start and every 6 hours in the console and monthly log only. Warning and critical thresholds are 80% and 90%; recovery is below 75%.
 
 Alerts contain fixed summaries rather than raw exceptions, credentials, SQL or payment details. Incident tracking resets when the process restarts; a stopped process cannot send an alert.
+After an unexpected error, the bot on Linux restarts itself with the same process ID (Node.js 22.15 or later) and reports the error once it is back. It waits longer after each crash, from 1 second up to 15 minutes, and keeps trying until it runs again.
+After a restart or a long connection loss, the bot catches up on what Discord did not deliver: message XP, welcomes and server boost thanks from the last 24 hours, and one log message that lists members who left. The console and log files show the missed time span and the result of each catch-up. Voice and reaction XP from that time cannot be recovered.
 Routine reconnects, successful operations and normal cleanup remain in console/file logs.
 
 ## OCR memory lifecycle

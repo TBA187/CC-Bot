@@ -25,11 +25,12 @@ function isTransientGatewayError(error) {
         || /^Unexpected server response: (?:429|5\d{2})$/u.test(message);
 }
 
-// Discord and network outages have their own delayed connection alerts, so a failure they cause
+// Discord, network and MySQL outages have their own delayed connection alerts, so a failure they cause
 // can stay in the console.
 function temporaryFailure(error) {
     return isTransientDiscordError(error) || Number(error?.status) === 429
-        || ['AbortError', 'TimeoutError'].includes(error?.name);
+        || ['AbortError', 'TimeoutError'].includes(error?.name)
+        || ['DATABASE_UNAVAILABLE', 'PROTOCOL_CONNECTION_LOST'].includes(error?.code);
 }
 
 // Names the cause by HTTP status or error code only. Error text can contain an interaction URL with its token.

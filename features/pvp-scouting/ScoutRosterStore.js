@@ -104,7 +104,7 @@ class ScoutRosterStore {
         const task = (async () => {
             await this.ensureSchema();
             const alreadySeeded = await this.hasSeededGuild(guildId);
-            // Fetch the complete roster on every startup, including after the first seed.
+            // Fetch the complete roster every time, including after the first seed.
             // A failed fetch must not turn stored members into former members.
             const members = await fetchGuildMemberRoster(guild, { signal });
             const [rows] = await this.db.query(

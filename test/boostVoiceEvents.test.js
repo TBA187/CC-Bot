@@ -17,8 +17,8 @@ function fixture() {
 }
 
 test('boost system messages including tier boosts produce a branded thank-you', async () => {
-    for (const type of [MessageType.UserPremiumGuildSubscription, MessageType.UserPremiumGuildSubscriptionTier1,
-        MessageType.UserPremiumGuildSubscriptionTier2, MessageType.UserPremiumGuildSubscriptionTier3]) {
+    // Discord's numbers for a boost and for reaching levels 1 to 3.
+    for (const type of [8, 9, 10, 11]) {
         const f = fixture();
         await boost.execute({ type, guild: f.guild, author: f.user }, f.config);
         assert.equal(f.sent.length, 1);
@@ -37,7 +37,8 @@ test('boost system messages including tier boosts produce a branded thank-you', 
 test('unrelated messages and other guilds do not produce boost thanks', async () => {
     const f = fixture();
     await boost.execute({ type: MessageType.Default, guild: f.guild, author: f.user }, f.config);
-    await boost.execute({ type: MessageType.UserPremiumGuildSubscription, guild: { ...f.guild, id: 'other' }, author: f.user }, f.config);
+    await boost.execute({ type: undefined, guild: f.guild, author: f.user }, f.config);
+    await boost.execute({ type: MessageType.GuildBoost, guild: { ...f.guild, id: 'other' }, author: f.user }, f.config);
     assert.equal(f.sent.length, 0);
 });
 
@@ -46,7 +47,7 @@ test('boost thanks still send without a count when fetching it fails', async () 
     f.guild.fetch = async () => { throw new Error('unavailable'); };
     const original = console.error;
     console.error = () => {};
-    try { await boost.execute({ type: MessageType.UserPremiumGuildSubscription, guild: f.guild, author: f.user }, f.config); }
+    try { await boost.execute({ type: MessageType.GuildBoost, guild: f.guild, author: f.user }, f.config); }
     finally { console.error = original; }
     assert.equal(f.sent.length, 1);
     assert.equal(f.sent[0].embeds[0].toJSON().footer.text, 'Server Boosts: Unavailable');

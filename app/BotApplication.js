@@ -5,8 +5,10 @@ const { REST, Routes, Events, ActivityType } = require('discord.js');
 const { abortable } = require('../utils/abortable.js');
 const { buildCommandSummary } = require('../utils/commandSummary.js');
 const { CommandRegistration } = require('../utils/commandRegistration.js');
+const { replaceProcess } = require('../utils/replaceProcess.js');
 const { fetchSpecialTracks } = require('../utils/xpDbHelper.js');
 const { startGiveawayLoop } = require('../events/giveaways.js');
+const { settleVoiceSessions } = require('../events/levels/xpVoiceHandler.js');
 const { loadCommands, loadEvents, registerEvents } = require('./moduleLoader.js');
 const { createInteractionHandler } = require('./interactionRouter.js');
 
@@ -31,10 +33,17 @@ class BotApplication {
         };
         client.on('error', error => this.console.error('Discord client error:', error));
         onProcess('unhandledRejection', error => this.console.error('Unhandled rejection:', error));
+        onProcess('uncaughtException', error => this.handleCrash(error));
         // Node prints the warning itself; only the structured staff diagnostic is added here.
         onProcess('warning', warning => botDiagnostics.capture('warn', ['Node runtime warning:', warning]));
         onProcess('SIGINT', () => this.shutdown('SIGINT'), true);
         onProcess('SIGTERM', () => this.shutdown('SIGTERM'), true);
+        const { previousError } = this.crashRestart;
+        if (previousError) this.console.warn(`[CC LOG] The bot restarted after an unexpected error: ${previousError}`);
+        client.on(Events.ShardDisconnect, event => {
+            // Discord refuses further connections, for example after a token change. A restart shows the reason at login.
+            if (!lifecycle.stopping && client.isReady()) this.handleCrash(new Error(`Discord ended the gateway connection (close code ${event.code}).`));
+        });
         client.once(Events.ClientReady, () => {
             if (!lifecycle.stopping) this.onReady().catch(error => this.console.error('[CC LOG] Ready tasks failed:', error));
         });
@@ -143,15 +152,27 @@ class BotApplication {
         require('../tasks/proNotifications.js').execute(client, appConfig, notificationStore);
     }
 
-    shutdown(signal, exitCode = 0) {
+    // The bot's state is unknown after an uncaught exception, so it starts again instead of continuing.
+    handleCrash(error) {
+        this.console.error('[CC LOG] Unexpected error; the bot is stopping:', error);
+        return this.shutdown('Unexpected error', 1, error);
+    }
+
+    shutdown(signal, exitCode = 0, crash = null) {
         if (!this.shutdownPromise) {
             this.shutdownStarted = true;
-            this.shutdownPromise = this.stopAndExit(signal, exitCode);
+            this.shutdownPromise = this.stopAndExit(signal, exitCode, crash);
         }
         return this.shutdownPromise;
     }
 
-    async stopAndExit(signal, exitCode) {
+    async stopAndExit(signal, exitCode, crash) {
+        // XP updates are accepted only until the lifecycle stops.
+        const guild = this.client.isReady?.() && this.client.guilds?.cache.get(this.appConfig?.guildId);
+        if (guild) {
+            await abortable(settleVoiceSessions(guild, this.commandConfig), { timeoutMs: 2000, timeoutCode: 'SHUTDOWN_VOICE_XP_TIMEOUT' })
+                .catch(error => this.console.error('[CC LOG] Voice XP could not be awarded before the stop:', error));
+        }
         this.lifecycle.stop();
         this.console.log(`[CC LOG] ${signal} received. Shutting down cleanly...`);
         // Run every cleanup even if an earlier feature throws while stopping.
@@ -196,7 +217,9 @@ class BotApplication {
             timeoutMs: 2000, timeoutCode: 'SHUTDOWN_POOL_TIMEOUT'
         }).catch(() => {});
         for (const [name, handler] of this.processHandlers) this.processObject.removeListener?.(name, handler);
+        const restartEnv = crash ? await this.crashRestart.waitForRestart(crash) : null;
         this.runtimeLogging.stop();
+        if (restartEnv) replaceProcess(restartEnv, this.processObject);
         this.processObject.exit(exitCode);
     }
 }

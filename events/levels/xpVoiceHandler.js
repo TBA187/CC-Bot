@@ -6,8 +6,49 @@ const { recordRawActivity, getXpTypeFromTrackInfo } = require('../../utils/xpDbH
 // Keep voice timers separate for each client; each timer is keyed by guild and member.
 const sessionsByClient = new WeakMap();
 
+function voiceSessionsOf(commandConfig) {
+    const owner = commandConfig.client || commandConfig;
+    if (!sessionsByClient.has(owner)) sessionsByClient.set(owner, new Map());
+    return sessionsByClient.get(owner);
+}
+
+const sessionKeyOf = state => `${state.guild.id}:${state.id}`;
+
+// Whether time in this voice state earns XP. Muted and deafened members do not, which prevents AFK farming.
+function isEligible(state) {
+    return Boolean(state.channelId) &&
+        !(xpSettings.voiceXp.ignoreServerDeafened && state.serverDeaf) &&
+        !(xpSettings.voiceXp.ignoreSelfDeafened && state.selfDeaf) &&
+        !(xpSettings.voiceXp.ignoreServerMuted && state.serverMute) &&
+        !(xpSettings.voiceXp.ignoreSelfMuted && state.selfMute);
+}
+
+// Starts timers for members who are already in voice after a start or a new Discord session, and drops the timers of
+// members who left unnoticed.
+function trackVoiceMembers(guild, commandConfig) {
+    if (!xpSettings.sources.voice) return;
+    const sessions = voiceSessionsOf(commandConfig);
+    const present = new Set();
+    for (const state of guild.voiceStates.cache.values()) {
+        if (!isEligible(state) || !state.member || state.member.user.bot) continue;
+        present.add(sessionKeyOf(state));
+        if (!sessions.has(sessionKeyOf(state))) sessions.set(sessionKeyOf(state), Date.now());
+    }
+    for (const key of sessions.keys()) if (key.startsWith(`${guild.id}:`) && !present.has(key)) sessions.delete(key);
+}
+
+// Awards the voice time so far, because a stopping bot loses its timers.
+async function settleVoiceSessions(guild, commandConfig) {
+    const sessions = voiceSessionsOf(commandConfig);
+    for (const state of [...guild.voiceStates.cache.values()].filter(state => sessions.has(sessionKeyOf(state)))) {
+        await module.exports.execute(state, { id: state.id, guild, member: state.member, channelId: null }, commandConfig);
+    }
+}
+
 module.exports = {
     name: 'voiceStateUpdate',
+    trackVoiceMembers,
+    settleVoiceSessions,
     async execute(oldState, newState, commandConfig) {
         // Ignore bots
         if (newState.member?.user?.bot) return;
@@ -18,13 +59,8 @@ module.exports = {
         const userId = newState.id;
         const guild = newState.guild;
         const member = newState.member;
-        const sessionOwner = commandConfig.client || commandConfig;
-        let voiceSessions = sessionsByClient.get(sessionOwner);
-        if (!voiceSessions) {
-            voiceSessions = new Map();
-            sessionsByClient.set(sessionOwner, voiceSessions);
-        }
-        const sessionKey = `${guild.id}:${userId}`;
+        const voiceSessions = voiceSessionsOf(commandConfig);
+        const sessionKey = sessionKeyOf(newState);
         // Missing members cannot be checked for track eligibility; discard their old timer.
         if (!member) {
             voiceSessions.delete(sessionKey);
@@ -34,25 +70,13 @@ module.exports = {
         // --- Join/Leave checks with logic for Deaf/Mute ---
         // If someone is muted or mutes themselves, the bot treats it as if they "left" the channel and awards them XP up to that point.
         // When unmuted, it treats it like a "join" and restarts the timer to prevent afk-farming.
-
-        // Granular Voice XP config checks
-        const wasEligible = oldState.channelId !== null &&
-            !(xpSettings.voiceXp.ignoreServerDeafened && oldState.serverDeaf) &&
-            !(xpSettings.voiceXp.ignoreSelfDeafened && oldState.selfDeaf) &&
-            !(xpSettings.voiceXp.ignoreServerMuted && oldState.serverMute) &&
-            !(xpSettings.voiceXp.ignoreSelfMuted && oldState.selfMute);
-
-        const isEligible = newState.channelId !== null &&
-            !(xpSettings.voiceXp.ignoreServerDeafened && newState.serverDeaf) &&
-            !(xpSettings.voiceXp.ignoreSelfDeafened && newState.selfDeaf) &&
-            !(xpSettings.voiceXp.ignoreServerMuted && newState.serverMute) &&
-            !(xpSettings.voiceXp.ignoreSelfMuted && newState.selfMute);
+        const wasEligible = isEligible(oldState), nowEligible = isEligible(newState);
         // Treat eligibility changes as joins or departures, even within the same channel.
-        const joinedChannel = !wasEligible && isEligible;
-        const leftChannel = wasEligible && !isEligible;
-        const switchedChannel = wasEligible && isEligible && oldState.channelId !== newState.channelId;
+        const joinedChannel = !wasEligible && nowEligible;
+        const leftChannel = wasEligible && !nowEligible;
+        const switchedChannel = wasEligible && nowEligible && oldState.channelId !== newState.channelId;
         // A stream or camera change ends the old activity rate and starts the new one.
-        const activityToggled = wasEligible && isEligible && (
+        const activityToggled = wasEligible && nowEligible && (
             oldState.streaming !== newState.streaming ||
             oldState.selfVideo !== newState.selfVideo
         );
@@ -66,7 +90,7 @@ module.exports = {
         // If a user leaves entirely, calculate and award.
         if (leftChannel || switchedChannel || activityToggled) {
             if (!voiceSessions.has(sessionKey)) {
-                // After a restart, start from this event rather than guessing earlier activity.
+                // Without a known start, count from this event rather than guessing earlier activity.
                 if (switchedChannel || activityToggled) voiceSessions.set(sessionKey, Date.now());
                 return;
             }

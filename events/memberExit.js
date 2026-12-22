@@ -218,7 +218,7 @@ module.exports = {
             activeTimeouts.clear();
         }, { once: true });
 
-        client.once(Events.ClientReady, async () => {
+        const restoreTimeouts = async () => {
             if (timeoutTrackingStopped) return;
             for (const guild of client.guilds.cache.values()) {
                 if (config.guildId && guild.id !== config.guildId) continue;
@@ -227,7 +227,6 @@ module.exports = {
                 try {
                     const members = await fetchGuildMemberRoster(guild, { signal });
                     if (timeoutTrackingStopped) return;
-                    memberHistory?.seedMembers(members);
                     if (!config.logChannelID || !await getLogChannel(guild, config.logChannelID) || timeoutTrackingStopped) continue;
                     for (const member of members.values()) {
                         const expiresAt = timeoutValue(member.communicationDisabledUntilTimestamp);
@@ -241,6 +240,11 @@ module.exports = {
                     recoveringTimeouts.delete(guild.id);
                 }
             }
+        };
+        client.once(Events.ClientReady, () => {
+            // Timeouts that were set or changed before a new session reach the bot only through the member list.
+            client.on(Events.ShardReady, restoreTimeouts);
+            return restoreTimeouts();
         });
     },
 

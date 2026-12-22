@@ -23,6 +23,17 @@ const db = mysql.createPool({
     idleTimeout: 300000, // 5 minutes
 });
 
+// A query on a connection that died silently would wait until the operating system gives up, which took almost three
+// minutes in past outages, and with one connection every other query waits behind it.
+const ANSWER_TIMEOUT_MS = 30_000;
+db.on('connection', connection => {
+    const { stream } = connection;
+    stream.setTimeout(ANSWER_TIMEOUT_MS, () => {
+        // The driver keeps the running query here; an idle connection has none.
+        if (connection._command) stream.destroy(Object.assign(new Error('MySQL did not answer in time.'), { code: 'ETIMEDOUT' }));
+    });
+});
+
 const TRANSIENT_DB_ERROR_CODES = new Set([
     'ETIMEDOUT',
     'EAI_AGAIN',

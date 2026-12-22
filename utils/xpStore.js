@@ -1,7 +1,7 @@
 // Persist XP operations and replay them with SQL receipts to prevent duplicate XP awards.
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { writeJsonIfChanged } = require('./jsonFile');
 const { getLevelFromTotalXp } = require('./xpMath');
 
@@ -15,6 +15,12 @@ const TRANSIENT_CODES = new Set(['DATABASE_UNAVAILABLE', 'ETIMEDOUT', 'EAI_AGAIN
     'ECONNREFUSED', 'EHOSTUNREACH', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST', 'ER_CON_COUNT_ERROR',
     'ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT']);
 const copy = value => JSON.parse(JSON.stringify(value));
+
+// The same message, track and kind always give the same ID, so a message that is read again cannot count twice.
+function messageOperationId(kind, messageId, xpType) {
+    const hash = createHash('sha256').update(`${kind}:${messageId}:${xpType}`).digest('hex');
+    return hash.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/u, '$1-$2-$3-$4-$5');
+}
 
 function validOperation(operation) {
     return operation && typeof operation.id === 'string' && /^[\da-f-]{36}$/iu.test(operation.id)
@@ -42,6 +48,8 @@ class XpStore {
         this.nextAttemptAt = 0;
         this.lastWarning = null;
         this.stopped = false;
+        this.queuedActivityAt = 0;
+        this.lastActivity = null;
     }
 
     restore() {
@@ -55,6 +63,7 @@ class XpStore {
                 throw new Error(`Invalid XP recovery file: ${this.filePath}. Preserve it for recovery.`);
             }
             this.state = saved;
+            this.queuedActivityAt = Math.max(0, ...saved.operations.map(operation => Date.parse(operation.occurredAt)));
         } catch (error) {
             if (error.code !== 'ENOENT') throw error;
         }
@@ -88,11 +97,38 @@ class XpStore {
             && (userId === undefined || operation.userId === String(userId)));
     }
 
-    async record({ kind, userId, guildId, username, xpType, actionType, xpGained = 0, statCount = 1,
+    // Time in milliseconds of the newest update from before this process, or null when there is none.
+    lastActivityAt() {
+        this.lastActivity ??= this.loadLastActivity().catch(error => { this.lastActivity = null; throw error; });
+        return this.lastActivity;
+    }
+
+    async loadLastActivity() {
+        this.restore();
+        const [[row]] = await this.db.query('SELECT UNIX_TIMESTAMP(MAX(created_at)) * 1000 AS at FROM xp_applied_operations');
+        return Math.max(Number(row?.at) || 0, this.queuedActivityAt) || null;
+    }
+
+    // The given operation IDs that are already saved, in MySQL or in the recovery file.
+    async recorded(ids) {
+        this.restore();
+        const queued = new Set(this.state.operations.map(operation => operation.id));
+        const found = new Set(ids.filter(id => queued.has(id)));
+        for (let start = 0; start < ids.length; start += 500) {
+            const part = ids.slice(start, start + 500);
+            const [rows] = await this.db.query(
+                `SELECT operation_id FROM xp_applied_operations WHERE operation_id IN (${part.map(() => '?').join(',')})`, part);
+            for (const row of rows) found.add(row.operation_id);
+        }
+        return found;
+    }
+
+    async record({ id = randomUUID(), kind, userId, guildId, username, xpType, actionType, xpGained = 0, statCount = 1,
         channelId, trackInfo }, handler) {
         this.restore();
         if (this.stopped || this.shutdownSignal?.aborted) return;
-        const operation = copy({ id: randomUUID(), kind, userId: String(userId), guildId: String(guildId),
+        if (this.state.operations.some(operation => operation.id === id)) return this.flush();
+        const operation = copy({ id, kind, userId: String(userId), guildId: String(guildId),
             username, xpType: String(xpType), actionType, xpGained, statCount,
             occurredAt: new Date().toISOString(), channelId, trackInfo });
         if (!validOperation(operation)) throw new Error('Invalid XP/activity operation.');
@@ -180,6 +216,8 @@ class XpStore {
     async flushNow() {
         let processed = 0;
         try {
+            // The first update of this process replaces the newest time from before it.
+            await this.lastActivityAt();
             while (this.state.operations.length && processed < this.batchSize
                 && !this.stopped && !this.shutdownSignal?.aborted) {
                 const operation = this.state.operations[0];
@@ -237,4 +275,4 @@ function getXpStore(db) {
     return db.xpStore;
 }
 
-module.exports = { XpStore, getXpStore };
+module.exports = { XpStore, getXpStore, messageOperationId };

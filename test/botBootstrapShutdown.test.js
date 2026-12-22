@@ -55,6 +55,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
             calls.push('logging started');
             return { stop: () => calls.push('logging stopped') };
         } },
+        './utils/discordDns.js': { installDiscordDnsCache() { calls.push('DNS cache installed'); } },
         './utils/commandSummary.js': require('../utils/commandSummary.js'),
         './db/db-conn.js': db,
         './utils/abortable.js': abortHelpers,
@@ -63,6 +64,8 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
         './utils/interactionDiagnostics.js': require('../utils/interactionDiagnostics.js'),
         './utils/discordTransport.js': { createDiscordTransport: () => ({ makeRequest() {}, startWarmup() {}, async stop() {} }) },
         './utils/discordGateway.js': require('../utils/discordGateway.js'),
+        './utils/crashRestart.js': require('../utils/crashRestart.js'),
+        './utils/replaceProcess.js': require('../utils/replaceProcess.js'),
         './utils/interactionCallbackRecovery.js': require('../utils/interactionCallbackRecovery.js'),
         './utils/networkErrors.js': require('../utils/networkErrors.js'),
         './utils/runtimeHealth.js': { RuntimeHealth: class { start() {} stop() {} } },
@@ -74,6 +77,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
         './commands/pvp-king/utils/pvpKingStorage.js': FakeStore,
         './commands/pvp-king/utils/pvpChallengeText.js': { PvpChallengeText: class {} },
         './events/giveaways.js': { createGiveawayStore: () => new FakeStore() },
+        './events/levels/xpVoiceHandler.js': { settleVoiceSessions: async () => {} },
         './features/pro-notifications/NotificationStore.js': FakeStore,
         './features/pro-notifications/notificationCatalog.js': { NOTIFICATION_DEFINITIONS: [] },
         './features/guild-applications/index.js': { createGuildApplicationMonitor: () => monitor },
@@ -134,7 +138,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
     }
     loadLocal(path.join(root, 'index.js'));
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, ['arena limit checked', 'logging started', 'database imported']);
+    assert.deepEqual(calls, ['arena limit checked', 'logging started', 'DNS cache installed', 'database imported']);
     await processHandlers.get('SIGINT')();
     await exit.promise;
     databaseReady.resolve(true);
@@ -142,7 +146,7 @@ for (const cleanupFailure of [false, true]) test(`actual index startup stops aft
     await new Promise(resolve => setImmediate(resolve));
     await processHandlers.get('SIGINT')();
     assert.deepEqual(calls, [
-        'arena limit checked', 'logging started', 'database imported', 'disconnect', 'feature pool closed',
+        'arena limit checked', 'logging started', 'DNS cache installed', 'database imported', 'disconnect', 'feature pool closed',
         'logging stopped', 'exit 0'
     ]);
     assert.equal(xpStopped, true);

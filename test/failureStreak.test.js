@@ -29,20 +29,21 @@ test('a recurring failure is reported once and its recovery logs the number of f
     assert.equal(errors.length, 2, 'a new streak alerts again');
 });
 
-test('temporary Discord and network failures stay in the console, while permission errors alert', t => {
+test('temporary Discord, network and MySQL failures stay in the console, while permission errors alert', t => {
     const { errors, logs } = capture(t);
     const temporary = [
         Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
         Object.assign(new Error('Service Unavailable'), { status: 503 }),
         Object.assign(new Error('You are being rate limited.'), { status: 429 }),
-        Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+        Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }),
+        Object.assign(new Error('MySQL is temporarily unavailable'), { code: 'DATABASE_UNAVAILABLE' })
     ];
     for (const [index, error] of temporary.entries()) {
         assert.equal(temporaryFailure(error), true);
         new FailureStreak().fail(`temporary-${index}`, '[CC LOG] Guild Application notification 1 failed:', error);
     }
     assert.deepEqual(errors, []);
-    assert.deepEqual(logs.map(args => args[1]), ['ECONNRESET', '503', '429', 'AbortError']);
+    assert.deepEqual(logs.map(args => args[1]), ['ECONNRESET', '503', '429', 'AbortError', 'DATABASE_UNAVAILABLE']);
     const streak = new FailureStreak();
     streak.fail('post', '[CC LOG] Guild Application notification 2 failed:', temporary[0]);
     const missing = Object.assign(new Error('Missing Permissions'), { status: 403, code: 50013 });

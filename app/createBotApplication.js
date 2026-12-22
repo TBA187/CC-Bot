@@ -26,6 +26,7 @@ const { InteractionDiagnostics } = require('../utils/interactionDiagnostics.js')
 const { createDiscordTransport } = require('../utils/discordTransport.js');
 const { createGatewayStrategy } = require('../utils/discordGateway.js');
 const { createCallbackRecovery } = require('../utils/interactionCallbackRecovery.js');
+const { CrashRestart } = require('../utils/crashRestart.js');
 const { RuntimeHealth } = require('../utils/runtimeHealth.js');
 const { MemberAuditHistory } = require('../utils/memberAuditHistory.js');
 const { ServerTagWelcomeLog } = require('../utils/serverTagWelcomes.js');
@@ -35,7 +36,7 @@ const { sharedOcrWorkerPool } = require('../utils/runtimeMemoryOcr.js');
 const { XpStore } = require('../utils/xpStore.js');
 const { configureXpRecovery } = require('../utils/xpEngine.js');
 
-function createBotApplication({ appConfig, runtimeLogging, processObject = process,
+function createBotApplication({ appConfig, runtimeLogging, processObject = process, hostEnv = processObject.env,
     rootPath = path.resolve(__dirname, '..') }) {
     const db = require('../db/db-conn.js');
     const lifecycle = new StartupLifecycle();
@@ -69,9 +70,11 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         partials: [Partials.GuildMember, Partials.User, Partials.Message, Partials.Reaction],
         // Features fetch messages they need; partials cover edits, deletions and reactions on swept ones.
         sweepers: { ...Options.DefaultSweeperSettings, messages: { interval: 3600, lifetime: 6 * 3600 } },
-        ws: { buildStrategy: createGatewayStrategy({ signal: lifecycle.signal }) },
+        ws: { buildStrategy: createGatewayStrategy({ signal: lifecycle.signal,
+            onMissedEvents: missed => client.emit('missedEvents', missed) }) },
         rest: { makeRequest: createCallbackRecovery(discordTransport.makeRequest) }
     });
+    const crashRestart = new CrashRestart({ hostEnv, processObject });
     const runtimeHealth = new RuntimeHealth({ client, ocrSnapshot: () => sharedOcrWorkerPool.healthSnapshot() });
     const memberHistory = new MemberAuditHistory({ db, shutdownSignal: lifecycle.signal,
         filePath: path.join(rootPath, 'data', 'member-audit-history.json') });
@@ -197,7 +200,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
     configureXpRecovery(commandConfig);
 
     return new BotApplication({ appConfig, runtimeLogging, processObject, rootPath, db, lifecycle,
-        token, clientId, client, commandConfig, commandMap, guildSettings, botDiagnostics,
+        token, clientId, client, commandConfig, commandMap, guildSettings, botDiagnostics, crashRestart,
         interactionDiagnostics, discordTransport, runtimeHealth, memberHistory, xpStore,
         pvpKingStores, notificationStore, giveawayStore, guildApplicationMonitor, tbaForumShopMonitor, auctionMonitor,
         scoutServers, scoutServerSettings, scoutAuditLogger, embedMessageGroups, translation, invites });

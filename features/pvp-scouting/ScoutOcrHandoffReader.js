@@ -195,11 +195,13 @@ class ScoutOcrHandoffReader {
 
     // Repeated storage problems are logged once every ten minutes, not on every poll.
     noteProblem(error) {
-        const text = String(error?.message || error);
+        const message = String(error?.message || error);
+        // A database outage names the remaining seconds until its next check.
+        const text = message.replace(/\d+/gu, '#');
         const now = Date.now();
         if (text === this.lastProblem.text && now - this.lastProblem.at < 10 * 60_000) return;
         this.lastProblem = { text, at: now };
-        console.warn(`${this.logPrefix} Could not check handed-over screenshots: ${text}`);
+        console.warn(`${this.logPrefix} Could not check handed-over screenshots: ${message}`);
     }
 
     async read(job) {

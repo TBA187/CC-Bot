@@ -585,7 +585,7 @@ test('a reconnect does not assign stale usage', async () => {
 
 test('existing members are recorded without invented invites', async () => {
     const { tracker, guild } = worker();
-    guild.addMember(member(123, guild));
+    guild.addMember(member(123, guild, { joined: new Date(Date.now() - 30 * 86_400_000) }));
     guild.setInvites([invite({ uses: 100 })]);
     tracker.requestBaseline();
     await tracker.step();
@@ -658,6 +658,36 @@ test('a restart still records a rejoin that happened while the bot was offline',
     assert.equal(current.did_rejoin, true);
     assert.equal(current.evidence.reason_code, 'startup_gap');
     assert.notEqual(tracker.data.sessions[recordId].left_at, null);
+});
+
+test('a member who joined while no events arrived gets a join record with the links used meanwhile', async () => {
+    const { tracker, guild } = worker();
+    const hour = 3_600_000, now = uniqueNow().getTime();
+    const add = (id, joinedAt) => guild.members.cache.set(String(id), member(id, guild, { joined: new Date(joinedAt) }));
+    add(120, now - 40 * hour);
+    tracker.data.members = {};
+    Object.assign(tracker.data, { snapshot_at: null, snapshot: {} });
+    guild.setInvites([invite({ uses: 4 })]);
+    tracker.requestBaseline();
+    await tracker.step();
+    assert.equal(tracker.data.members['120'].baseline, true, 'the first member list creates no join records');
+    assert.deepEqual(tracker.data.sessions, {});
+
+    tracker.data.snapshot_at = new Date(now - 10 * hour).toISOString();
+    add(121, now - 11 * hour);
+    add(122, now - 2 * hour);
+    guild.setInvites([invite({ uses: 5 })]);
+    tracker.requestBaseline();
+    await tracker.step();
+    assert.equal(tracker.data.members['121'].baseline, true, 'the join predates the saved invite counts');
+    const [record, ...others] = Object.values(tracker.data.sessions);
+    assert.equal(others.length, 0);
+    assert.deepEqual([record.member_id, record.attribution, record.inviter_id, record.evidence.reason_code], ['122', 'unavailable', null, 'startup_gap']);
+    assert.deepEqual(record.evidence.candidates.map(item => [item.code, item.delta, item.inviter_id]), [['abc', 1, '900']]);
+    assert.equal(tracker.data.members['122'].referral_id, record.id, 'staff can set the inviter of this referral');
+    assert.equal(referralCounts(tracker.data, 900).qualified, 0);
+    const embed = tracker.alertEmbed(Object.values(tracker.data.incidents)[0]).toJSON();
+    assert.match(embed.fields.find(field => field.name === 'Candidate links (not confirmed)').value, /^abc: \+1 use\(s\), owner <@900>$/u);
 });
 
 test('leaving and rejoining keeps the original referral owner', async () => {

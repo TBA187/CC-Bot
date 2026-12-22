@@ -3,11 +3,11 @@
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
-const { escapeMarkdown, Events, GatewayCloseCodes } = require('discord.js');
+const { escapeMarkdown } = require('discord.js');
 const { stripBotLogPrefix } = require('./logFormat.js');
 const { DiagnosticIncidents } = require('./diagnosticIncidents.js');
+const { watchGatewayLogs } = require('./discordGateway.js');
 const { forumTopicMove } = require('./forumTopicRequest.js');
-const { isTransientGatewayError } = require('./networkErrors.js');
 
 const TRANSIENT_CONNECTION_CODES = /^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENOTFOUND|PROTOCOL_CONNECTION_LOST|ER_CON_COUNT_ERROR)$/u;
 const DISCORD_CONNECTION_KEYS = new Set(['discord:gateway', 'discord:gateway-bootstrap', 'discord:interaction-warmup', 'discord:tag-verification']);
@@ -78,6 +78,8 @@ const STATUS_EVENTS = [
 // stores share one server, and these Discord checks share one connection. Each group is one incident
 // that recovers once all of its sources have recovered.
 const GROUPED_INCIDENTS = { 'database:mysql': 'MySQL', 'forum:pro': 'PRO forum', 'discord:connection': 'Discord connection' };
+// Messages that only report a consequence of a MySQL outage.
+const DATABASE_OUTAGE_EFFECT = /\bDATABASE_UNAVAILABLE\b|\bMySQL\b.*\bunavailable\b|\bMySQL startup check exhausted\b|\bDatabase unavailable at startup\b|\bwaiting for MySQL\b/u;
 // Failed-run messages of each forum monitor, with the outage source that covers them.
 const FORUM_RUN_FAILURES = [
     [/^\[CC LOG\] PRO auction monitor failed; retaining pending work\b/u, 'forum:auctions'],
@@ -99,8 +101,9 @@ function incidentIdentity(status, text) {
 }
 
 function databaseOutageAge(text) {
-    const duration = /MySQL is still unavailable after (?:(\d+)m\s*)?(?:(\d+)s)?/u.exec(text);
-    return duration ? (Number(duration[1] || 0) * 60 + Number(duration[2] || 0)) * 1000 : 0;
+    const duration = /MySQL is still unavailable after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?/u.exec(text);
+    const [hours, minutes, seconds] = (duration || []).slice(1).map(value => Number(value || 0));
+    return duration ? ((hours * 60 + minutes) * 60 + seconds) * 1000 : 0;
 }
 
 function statusEventFor(text, field) {
@@ -205,6 +208,8 @@ class DiscordDiagnosticLogger {
         // page after a 503, so the outage alert covers it. Data and storage failures still alert.
         const forumRun = !dataFailure && FORUM_RUN_FAILURES.find(([pattern]) => pattern.test(clean));
         if (forumRun && this.incidents.active.get('forum:pro')?.sources.has(forumRun[1])) return;
+        // The same applies to every feature that fails because MySQL is unavailable.
+        if (!dataFailure && DATABASE_OUTAGE_EFFECT.test(clean) && this.incidents.active.has('database:mysql')) return;
         if (consoleOnlyDiagnostic(level, clean, code)) return;
         const autocompleteStatus = level === 'warn' && /^\[CC LOG\] \/scout autocomplete missed its Discord response deadline /u.test(clean);
         const runtimeWarning = /^Node runtime warning:/u.test(clean);
@@ -248,40 +253,7 @@ class DiscordDiagnosticLogger {
     }
 
     watchGateway(client) {
-        if (this.gatewayCleanup) return;
-        const disconnected = new Map();
-        const down = (event, shardId) => {
-            const code = Number.isInteger(event?.code) ? event.code : null;
-            const previous = disconnected.get(shardId);
-            if (previous && (previous.code !== null || code === null)) return;
-            disconnected.set(shardId, { at: previous?.at ?? this.now(), code });
-            const reason = GatewayCloseCodes[code] || ({ 1000: 'NormalClosure', 1001: 'GoingAway', 1006: 'AbnormalClosure',
-                1011: 'InternalError', 1012: 'ServiceRestart', 1013: 'TryAgainLater' })[code] || 'Unknown';
-            this.console.warn(`[CC LOG] Discord gateway shard ${shardId} disconnected; automatic reconnects remain active.${code !== null ? ` Close code ${code} (${reason}).` : ' Close code unavailable.'}`);
-        };
-        const reconnecting = shardId => down(null, shardId);
-        const up = (shardId, session) => {
-            const outage = disconnected.get(shardId);
-            if (!outage) return;
-            disconnected.delete(shardId);
-            this.console.log(`[CC LOG] Discord gateway shard ${shardId} connection restored. Downtime ${((this.now() - outage.at) / 1000).toFixed(1)}s; ${session}.`);
-        };
-        const resumed = shardId => up(shardId, 'previous session resumed');
-        const ready = shardId => up(shardId, 'new session ready');
-        const error = (failure, shardId = 0) => {
-            if (isTransientGatewayError(failure)) {
-                down(null, shardId);
-                return;
-            }
-            this.console.error(`[CC LOG] Discord gateway shard ${shardId} error:`, failure);
-        };
-        const listeners = [[Events.ShardDisconnect, down], [Events.ShardReconnecting, reconnecting],
-            [Events.ShardReady, ready], [Events.ShardResume, resumed], [Events.ShardError, error]];
-        for (const [event, handler] of listeners) client.on(event, handler);
-        this.gatewayCleanup = () => {
-            for (const [event, handler] of listeners) client.removeListener(event, handler);
-            disconnected.clear();
-        };
+        this.gatewayCleanup ??= watchGatewayLogs(client, { consoleObject: this.console, now: this.now });
     }
 
     start() {

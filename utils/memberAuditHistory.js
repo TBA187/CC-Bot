@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readJsonObject, writeJsonIfChanged } = require('./jsonFile.js');
 
+const MISSED_JOIN_MAX_AGE_MS = 24 * 60 * 60_000;
+
 // Retain only the latest membership transition per user, with a bounded store.
 class MemberAuditHistory {
     constructor({ db, filePath, storageMode = process.env.STORAGE_MODE, shutdownSignal, retryMs = 30000,
@@ -156,7 +158,12 @@ class MemberAuditHistory {
         return this.flushing;
     }
 
+    // Updates the stored members from a complete member list. Returns the changes for which no event arrived: who joined
+    // within the last day, with the context for the join log, and the stored entries of members who left.
     seedMembers(members) {
+        const joined = [], left = [];
+        const guild = [...members.values()][0]?.guild;
+        const stored = [...this.entries.values()].filter(entry => entry.guildId === guild?.id && entry.inServer);
         for (const member of members.values()) {
             if (this.pendingJoins.has(this.key(member.guild.id, member.id))) continue;
             const entry = this.entry(member.guild.id, member.id);
@@ -164,14 +171,28 @@ class MemberAuditHistory {
             if (member.joinedTimestamp != null && entry.lastJoinedAt > member.joinedTimestamp) continue;
             // A gateway departure during the initial fetch takes precedence over its snapshot.
             if (entry.lastDeparture?.at >= (member.joinedTimestamp ?? 0) && !entry.inServer) continue;
+            // Join events give the time with microseconds, member lists with milliseconds.
+            const known = entry.inServer && Math.abs(entry.lastJoinedAt - member.joinedTimestamp) < 1000;
+            if (stored.length && !known && Date.now() - member.joinedTimestamp < MISSED_JOIN_MAX_AGE_MS) {
+                joined.push({ member, context: this.recordJoin(member) });
+                continue;
+            }
             entry.knownMember = true;
             entry.inServer = true;
             entry.lastJoinedAt = member.joinedTimestamp ?? entry.lastJoinedAt ?? Date.now();
             entry.updatedAt = Math.max(Date.now(), (entry.updatedAt || 0) + 1);
             this.dirty.add(this.key(entry.guildId, entry.userId));
         }
+        for (const entry of stored) {
+            // A member who joined after the list was read is in the cache.
+            if (!entry.inServer || members.has(entry.userId) || guild.members?.cache.has(entry.userId)) continue;
+            left.push({ ...entry });
+            entry.inServer = false;
+            this.changed(entry);
+        }
         this.persist();
         if (this.timer) void this.flush();
+        return { joined, left };
     }
 
     beginDeparture(member, at) {

@@ -4,9 +4,24 @@ const xpSettings = require('../../config/xpConfig');
 const { getXPTracksForUser, calculateXpBoostMultiplier } = require('../../utils/xpHelper');
 const { processXp } = require('../../utils/xpEngine');
 const { recordRawActivity, getXpTypeFromTrackInfo } = require('../../utils/xpDbHelper');
+const { getXpStore, messageOperationId } = require('../../utils/xpStore');
+
+// Returns the IDs of the given messages that already counted, live or in an earlier catch-up.
+async function processedMessages(messages, db) {
+    const messageIds = new Map();
+    for (const { id, member, channelId } of messages) {
+        if (!member) continue;
+        for (const trackInfo of await getXPTracksForUser(member, channelId, db)) {
+            messageIds.set(messageOperationId('activity', id, getXpTypeFromTrackInfo(trackInfo)), id);
+        }
+    }
+    const recorded = await getXpStore(db).recorded([...messageIds.keys()]);
+    return new Set([...recorded].map(operationId => messageIds.get(operationId)));
+}
 
 module.exports = {
     name: 'messageCreate',
+    processedMessages,
     async execute(message, commandConfig) {
         // Ignore bots and DM messages
         if (message.author.bot || !message.guild) return;
@@ -38,7 +53,8 @@ module.exports = {
         for (const trackInfo of tracksToAward) {
             const trackKey = getXpTypeFromTrackInfo(trackInfo);
             if (!trackKey) continue;
-            await recordRawActivity(commandConfig.db, author.id, guild.id, displayName, trackKey, 'message');
+            await recordRawActivity(commandConfig.db, author.id, guild.id, displayName, trackKey, 'message', 1,
+                messageOperationId('activity', message.id, trackKey));
         }
 
         // Calculate base XP for TEXT Messages
@@ -129,7 +145,8 @@ module.exports = {
             const cooldownTimer = trackInfo.cooldownOverrides?.message || xpSettings.messageXp.cooldownTimer;
             if (commandConfig.onCooldown(author.id, `xp_msg_${trackKey}`, cooldownTimer)) continue;
             // Pass 'message' as the actionType
-            await processXp(author.id, guild, channelId, member, xpGained, trackInfo, commandConfig, 'message');
+            await processXp(author.id, guild, channelId, member, xpGained, trackInfo, commandConfig, 'message', 1,
+                messageOperationId('award', message.id, trackKey));
         }
     }
 };

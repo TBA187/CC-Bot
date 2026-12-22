@@ -13,6 +13,7 @@ const { contentHash, discordMessageId, overSixAlertKey, scoutVersion } = require
 const { reportTeam: shownReportTeam } = require('./ScoutReportSources.js');
 const { withForwardedContent } = require('./ScoutForwardedMessages.js');
 const { runtimeActivity } = require('../../utils/runtimeActivity.js');
+const { temporaryFailure } = require('../../utils/networkErrors.js');
 const { ScoutDeletionReview } = require('./ScoutDeletionReview.js');
 
 const { canAutoApplyScoutEdit, comparisonParse, hasOfficerDecision, mergeReviewedEdit,
@@ -21,6 +22,8 @@ const { canAutoApplyScoutEdit, comparisonParse, hasOfficerDecision, mergeReviewe
 const EDIT_REVIEW_WINDOW_MS = 24 * 60 * 60 * 1000;
 const HISTORY_PAGE_SIZE = 100;
 const CATCHUP_PROGRESS_INTERVAL_MS = 30_000;
+const CATCHUP_RETRY_MS = 60_000;
+const MAX_CATCHUP_RETRY_MS = 60 * 60_000;
 const FOLLOW_UP_WINDOW_MS = 15 * 60 * 1000;
 const IMMEDIATE_FOLLOW_UP_WINDOW_MS = 2 * 60 * 1000;
 const NAME_HEADER_WINDOW_MS = 5 * 60 * 1000;
@@ -398,6 +401,10 @@ class PvpScoutIngestor {
         this.catchupQueued = false;
         this.catchupReady = false;
         this.catchupFailureRevision = 0;
+        this.catchupTimer = null;
+        this.catchupFailures = 0;
+        this.catchupError = null;
+        this.startFailure = null;
         this.onShardReady = null;
         this.failureCount = 0;
         this.diagnostics = options.diagnostics || null;
@@ -502,7 +509,12 @@ class PvpScoutIngestor {
                 if (this.stopped) return;
                 this.failureCount++;
                 const delayMs = Math.min(5000, 1000 * (2 ** Math.min(this.failureCount - 1, 3)));
-                if (error?.code !== 'BOT_SHUTTING_DOWN') console.warn(`${this.logPrefix} Storage unavailable (${error.message}); retrying in ${Math.ceil(delayMs / 1000)}s.`);
+                // A database outage has its own alert, and one line is enough for a failure that repeats.
+                const temporary = temporaryFailure(error), cause = temporary ? 'temporary' : error.message;
+                if (error?.code !== 'BOT_SHUTTING_DOWN' && cause !== this.startFailure) {
+                    this.startFailure = cause;
+                    (temporary ? console.log : console.warn)(`${this.logPrefix} Storage unavailable (${error.message}); retrying automatically.`);
+                }
                 await new Promise(resolve => setTimeout(resolve, delayMs));
             } finally { finishActivity(); }
         }
@@ -511,6 +523,7 @@ class PvpScoutIngestor {
     async stop() {
         this.stopped = true;
         this.catchupQueued = false;
+        clearTimeout(this.catchupTimer);
         if (this.onShardReady && typeof this.client?.removeListener === 'function') {
             this.client.removeListener(Events.ShardReady, this.onShardReady);
         }
@@ -758,6 +771,7 @@ class PvpScoutIngestor {
                 // Later events cannot certify a gap left by this failed message.
                 this.catchupReady = false;
                 this.catchupFailureRevision++;
+                this.retryCatchup();
                 throw error;
             }
             if (row && this.catchupReady && !this.stopped) {
@@ -766,7 +780,8 @@ class PvpScoutIngestor {
                 } catch (error) {
                     this.catchupReady = false;
                     this.catchupFailureRevision++;
-                    console.warn(`${this.logPrefix} Checkpoint save failed: ${error.message}; retry on restart.`);
+                    this.retryCatchup();
+                    console.warn(`${this.logPrefix} Checkpoint save failed: ${error.message}; retrying automatically.`);
                 }
             }
             return row;
@@ -1139,6 +1154,8 @@ class PvpScoutIngestor {
             this.catchupQueued = true;
             return this.catchupPromise;
         }
+        clearTimeout(this.catchupTimer);
+        this.catchupTimer = null;
         this.catchupRunning = true;
         this.catchupQueued = false;
         this.catchupReady = false;
@@ -1152,18 +1169,55 @@ class PvpScoutIngestor {
             catch (error) { console.warn(`${this.logPrefix} Deleted scout alert restore failed: ${error.message}`); }
         }).catch(error => {
             this.catchupReady = false;
-            if (!this.stopped) console.warn(`${this.logPrefix} Catch-up paused: ${error.message}; retry on reconnect or restart.`);
+            if (this.stopped) return;
+            // Connection outages have their own alerts, and one alert is enough for a failure that repeats.
+            const quiet = temporaryFailure(error) || error.message === this.catchupError;
+            this.catchupError = error.message;
+            (quiet ? console.log : console.warn)(`${this.logPrefix} Catch-up paused: ${error.message}; retrying automatically.`);
         }).finally(() => {
             finishActivity();
             this.catchupRunning = false;
             if (this.catchupPromise === run) this.catchupPromise = null;
+            if (this.catchupReady) { this.catchupFailures = 0; this.catchupError = null; }
             if (this.catchupQueued && !this.stopped) {
                 this.catchupQueued = false;
                 void this.startCatchup();
-            }
+            } else if (!this.catchupReady) this.retryCatchup();
         });
         this.catchupPromise = run;
         return run;
+    }
+
+    // Applies edits that were made while the bot received no events, through the same checks as live edits.
+    async catchUpEdits(messages) {
+        let count = 0;
+        for (const message of messages) {
+            if (this.stopped) return count;
+            const row = await this.store.getMessage(message.id);
+            if (!row || row.is_deleted || message.editedTimestamp - messageTimestamp(row.edited_at) < 1000) continue;
+            const current = withForwardedContent(message);
+            const hash = contentHash({ content: current.content,
+                attachments: [...(current.attachments?.values?.() || [])].map(attachmentRecord) });
+            // An edit that waits for officers, or that they rejected, is saved only with its review.
+            const review = await this.store.getEditReview(message.id);
+            if ([row.content_hash, review?.after?.contentHash].includes(hash)) continue;
+            try {
+                await this.handleUpdate(message);
+                count++;
+            } catch (error) {
+                if (temporaryFailure(error)) throw error;
+                console.warn(`${this.logPrefix} Missed edit of ${message.id} could not be applied: ${error.message}`);
+            }
+        }
+        return count;
+    }
+
+    // Messages missed during an outage stay missing until a catch-up succeeds.
+    retryCatchup() {
+        if (!this.started || this.stopped || this.catchupRunning || this.catchupTimer) return;
+        const delayMs = Math.min(MAX_CATCHUP_RETRY_MS, CATCHUP_RETRY_MS * 2 ** this.catchupFailures++);
+        this.catchupTimer = setTimeout(() => { this.catchupTimer = null; void this.startCatchup(); }, delayMs);
+        this.catchupTimer.unref?.();
     }
 
     async catchUpMessages() {
@@ -1178,7 +1232,7 @@ class PvpScoutIngestor {
         let lastProgressAt = startedAt;
         if (!cursor) console.log(`${this.logPrefix} Catch-up started (full history; no checkpoint).`);
         let before, newestId, count = 0, checked = 0, pages = 0;
-        const savedIds = [];
+        const savedIds = [], edited = [];
         const reportProgress = () => {
             const now = Date.now();
             if (this.stopped || now - lastProgressAt < CATCHUP_PROGRESS_INTERVAL_MS) return;
@@ -1199,6 +1253,7 @@ class PvpScoutIngestor {
                 for (const message of ordered) {
                     if (this.stopped) return;
                     checked++;
+                    if (message.editedTimestamp) edited.push(message);
                     if (cursor && BigInt(message.id) <= BigInt(cursor)) continue;
                     const saved = await this.enqueue(async () => {
                         if (this.stopped || await this.store.getMessage(message.id)) return null;
@@ -1227,6 +1282,7 @@ class PvpScoutIngestor {
                 });
             }
         }
+        const edits = await this.catchUpEdits(edited);
         if (this.stopped) return;
         await this.enqueue(async () => {
             if (this.stopped) return;
@@ -1234,9 +1290,9 @@ class PvpScoutIngestor {
             this.catchupReady = failureRevision === this.catchupFailureRevision;
         });
         if (this.stopped) return;
-        const summary = `${checked} checked, ${count} new, ${pages} page${pages === 1 ? '' : 's'} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`;
+        const summary = `${checked} checked, ${count} new,${edits ? ` ${edits} edited,` : ''} ${pages} page${pages === 1 ? '' : 's'} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`;
         if (this.catchupReady) console.log(`${this.logPrefix} Catch-up complete: ${summary}.`);
-        else console.warn(`${this.logPrefix} Catch-up finished: ${summary}; checkpoint paused after a live archive failure; retry on restart.`);
+        else console.warn(`${this.logPrefix} Catch-up finished: ${summary}; checkpoint paused after a live archive failure; retrying automatically.`);
     }
 }
 

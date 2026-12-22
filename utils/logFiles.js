@@ -47,7 +47,14 @@ class MonthlyFileHandler {
         this._stem = parsed.name;
         this._suffix = parsed.ext || '.log';
         this._namePattern = new RegExp('^' + escapeRegex(this._stem) + '-\\d{4}-\\d{2}' + escapeRegex(this._suffix) + '$');
+        // Null when there is no earlier log file.
+        this.previousEntryAt = this._lastModified();
         this._openForMonth(this._now());
+    }
+
+    _lastModified() {
+        try { return Math.max(0, ...this._matchingLogFiles().map(filename => this._fs.statSync(filename).mtimeMs)) || null; }
+        catch { return null; }
     }
 
     write(formattedText) {

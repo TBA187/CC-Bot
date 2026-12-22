@@ -3,7 +3,7 @@
 
 const { InviteError } = require('./errors.js');
 
-// The supported range of years 1 to 9999, which is also MySQL's DATETIME range.
+// ISO 8601 four-digit years, 1 to 9999. The upper bound is also the end of the MySQL DATETIME range.
 const MIN_DATE_MS = new Date(0).setUTCFullYear(1, 0, 1);
 const MAX_DATE_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 // ISO 8601 dates with an optional time and offset. A one-digit month or day is accepted, as in `2026-3-5`.

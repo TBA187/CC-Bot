@@ -48,15 +48,17 @@ function fixture(options = {}) {
 }
 
 test('actionable warnings before Discord login stay in memory, then post once with their original timestamp', () => {
-    const f = fixture({ now: () => Date.parse('2026-10-03T09:30:00Z') });
-    f.consoleObject.warn('[DB LOG] MySQL is still unavailable after 15m (ECONNREFUSED).');
-    assert.equal(f.printed.length, 1); assert.equal(f.sent.length, 0);
-    f.logger.start(); f.logger.start();
-    assert.equal(f.sent.length, 1);
-    assert.equal(f.sent[0].code, 'ECONNREFUSED');
-    assert.equal(f.sent[0].component, 'MySQL');
-    assert.equal(f.sent[0].timestamp, '2026-10-03T09:15:00.000Z');
-    f.logger.stop();
+    for (const [duration, startedAt] of [['15m', '09:15:00'], ['20m 30s', '09:09:30'], ['2h 5m', '07:25:00']]) {
+        const f = fixture({ now: () => Date.parse('2026-10-03T09:30:00Z') });
+        f.consoleObject.warn(`[DB LOG] MySQL is still unavailable after ${duration} (ECONNREFUSED).`);
+        assert.equal(f.printed.length, 1); assert.equal(f.sent.length, 0);
+        f.logger.start(); f.logger.start();
+        assert.equal(f.sent.length, 1);
+        assert.equal(f.sent[0].code, 'ECONNREFUSED');
+        assert.equal(f.sent[0].component, 'MySQL');
+        assert.equal(f.sent[0].timestamp, `2026-10-03T${startedAt}.000Z`);
+        f.logger.stop();
+    }
 });
 
 test('late arrivals stay local, even near the deadline, while delays inside the bot still alert', async () => {
@@ -940,6 +942,31 @@ test('the Discord gateway, interaction warmup and tag checks share one Discord c
     assert.equal(f.sent.length, 1);
     f.consoleObject.log('[CC TAG] Discord verification restored. Pending tag checks have completed.'); await settle();
     assert.deepEqual(f.sent.map(event => event.status), ['unavailable', 'recovered']);
+});
+
+test('features that fail because of a MySQL outage raise no alert besides the delayed one for the outage', async t => {
+    const f = fixture(); t.after(() => f.logger.stop()); f.logger.start();
+    const effects = [
+        ['error', '[DB LOG] MySQL startup check exhausted 3 attempt(s). The bot will start with feature fallbacks and continue health probes.'],
+        ['warn', '[CC LOG] Database unavailable at startup. DB-backed features will retry when used.'],
+        ['warn', '[XP DB HELPER] Error fetching special tracks: MySQL unavailable (ECONNREFUSED). No cached special XP tracks are available.'],
+        ['warn', '[CC LOG] MySQL Dungeon storage unavailable (ECONNREFUSED). Using JSON; pending runs will synchronize automatically.'],
+        ['warn', '[CC LOG] [PvP Scout] Revenant screenshots: Could not check handed-over screenshots: MySQL is temporarily unavailable (ECONNREFUSED). Next health probe in 18s.'],
+        ['warn', '[CC LOG] Shared auction state unavailable; pending changes retained:', Object.assign(new Error('MySQL is temporarily unavailable'), { code: 'DATABASE_UNAVAILABLE', causeCode: 'ECONNREFUSED' })],
+        ['error', '[CC LOG] PRO auction monitor failed; retaining pending work:', new Error('Auction storage is unavailable; waiting for MySQL without resetting auction state.')]
+    ];
+    const report = () => { for (const [level, ...args] of effects) f.consoleObject[level](...args); };
+    f.consoleObject.warn('[DB LOG] MySQL connectivity issue detected (ECONNREFUSED: connect ECONNREFUSED). Query retries and feature fallbacks are active.');
+    report();
+    f.consoleObject.error('[CC LOG] Giveaway 1 could not be saved:', new Error('Unknown column'));
+    assert.deepEqual(f.sent.map(event => event.message), ['Giveaway 1 could not be saved:\nError: Unknown column'], 'other problems still alert at once');
+    await f.clock.advance(15 * 60_000);
+    report();
+    assert.deepEqual(f.sent.slice(1).map(event => [event.statusKey, event.status]), [['database:mysql', 'unavailable']]);
+    f.consoleObject.log('[DB LOG] MySQL connection restored after 15m (9 failed connection/query attempt(s)).');
+    await settle();
+    report();
+    assert.equal(f.sent.length, 3 + effects.length, 'the same failures without an outage are not expected');
 });
 
 test('transient shard errors join the delayed Discord connection incident while fatal shard errors alert immediately', async t => {

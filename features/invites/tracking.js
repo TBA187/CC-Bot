@@ -675,10 +675,14 @@ class InviteTracker {
                 }
             }
         }
+        const countedAt = parseUtcDatetime(this.data.snapshot_at);
         for (const member of members) {
             const key = String(member.id);
             const existing = own(this.data.members, key);
-            if (existing === undefined) {
+            if (existing === undefined && countedAt && parseUtcDatetime(memberJoinedAt(member)) > countedAt) {
+                // Joined after the last saved invite counts, while no join event arrived.
+                this.join(member, stamp);
+            } else if (existing === undefined) {
                 this.data.members[key] = { present: true, baseline: true, first_seen_at: stamp };
             } else if (!existing.present) {
                 this.join(member, stamp);
@@ -725,10 +729,18 @@ class InviteTracker {
                     pending = this.pendingRecords();
                     if (this.needBaseline) {
                         this.baselineMembers(guild, stamp);
-                        for (const record of this.pendingRecords()) {
+                        const missed = this.pendingRecords();
+                        // Staff see the links that were used meanwhile, but unnoticed joins and departures can hide the right one.
+                        const candidates = this.data.snapshot_at
+                            ? attributeJoins(this.data.snapshot, snapshot, missed, this.data.snapshot_at)[1].candidates : [];
+                        for (const record of missed) {
                             record.attribution = 'unavailable';
-                            record.evidence = { reason_code: 'startup_gap',
+                            record.evidence = { reason_code: 'startup_gap', candidates: structuredClone(candidates),
                                 reason: 'The bot restarted or reconnected before the invite could be matched.' };
+                        }
+                        if (missed.length) {
+                            this.console.log(`[CC LOG] Invite tracking: ${missed.length} join(s) without an event have an unknown inviter; `
+                                + '/invites review shows the possible links.');
                         }
                         this.needBaseline = false;
                         this.data.snapshot = snapshot;

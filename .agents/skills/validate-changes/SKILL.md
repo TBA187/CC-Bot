@@ -40,7 +40,8 @@ Map each changed file to its tests. With Node 22+, `node --test` expands quoted 
 | `features/guild-applications/` | `"test/guildApplication*.test.js" "test/guildForum*.test.js" test/proForumClient.test.js test/countryRegistry.test.js test/forumClientReliability.test.js test/forumMonitorLifecycle.test.js` |
 | `features/tba-forum-shops/` | `"test/tbaForumShop*.test.js" test/forumClientReliability.test.js test/forumMonitorLifecycle.test.js` |
 | `commands/giveaways.js`, `events/giveaways.js` | `"test/giveaway*.test.js"` |
-| `utils/xp*.js`, `events/levels/`, `commands/levels/`, `config/xpConfig.js` | `"test/xp*.test.js"` |
+| `utils/xp*.js`, `events/levels/`, `commands/levels/`, `config/xpConfig.js` | `"test/xp*.test.js" test/missedEvents.test.js` |
+| `events/missedEvents.js`, `features/missed-events/`, `utils/retryingTask.js` | `test/missedEvents.test.js test/memberAuditHistory.test.js test/welcome.test.js test/boostVoiceEvents.test.js "test/xp*.test.js"` |
 | `features/message-builder/`, `commands/send_message.js`, `commands/edit_bot_msg.js`, `commands/draw-list.js` | `"test/messageBuilder*.test.js" test/editBotMsg.test.js test/drawList.test.js` |
 | `features/pro-notifications/`, `tasks/proNotifications.js`, `commands/notifications.js`, `commands/admin.js` | `test/proNotifications.test.js test/notificationStore.test.js test/notificationCommands.test.js` |
 | `features/guild-settings/`, `commands/cc-settings.js` | `test/guildSettingsStore.test.js test/ccSettings.test.js` |
@@ -50,12 +51,12 @@ Map each changed file to its tests. With Node 22+, `node --test` expands quoted 
 | Audit log events, `utils/memberAudit*.js`, `utils/logHelpers.js` | `"test/memberAudit*.test.js" test/memberTimeoutEvents.test.js test/threadLogs.test.js test/loggingReliability.test.js test/boostVoiceEvents.test.js test/messageCreateWrite.test.js` |
 | `commands/auto_roles.js`, `events/auto_roles.js`, `utils/colorRoleStore.js`, `utils/colorRoleLifecycle.js`, `utils/serverTagRoleManager.js`, `utils/serverTagWelcomes.js`, `events/roleDetector.js` | `test/autoRolesInteractions.test.js test/serverTagRoleManager.test.js test/memberAuditEvents.test.js` |
 | `utils/runtimeMemoryOcr.js`, `utils/ocrProcess*.js`, `utils/runtimeHealth.js`, `utils/containerMemory.js`, `utils/httpRequestStats.js` | `test/runtimeMemoryOcr.test.js test/ocrProcessWorker.test.js test/runtimeHealth.test.js test/containerMemory.test.js`, plus `test/guildApplicationOcr.test.js` and the scouting OCR tests when the OCR contract changes |
-| `app/`, `index.js`, `utils/abortable.js`, `utils/commandRegistration.js`, `utils/mallocArenaLimit.js` | `test/applicationModules.test.js test/botBootstrapShutdown.test.js test/startupShutdown.test.js test/messageBuilderRouting.test.js test/mallocArenaLimit.test.js` |
+| `app/`, `index.js`, `utils/abortable.js`, `utils/commandRegistration.js`, `utils/crashRestart.js`, `utils/replaceProcess.js`, `utils/mallocArenaLimit.js` | `test/applicationModules.test.js test/botBootstrapShutdown.test.js test/startupShutdown.test.js test/crashRestart.test.js test/messageBuilderRouting.test.js test/mallocArenaLimit.test.js` |
 | `utils/discordDiagnostics.js`, `utils/diagnosticIncidents.js`, or any changed log message | `test/discordDiagnostics.test.js` |
 | `db/` | `test/databaseHealthTracker.test.js test/databaseShutdown.test.js`, plus the tests of affected stores |
-| `utils/discordGateway.js`, `utils/discordTransport.js`, `utils/interactionCallbackRecovery.js`, `utils/interactionDiagnostics.js`, `utils/interactionLoading.js`, `utils/networkErrors.js` | `test/discordGateway.test.js test/discordTransport.test.js test/interactionCallbackRecovery.test.js test/interactionDiagnostics.test.js test/interactionLoading.test.js test/discordDiagnostics.test.js` |
+| `utils/discordGateway.js`, `utils/discordDns.js`, `utils/discordTransport.js`, `utils/interactionCallbackRecovery.js`, `utils/interactionDiagnostics.js`, `utils/interactionLoading.js`, `utils/networkErrors.js` | `test/discordGateway.test.js test/discordDns.test.js test/discordTransport.test.js test/interactionCallbackRecovery.test.js test/interactionDiagnostics.test.js test/interactionLoading.test.js test/discordDiagnostics.test.js` |
 | `utils/embedSplit.js`, `utils/embedMessageGroups.js`, `events/embedMessageGroups.js` | `test/embedSplit.test.js test/embedMessageGroups.test.js "test/guildApplication*.test.js" "test/guildForum*.test.js" "test/tbaForumShop*.test.js" test/loggingReliability.test.js test/messageCreateWrite.test.js` |
-| `utils/runtimeLogging.js`, `utils/logFiles.js` | `test/runtimeLogging.test.js test/logFiles.test.js test/loggingReliability.test.js` |
+| `utils/runtimeLogging.js`, `utils/logFiles.js`, `utils/logFormat.js` | `test/runtimeLogging.test.js test/logFiles.test.js test/loggingReliability.test.js` |
 | Other shared helpers in `utils/` | tests for every caller of the changed helper, found with a reference search |
 
 When no row matches, search `test/` for imports of the changed module.

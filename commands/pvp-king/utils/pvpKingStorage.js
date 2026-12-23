@@ -772,20 +772,6 @@ class PvpKingStorage {
         }
     }
 
-    getActiveNotificationRowsForKing(kingId, nowMs = Date.now()) {
-        const rows = [];
-        for (const row of this.state.cooldowns.values()) {
-            if (String(row.king_id) !== String(kingId)) continue;
-            if (toNumber(row.notify_on_expire) !== 1 || !row.last_challenge) continue;
-
-            const lastChallengeMs = new Date(`${row.last_challenge}Z`).getTime();
-            if (!Number.isNaN(lastChallengeMs) && nowMs - lastChallengeMs < PVP_COOLDOWN_MS) {
-                rows.push(cloneRow(row));
-            }
-        }
-        return rows;
-    }
-
     latestLocalHistory(offset = 0) {
         return [...this.state.history]
             .sort((a, b) => toNumber(b.id) - toNumber(a.id))[offset] ?? null;
@@ -804,7 +790,7 @@ class PvpKingStorage {
                     'SELECT total_wins, total_crown_losses, current_streak, longest_streak, first_crowned, crowned_at FROM pvp_king_stats WHERE user_id = ?',
                     [op.new_king_id]
                 );
-                return { stats: statsRows[0] ?? null, history: null, usersToNotify: [], alreadyApplied: true };
+                return { stats: statsRows[0] ?? null, history: null, alreadyApplied: true };
             }
 
             const [[priorCrownedRow]] = await this.transactionQuery(
@@ -813,7 +799,6 @@ class PvpKingStorage {
                 [op.new_king_id]
             );
             const priorCrownedAt = priorCrownedRow?.crowned_at ?? null;
-            let usersToNotify = [];
 
             if (op.is_defense) {
                 await this.transactionQuery(connection, `
@@ -828,16 +813,6 @@ class PvpKingStorage {
                 `, [op.new_king_id, op.new_king_name, op.created_at]);
             } else {
                 if (op.old_king_id) {
-                    const [notifyRows] = await this.transactionQuery(connection, `
-                        SELECT challenger_id, last_challenge
-                        FROM pvp_king_cooldowns
-                        WHERE king_id = ? AND notify_on_expire = 1 AND last_challenge IS NOT NULL
-                    `, [op.old_king_id]);
-                    usersToNotify = notifyRows.filter(row => {
-                        const lastChallengeMs = new Date(`${toSqlDate(row.last_challenge)}Z`).getTime();
-                        return !Number.isNaN(lastChallengeMs) && Date.now() - lastChallengeMs < PVP_COOLDOWN_MS;
-                    });
-
                     await this.transactionQuery(connection, `
                         UPDATE pvp_king_stats
                         SET
@@ -912,8 +887,7 @@ class PvpKingStorage {
                     last_crowned: toSqlDate(lastCrowned),
                     created_at: op.created_at,
                     sync_event_id: op.sync_event_id
-                },
-                usersToNotify
+                }
             };
         });
     }
@@ -1154,13 +1128,17 @@ class PvpKingStorage {
         `, [challengerId, challengerName, enabled ? 1 : 0]);
     }
 
+    // Challengers with an active cooldown against this King who asked for a notification when it ends.
     async getNotifiableCooldownsForKing(kingId) {
         const [rows] = await this.query(`
             SELECT challenger_id, last_challenge FROM pvp_king_cooldowns
             WHERE king_id = ? AND notify_on_expire = 1 AND last_challenge IS NOT NULL
         `, [kingId]);
 
-        return rows;
+        return rows.filter(row => {
+            const lastChallengeMs = new Date(`${toSqlDate(row.last_challenge)}Z`).getTime();
+            return !Number.isNaN(lastChallengeMs) && Date.now() - lastChallengeMs < PVP_COOLDOWN_MS;
+        });
     }
 
     async findExpiredNotifiableCooldowns() {
@@ -1597,9 +1575,10 @@ class PvpKingStorage {
     }
 
     applyCrownEvent(op, recordPending = false) {
-        const usersToNotify = op.old_king_id && !op.is_defense
-            ? this.getActiveNotificationRowsForKing(op.old_king_id)
-            : [];
+        const applied = this.state.history.find(row => row.sync_event_id === op.sync_event_id);
+        if (applied) {
+            return { stats: cloneRow(this.state.stats.get(String(op.new_king_id))), history: cloneRow(applied), alreadyApplied: true };
+        }
         const existingNewKing = this.state.stats.get(String(op.new_king_id));
         const priorCrownedAt = existingNewKing?.crowned_at ?? null;
 
@@ -1652,8 +1631,7 @@ class PvpKingStorage {
 
         return {
             stats: cloneRow(stats),
-            history: cloneRow(this.latestLocalHistory()),
-            usersToNotify: usersToNotify.map(cloneRow)
+            history: cloneRow(this.latestLocalHistory())
         };
     }
 

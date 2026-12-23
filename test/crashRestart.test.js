@@ -7,7 +7,9 @@ const { EventEmitter } = require('node:events');
 const { Events } = require('discord.js');
 const { BotApplication } = require('../app/BotApplication.js');
 const { StartupLifecycle } = require('../utils/abortable.js');
-const { CrashRestart } = require('../utils/crashRestart.js');
+const { CrashRestart, restartAfterFailedLoad } = require('../utils/crashRestart.js');
+const { BotState } = require('../utils/botState.js');
+const { RunningWork } = require('../utils/runningWork.js');
 
 function fakeProcess({ env = {}, platform = 'linux', execve = true, uptimeSeconds = 60 } = {}) {
     const calls = [];
@@ -24,14 +26,16 @@ function silentConsole() {
     return { lines, log: add('log'), warn: add('warn'), error: add('error') };
 }
 
-function createApplication(processObject, { delay = async () => {} } = {}) {
+function createApplication(processObject, { delay = async () => {}, databaseCheck = new Promise(() => {}) } = {}) {
     const events = [];
     const consoleObject = silentConsole();
     const service = { stop() {}, stopSyncLoop() {}, flush: async () => {} };
     const client = Object.assign(new EventEmitter(), { isReady: () => true, destroy() { events.push('client destroyed'); } });
     const application = new BotApplication({
-        client, processObject, consoleObject, lifecycle: new StartupLifecycle(), commandMap: new Map(), commandConfig: {}, pvpKingStores: {},
-        db: { initPromise: new Promise(() => {}), end: async () => { events.push('database closed'); } },
+        client, processObject, consoleObject, lifecycle: new StartupLifecycle(), runningWork: new RunningWork({ consoleObject }),
+        botState: new BotState({ storageMode: 'json' }),
+        commandMap: new Map(), commandConfig: {}, pvpKingStores: {},
+        db: { initPromise: databaseCheck, end: async () => { events.push('database closed'); } },
         runtimeLogging: { stop() { events.push('logging stopped'); } },
         ...Object.fromEntries(['runtimeHealth', 'notificationStore', 'xpStore', 'memberHistory', 'guildSettings', 'guildApplicationMonitor',
             'tbaForumShopMonitor', 'auctionMonitor', 'translation', 'invites', 'scoutServers', 'discordTransport', 'botDiagnostics',
@@ -98,6 +102,25 @@ test('the bot exits for the host to handle when it cannot replace itself or is a
     processObject.emit('uncaughtException', new Error('crash'));
     await application.shutdownPromise;
     assert.deepEqual(processObject.calls, [['exit', 1]]);
+});
+
+test('a failed start is tried again like a crash', async () => {
+    const processObject = fakeProcess();
+    const { application, console } = createApplication(processObject, { databaseCheck: Promise.reject(new Error('unreadable recovery file')) });
+    await application.startPromise;
+    assert.ok(console.lines.includes('error [CC LOG] 🚨 Startup Failed: unreadable recovery file'));
+    assert.ok(console.lines.includes('log [CC LOG] Restarting in 1s.'));
+    assert.match(JSON.parse(processObject.calls[0][3].BOT_CRASH_STATE).error, /unreadable recovery file/u);
+});
+
+test('a bot that cannot be loaded, for example without its packages, is tried again', async () => {
+    const consoleObject = silentConsole(), lines = consoleObject.lines;
+    const processObject = fakeProcess({ env: { BOT_CRASH_STATE: '{"crashes":1,"error":"Error: before"}' } }), waits = [];
+    await restartAfterFailedLoad(new Error("Cannot find module 'dotenv'"), { PATH: '/usr/bin' }, { processObject, delay: async ms => { waits.push(ms); }, consoleObject });
+    assert.deepEqual(lines, ["error [CC LOG] The bot could not be loaded: Cannot find module 'dotenv'", 'log [CC LOG] Restarting in 10s (2 crashes in a row).']);
+    assert.deepEqual(waits, [10_000]);
+    assert.deepEqual(processObject.calls.map(([name]) => name), ['execve', 'exit']);
+    assert.deepEqual(processObject.calls[0][3], { PATH: '/usr/bin', BOT_CRASH_STATE: '{"crashes":2,"error":"Error: Cannot find module \'dotenv\'"}' });
 });
 
 test('a normal stop never restarts the bot, even when an error follows', async () => {

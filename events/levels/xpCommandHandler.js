@@ -38,6 +38,7 @@ module.exports = {
         xpGained = Math.floor(xpGained * boostMultiplier);
 
         // Hand over to xpEngine.js - Shared logic to process XP, update DB, and handle level-ups.
+        const awards = [];
         for (const trackInfo of tracksToAward) {
             // Use a separate cooldown string for commands so chatting and commanding don't conflict
             const trackKey = getXpTypeFromTrackInfo(trackInfo);
@@ -45,10 +46,11 @@ module.exports = {
             // Check if cooldown is set for a Special Track, otherwise use Global cooldown
             const cooldownTimer = trackInfo.cooldownOverrides?.command || xpSettings.commandXp.cooldownTimer;
             if (commandConfig.onCooldown(user.id, `xp_cmd_${trackKey}`, cooldownTimer)) continue;
-            // Pass 'command' as the actionType - Do not 'await' this in order to not slow down the interaction reply
-            processXp(user.id, guild, channelId, member, xpGained, trackInfo, commandConfig, 'command').catch(err => {
+            // Pass 'command' as the actionType
+            awards.push(processXp(user.id, guild, channelId, member, xpGained, trackInfo, commandConfig, 'command').catch(err => {
                 console.error('Failed to process command XP:', err);
-            });
+            }));
         }
+        await Promise.all(awards);
     }
 };

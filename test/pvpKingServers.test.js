@@ -13,6 +13,7 @@ const { PVP_KING_EVENT } = require('../commands/pvp-king/pvp_event.js');
 const { configuredEvent, findEventWinner, loadEventResults, announceEventWinner, utcEventDate } = require('../commands/pvp-king/utils/pvpEvent.js');
 const cooldownTask = require('../tasks/cooldownNotifier.js');
 const { PvpChallengeText, BUNDLED_CATEGORIES } = require('../commands/pvp-king/utils/pvpChallengeText.js');
+const { RunningWork } = require('../utils/runningWork.js');
 
 const commandNames = fs.readdirSync(path.join(__dirname, '../commands/pvp-king'))
     .filter(file => file.endsWith('.js')).map(file => file.slice(0, -3));
@@ -55,6 +56,9 @@ function fixture(t) {
                 const ordered = [...entries].reverse();
                 const start = before ? ordered.findIndex(([messageId]) => messageId === before) + 1 : 0;
                 return new Collection(ordered.slice(start, start + limit));
+            }, delete: async id => {
+                if (!entries.has(id)) throw Object.assign(new Error('Unknown Message'), { code: 10008 });
+                await entries.get(id).delete();
             } }
         });
         sent.set(id, []);
@@ -93,7 +97,7 @@ function fixture(t) {
     guild.client = client;
     const config = { ...appConfig, guildId: 'guild', logChannelID: 'log', officerRoleID: 'officer',
         pvpWarriorRoleID: 'warrior', pvpKingStores: stores, pvpKingStorage: stores.gold,
-        pvpChallengeTimeouts: timers, onCooldown: () => false, client,
+        pvpChallengeTimeouts: timers, onCooldown: () => false, client, runningWork: new RunningWork({ consoleObject: { log() {} } }),
         pvpChallengeText: new PvpChallengeText({ filePath: path.join(dir, 'pvp_challenge_text.json') }) };
     function interaction(server, userId = 'challenger') {
         const channelId = server === 'gold' ? config.pvpKingChannelID
@@ -393,9 +397,7 @@ test('crown notifications split large challenger lists without dropping or repea
     const f = fixture(t); await seed(f);
     const ids = Array.from({ length: 150 }, (_, index) => String(100000000000000000n + BigInt(index)));
     for (const server of ['gold', 'silver']) {
-        const store = f.stores[server], record = store.recordCrownEvent.bind(store);
-        t.mock.method(store, 'recordCrownEvent', async options => ({ ...await record(options),
-            usersToNotify: ids.map(challenger_id => ({ challenger_id })) }));
+        t.mock.method(f.stores[server], 'getNotifiableCooldownsForKing', async () => ids.map(challenger_id => ({ challenger_id })));
         await load('pvp_crown', f.config).execute(f.interaction(server));
         const messages = f.sent.get(server === 'gold' ? f.config.pvpKingChannelID : f.config.pvpKingSilverChannelID);
         assert.equal(messages.length, 2);
@@ -405,7 +407,7 @@ test('crown notifications split large challenger lists without dropping or repea
     }
 });
 
-test('stale leaderboard clicks stay on valid pages and expired updates cannot reject the collector', async t => {
+test('stale leaderboard and event clicks stay on valid pages and expired updates cannot reject the collector', async t => {
     const f = fixture(t);
     t.mock.method(console, 'warn', () => {});
     for (const server of ['gold', 'silver']) {
@@ -414,19 +416,23 @@ test('stale leaderboard clicks stay on valid pages and expired updates cannot re
         t.mock.method(f.stores[server], 'listStats', async () => rows);
         t.mock.method(f.stores[server], 'countStats', async () => rows.length);
         t.mock.method(f.stores[server], 'getHistoryInfo', async () => ({ totalKingEntries: 11 }));
-        const i = f.interaction(server);
-        await load('pvp_leaderboard', f.config).execute(i);
-        const collect = i.collectors[0].listeners('collect')[0];
-        const click = f.interaction(server);
-        click.isStringSelectMenu = () => false;
-        click.isButton = () => true;
-        for (const [customId, page] of [['prev_page', 1], ['next_page', 2], ['next_page', 2], ['prev_page', 1], ['prev_page', 1]]) {
-            click.customId = customId;
-            await collect(click);
-            assert.match(click.responses.at(-1).embeds[0].toJSON().footer.text, new RegExp(`Page ${page} of 2`));
+        t.mock.method(f.stores[server], 'eventHistorySince', async () => rows.map(({ user_id, king_name }) =>
+            ({ king_id: user_id, king_name, created_at: PVP_KING_EVENT.endDate })));
+        for (const [name, suffix] of [['pvp_leaderboard', ''], ['pvp_event', '_evt']]) {
+            const i = f.interaction(server);
+            await load(name, f.config).execute(i);
+            const collect = i.collectors[0].listeners('collect')[0];
+            const click = f.interaction(server);
+            click.isStringSelectMenu = () => false;
+            click.isButton = () => true;
+            for (const [customId, page] of [['prev_page', 1], ['next_page', 2], ['next_page', 2], ['prev_page', 1], ['prev_page', 1]]) {
+                click.customId = customId + suffix;
+                await collect(click);
+                assert.match(click.responses.at(-1).embeds[0].toJSON().footer.text, new RegExp(`Page ${page} of 2`));
+            }
+            click.update = async () => { throw Object.assign(new Error('Expired'), { code: 10062 }); };
+            await assert.doesNotReject(collect(click));
         }
-        click.update = async () => { throw Object.assign(new Error('Expired'), { code: 10062 }); };
-        await assert.doesNotReject(collect(click));
     }
 });
 
@@ -462,7 +468,9 @@ test('Silver crown and delayed reverse update only Silver role, stats, and histo
     await reverse.execute(f.interaction('gold'));
     const confirm = f.interaction('silver');
     confirm.customId = 'confirm_reverse';
-    await i.collectors[0].listeners('collect')[0](confirm);
+    i.collectors[0].emit('collect', confirm);
+    // A stop waits for the confirmed reversal, although the command itself has ended.
+    await f.config.runningWork.finish(5_000);
     assert.deepEqual(f.stores.gold.serializeState(), goldBefore);
     assert.equal(f.roles.get(f.config.pvpKingRoleID).members.first().id, 'gold-king');
     assert.equal(f.roles.get(f.config.pvpKingSilverRoleID).members.first().id, 'silver-king');

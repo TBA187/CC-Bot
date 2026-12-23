@@ -181,6 +181,8 @@ Stop the old bot instance before moving hosts. Back up MySQL and preserve the fe
 
 | Path under `data/` | Purpose |
 | --- | --- |
+| `bot_state.json` | Copy of the `cc_bot_state` table, which the bot creates itself: the last time online, open catch-ups, running voice sessions and unfinished jobs. |
+| `message_drafts/` | Open `/send_message` and Edit Bot Embed drafts with their uploaded files, for up to 30 days. They continue only on the host that holds them. |
 | `dungeon_runs.json` | Dungeon recovery state. |
 | `pvp_king_data.json`, `pvp_king_silver_data.json` | Gold and Silver PvP King recovery state. |
 | `pvp_challenge_text.json` | Crown Control themed texts already shown (shared by Gold and Silver), plus each server's next text category and recent emoji. Holds no pending work; if it is lost, a new rotation starts. |
@@ -235,8 +237,10 @@ Console and monthly logs record failures immediately; Discord waits for persiste
 Memory monitoring logs pressure, recovery and changes in container accounting, plus a memory summary 15 minutes after start and every 6 hours in the console and monthly log only. Warning and critical thresholds are 80% and 90%; recovery is below 75%.
 
 Alerts contain fixed summaries rather than raw exceptions, credentials, SQL or payment details. Incident tracking resets when the process restarts; a stopped process cannot send an alert.
-After an unexpected error, the bot on Linux restarts itself with the same process ID (Node.js 22.15 or later) and reports the error once it is back. It waits longer after each crash, from 1 second up to 15 minutes, and keeps trying until it runs again.
-After a restart or a long connection loss, the bot catches up on what Discord did not deliver: message XP, welcomes and server boost thanks from the last 24 hours, and one log message that lists members who left. The console and log files show the missed time span and the result of each catch-up. Voice and reaction XP from that time cannot be recovered.
+After an unexpected error or a failed start, the bot on Linux restarts itself with the same process ID (Node.js 22.15 or later) and reports the error once it is back. It waits longer after each failure, from 1 second up to 15 minutes, and keeps trying until it runs again. The host sees one running server during this time, so stop the server there before starting a copy anywhere else, even when the bot looks offline in Discord. If two copies run at the same time, for example because a deployment started the server while a local copy is running, an alert names the other copy after about two minutes. This needs MySQL.
+The remote host itself can also be down, for example because of a DDoS attack or maintenance, and MySQL with it if it runs there. The bot is offline during that time and cannot send an alert. It reconnects and catches up once the host is back; if it stays offline, start the server in the host's panel.
+When the host stops the bot, it first finishes the commands, clicks and events that it is already handling, for up to 15 seconds. The next start completes PvP results, challenge answers, giveaways and dungeon runs that were cut off anyway, and open `/send_message` drafts keep working.
+After a restart, a long connection loss or an outage on Discord's side, the bot catches up on up to 30 days that Discord did not deliver: XP for messages and the reactions to them, welcomes, server boost thanks, translations of the last 10 messages per channel, giveaway messages, and log messages that list departures and server changes. The console and log files show the missed time span and the result of each catch-up. Voice time during a loss counts only for members who are in the same channel again within an hour; reactions to older messages from that time cannot be recovered.
 Routine reconnects, successful operations and normal cleanup remain in console/file logs.
 
 ## OCR memory lifecycle

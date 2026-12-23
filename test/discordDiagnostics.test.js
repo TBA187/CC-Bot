@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Events } = require('discord.js');
+const { BotState } = require('../utils/botState.js');
 const { DiscordDiagnosticLogger, redactDiagnostic } = require('../utils/discordDiagnostics.js');
 const { CommandRegistration } = require('../utils/commandRegistration.js');
 const { InteractionDiagnostics } = require('../utils/interactionDiagnostics.js');
@@ -600,6 +601,27 @@ test('local JSON write retries alert immediately, memory pressure after one minu
     f.consoleObject.log('[RUNTIME MEMORY] Recovered below 75%: 370.0/512.0 MiB (container).');
     await settle();
     assert.equal(f.sent.length, 4);
+});
+
+test('a second running copy of the bot alerts at once, and its end is a recovery', async t => {
+    const f = fixture(); t.after(() => f.logger.stop()); f.logger.start();
+    let entry = null;
+    const db = { hasRequiredConfig: true, query: async (sql, params) => {
+        if (/^INSERT/u.test(sql)) entry = params[1];
+        return [/^SELECT/u.test(sql) && entry ? [{ state_json: entry }] : []];
+    } };
+    const state = new BotState({ db, storageMode: 'auto', consoleObject: f.consoleObject });
+    await state.checkCopies();
+    for (let minute = 0; minute < 3; minute++) {
+        entry = JSON.stringify({ id: 'other', system: 'Linux', startedAt: 0 });
+        await state.checkCopies();
+    }
+    await settle();
+    assert.deepEqual(f.sent.map(({ statusKey }) => statusKey), ['runtime:running-copies']);
+    assert.match(f.sent[0].message, /running on Linux since 1970-01-01 00:00 UTC/u);
+    await state.checkCopies();
+    await settle();
+    assert.deepEqual([f.sent.length, f.sent[1].status, f.sent[1].replyTo], [2, 'recovered', 'message-1']);
 });
 
 for (const label of ['WARNING', 'CRITICAL']) test(`${label.toLowerCase()} memory pressure that lasts a minute alerts once and recovers normally`, async t => {

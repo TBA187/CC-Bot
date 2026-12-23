@@ -870,5 +870,5 @@ module.exports = {
     mediaAttachmentIds, referencedAttachmentIds, relatedAttachmentIdsFromMessage, attachmentIdsReferencedByEmbeds,
     attachmentToFile, readAttachmentBytes, buildNewAttachmentFiles, buildMediaFiles, buildMessageAttachmentFiles,
     reconcileEditAttachments, brandedEditAttachments, exportMessageJson, importMessageJson,
-    populatedEmbedProperties, formatEmbedChanges
+    populatedEmbedProperties, formatEmbedChanges, attachmentId, attachmentName, attachmentType, embedPayload
 };

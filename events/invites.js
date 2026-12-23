@@ -49,6 +49,9 @@ function register(client, config) {
     client.on(Events.ShardDisconnect, () => tracker.gatewayDisconnected());
     client.on(Events.ShardReconnecting, () => tracker.gatewayDisconnected());
     client.on(Events.ShardReady, () => tracker.gatewayReady());
+    // An outage on Discord's side withholds the server's events although the connection stays up.
+    client.on(Events.GuildUnavailable, guild => { if (inGuild(guild.id)) tracker.gatewayDisconnected(); });
+    client.on(Events.GuildAvailable, guild => { if (inGuild(guild.id)) tracker.gatewayReady(); });
     client.on(Events.ShardResume, () => tracker.gatewayResumed());
 }
 

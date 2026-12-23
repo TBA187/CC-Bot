@@ -43,7 +43,7 @@ test('a selected Dungeon role is mentioned in the first response, and the panel 
 
     assert.deepEqual(f.calls.map(call => call[0]), ['reply', 'editReply']);
     const [first, panel] = f.calls.map(call => call[1]);
-    assert.deepEqual(Object.keys(first).sort(), ['allowedMentions', 'content']);
+    assert.deepEqual(Object.keys(first).sort(), ['allowedMentions', 'content', 'withResponse']);
     assert.ok(first.content.includes(`<@&${ROLE_ID}>`));
     assert.deepEqual(first.allowedMentions, { roles: [ROLE_ID] });
     assert.equal(panel.content, first.content);

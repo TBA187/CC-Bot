@@ -3,7 +3,7 @@ const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
 const { getTotalXpForLevel } = require('./xpMath');
 const { getXpStore } = require('./xpStore');
 const { fetchTrackById, fetchRewardsByIds, getXpTypeFromTrackInfo, reportXpDatabaseError } = require('./xpDbHelper');
-const { temporaryFailure } = require('./networkErrors');
+const { requireAvailable, temporaryFailure } = require('./networkErrors');
 const xpSettings = require('../config/xpConfig');
 
 /**
@@ -224,6 +224,8 @@ function configureXpRecovery(commandConfig) {
             try { guild = await client.guilds.fetch(operation.guildId); }
             catch (error) { if (error.code === 10004) return; throw error; }
         }
+        // Without its channels, the level-up message would be left out.
+        requireAvailable(guild);
         let member = guild.members.cache.get(operation.userId);
         if (!member) {
             try { member = await guild.members.fetch(operation.userId); }

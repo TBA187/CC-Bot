@@ -135,7 +135,7 @@ test('roster initialization never starts after shutdown and late failure does no
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(seeds, 1);
     assert.deepEqual(errors, []);
-    const stoppedClient = new EventEmitter();
+    const stoppedClient = Object.assign(new EventEmitter(), { guilds: { cache: new Map() } });
     roster.register(stoppedClient, { shutdownSignal: lifecycle.signal, guildId: 'guild', guildMemberRoleID: 'role',
         scoutRosterStore: { seedCurrentGuildMembers: () => assert.fail('late seed') } });
     stoppedClient.emit(Events.ClientReady);

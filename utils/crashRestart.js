@@ -1,8 +1,10 @@
-// Lets the bot start again after a crash without the hosting panel, which may be unreachable during a network outage.
+// Lets the bot start again after a crash or a failed start without the hosting panel, which may be unreachable during a
+// network outage. Everything here must load without installed packages.
 'use strict';
 
 const { abortableDelay } = require('./abortable.js');
 const { formatDuration } = require('./logFormat.js');
+const { replaceProcess } = require('./replaceProcess.js');
 
 const LOG_PREFIX = '[CC LOG]';
 // Carries the number of crashes in a row and the last error to the new process.
@@ -49,4 +51,12 @@ class CrashRestart {
     }
 }
 
-module.exports = { CrashRestart };
+// Handles an error that occurs before the application exists.
+async function restartAfterFailedLoad(error, hostEnv, { processObject = process, consoleObject = console, ...options } = {}) {
+    consoleObject.error(`${LOG_PREFIX} The bot could not be loaded:`, error);
+    const restartEnv = await new CrashRestart({ hostEnv, processObject, consoleObject, ...options }).waitForRestart(error);
+    if (restartEnv) replaceProcess(restartEnv, processObject);
+    processObject.exit(1);
+}
+
+module.exports = { CrashRestart, restartAfterFailedLoad };

@@ -34,6 +34,8 @@ const STATUS_EVENTS = [
         recovery: /^\[CC LOG\] ✅ Guild slash commands registered to Discord/u },
     { key: 'runtime:memory-pressure', component: 'Bot runtime', warning: /^\[RUNTIME MEMORY\] (?:WARNING|CRITICAL):/u,
         recovery: /^\[RUNTIME MEMORY\] Recovered below 75%:/u },
+    { key: 'runtime:running-copies', component: 'Bot runtime', delayMs: 0, warning: /^\[CC LOG\] Another copy of the bot is running\b/u,
+        recovery: /^\[CC LOG\] The other copy of the bot has stopped\./u },
     { key: 'runtime:memory-accounting', component: 'Bot runtime', warning: /^\[RUNTIME MEMORY\] Container accounting unavailable\./u,
         recovery: /^\[RUNTIME MEMORY\] Container accounting restored\./u },
     { key: 'database:mysql', component: 'MySQL', warning: /^\[DB LOG\] MySQL (?:connectivity issue detected|is still unavailable after )/u,

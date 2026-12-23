@@ -722,7 +722,8 @@ test('a failed catch-up runs again with growing waits until it succeeds, and rai
     t.mock.method(console, 'warn', line => warnings.push(line));
     const store = { ensureSchema: async () => {}, autocomplete: async () => [], refreshAutomaticRecords: async () => 0,
         listMessagesAfter: async () => [], promoteRootIgn: async () => {}, setRootLinks: async () => {} };
-    const ingestor = new PvpScoutIngestor({ client: new EventEmitter(), store, ocr: {}, channelId: '9',
+    const client = Object.assign(new EventEmitter(), { guilds: { cache: new Map() } });
+    const ingestor = new PvpScoutIngestor({ client, store, ocr: {}, channelId: '9',
         feedback: { restorePending: async () => {}, stop: async () => {} } });
     const failures = [Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), new Error('Unknown column'), new Error('Unknown column')];
     let runs = 0;
@@ -763,14 +764,14 @@ test('a failed catch-up runs again with growing waits until it succeeds, and rai
     assert.equal(runs, 5, 'no catch-up starts after stop()');
 });
 
-test('PvpScoutIngestor runs non-overlapping catch-up on ShardReady, ignores ShardResume and removes listener on stop', async t => {
+test('PvpScoutIngestor runs non-overlapping catch-up after missing events, ignores ShardResume and removes listeners on stop', async t => {
     const EventEmitter = require('node:events');
     const { Events } = require('discord.js');
     const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
     t.mock.method(console, 'log', () => {});
     t.mock.method(console, 'warn', () => {});
 
-    const client = new EventEmitter();
+    const client = Object.assign(new EventEmitter(), { guilds: { cache: new Map() } });
     const store = {
         ensureSchema: async () => {},
         autocomplete: async () => [],
@@ -818,9 +819,16 @@ test('PvpScoutIngestor runs non-overlapping catch-up on ShardReady, ignores Shar
     assert.equal(catchupCalls, 2, 'multiple overlapping ShardReady events coalesce into one follow-up catch-up');
     assert.equal(maxConcurrent, 1);
 
-    await ingestor.stop();
-    assert.equal(client.listenerCount(Events.ShardReady), 0);
-    client.emit(Events.ShardReady, 0);
+    client.emit(Events.GuildUnavailable, {});
     await new Promise(setImmediate);
     assert.equal(catchupCalls, 2);
+    client.emit(Events.GuildAvailable, {});
+    await new Promise(setImmediate);
+    assert.equal(catchupCalls, 3, 'the end of a server outage without a new session is caught up too');
+
+    await ingestor.stop();
+    for (const event of [Events.ShardReady, Events.GuildUnavailable, Events.GuildAvailable]) assert.equal(client.listenerCount(event), 0);
+    client.emit(Events.ShardReady, 0);
+    await new Promise(setImmediate);
+    assert.equal(catchupCalls, 3);
 });

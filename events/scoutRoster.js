@@ -3,6 +3,7 @@
 
 const { Events } = require('discord.js');
 const { abortable } = require('../utils/abortable.js');
+const { onEventsRestored } = require('../utils/discordGateway.js');
 const { RetryingTask } = require('../utils/retryingTask.js');
 
 module.exports = {
@@ -43,8 +44,8 @@ module.exports = {
             }
         } });
         client.once(Events.ClientReady, () => {
-            // A new session does not include the role and profile changes made while the bot was disconnected.
-            client.on(Events.ShardReady, () => {
+            // Role and profile changes that were made while events were missing are only in the member list.
+            onEventsRestored(client, () => {
                 occasion = 'reconnect';
                 void roster.start();
             });

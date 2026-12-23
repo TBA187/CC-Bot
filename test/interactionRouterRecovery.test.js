@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const { DiscordAPIError, HTTPError, MessageFlags } = require('discord.js');
 const { createInteractionHandler } = require('../app/interactionRouter.js');
 const { DiscordDiagnosticLogger } = require('../utils/discordDiagnostics.js');
+const { InteractionDiagnostics } = require('../utils/interactionDiagnostics.js');
 
 const lost = () => Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -44,6 +45,31 @@ test('a first response that Discord accepted before the connection failed is rep
         assert.deepEqual([f.calls[1][2].embeds, f.calls[1][2].components, f.calls[1][2].attachments], [[], [], []]);
         assert.deepEqual(f.calls[1][2].allowedMentions, { parse: [] });
     }
+});
+
+test('a control without a handler explains itself, unless a collector answers it or is about to', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const click = async (answer = () => {}, command = { handleButton: async () => false }) => {
+        const calls = [], interaction = { id: '1', customId: 'pvp_lb_next', deferred: false, replied: false, isButton: () => true, isAutocomplete: () => false,
+            isStringSelectMenu: () => false, isUserSelectMenu: () => false, isChannelSelectMenu: () => false, isRoleSelectMenu: () => false,
+            isModalSubmit: () => false, isMessageContextMenuCommand: () => false, isChatInputCommand: () => false,
+            reply: async payload => { calls.push(payload); interaction.replied = true; },
+            update: async pending => { calls.push('update'); await pending; interaction.replied = true; } };
+        const handler = createInteractionHandler({ lifecycle: { stopping: false }, commandMap: new Map([['pvp_leaderboard', command]]), botDiagnostics: { secrets: [] },
+            appConfig: {}, forumFeedbackButton: async () => false, interactionDiagnostics: new InteractionDiagnostics(), consoleObject: { log() {}, warn() {}, error: assert.fail } });
+        const handled = handler(interaction);
+        answer(interaction);
+        await settle();
+        t.mock.timers.tick(1000);
+        await handled;
+        return calls;
+    };
+    const [hint, ...rest] = await click();
+    assert.match(hint.content, /has expired or belongs to another member/u);
+    assert.deepEqual([hint.flags, rest], [MessageFlags.Ephemeral, []]);
+    assert.deepEqual(await click(interaction => interaction.update()), ['update']);
+    assert.deepEqual(await click(interaction => { void interaction.update(new Promise(() => {})); }), ['update'], 'an answer on its way counts');
+    assert.deepEqual(await click(undefined, { handleButton: async interaction => { await interaction.update(); } }), ['update'], 'a handler may return nothing');
 });
 
 test('a first response that never reached Discord gets the private error only', async () => {

@@ -225,6 +225,21 @@ test('an uncertain committed award survives restart and retains its original lev
     assert.equal(restarted.pendingCount, 0);
 });
 
+test('a level-up that is finished after a restart waits until Discord provides the server', async t => {
+    const f = fixture(t), { channels } = f.guild;
+    f.db.fault = 'commit-after';
+    await award(f, getTotalXpForLevel(1));
+    const restarted = new XpStore({ db: f.db, filePath: f.filePath, logger: { log() {}, warn() {} } });
+    f.db.xpStore = restarted;
+    configureXpRecovery(f.config);
+    Object.assign(f.guild, { available: false, channels: { cache: new Collection() } });
+    await restarted.flush();
+    assert.deepEqual([f.messages.length, restarted.pendingCount], [0, 1]);
+    Object.assign(f.guild, { available: true, channels });
+    await recover(restarted);
+    assert.deepEqual([f.messages.length, restarted.pendingCount], [Number(xpSettings.global.sendLevelUpMsg), 0]);
+});
+
 test('a message that is read again counts once, whether its update is still queued or already applied', async t => {
     const f = fixture(t), id = messageOperationId('award', '1583583369592307914', 'global');
     const awardMessage = () => processXp('user', f.guild, 'channel', f.member, 20, globalTrack(), f.config, 'message', 1, id);

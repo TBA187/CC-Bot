@@ -190,20 +190,25 @@ class PvpEvent {
             const collector = message.createMessageComponentCollector({ time: 300000 });
 
             collector.on('collect', async (i) => {
-                if (i.user.id !== interaction.user.id) {
-                    return i.reply({
-                        content: "### ⚠️ Use `/pvp_event` to open your own menu.",
-                        flags: MessageFlags.Ephemeral
+                try {
+                    if (i.user.id !== interaction.user.id) {
+                        return await i.reply({
+                            content: "### ⚠️ Use `/pvp_event` to open your own menu.",
+                            flags: MessageFlags.Ephemeral
+                        });
+                    }
+
+                    // A second click can arrive before Discord displays the disabled button.
+                    if (i.customId === 'prev_page_evt') currentPage = Math.max(0, currentPage - 1);
+                    if (i.customId === 'next_page_evt') currentPage = Math.min(totalPages - 1, currentPage + 1);
+
+                    await i.update({
+                        embeds: [generateEmbed(currentPage)],
+                        components: generateComponents(currentPage)
                     });
+                } catch (error) {
+                    console.warn('[CC LOG] PvP event control failed:', error.code || error.name);
                 }
-
-                if (i.customId === 'prev_page_evt') currentPage--;
-                if (i.customId === 'next_page_evt') currentPage++;
-
-                await i.update({
-                    embeds: [generateEmbed(currentPage)],
-                    components: generateComponents(currentPage)
-                });
             });
 
             collector.on('end', () => {

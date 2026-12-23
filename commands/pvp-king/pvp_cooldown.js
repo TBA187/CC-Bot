@@ -16,6 +16,7 @@ class PvpCooldown {
         this.logChannelID = config.logChannelID;
         this.pvpKingChannelID = config.pvpKingChannelID;
         this.onCooldown = config.onCooldown;
+        this.runningWork = config.runningWork;
         this.data = new SlashCommandBuilder()
             .setName('pvp_cooldown')
             .setDescription('Check your cooldown status against the current PvP King');
@@ -109,6 +110,7 @@ class PvpCooldown {
                 componentType: ComponentType.Button,
                 time: 300000 // 5 minutes (300000ms)
             });
+            this.runningWork?.follow(collector);
 
             collector.on('collect', async i => {
                 try {

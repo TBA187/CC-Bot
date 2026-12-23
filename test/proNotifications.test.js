@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { SnowflakeUtil } = require('discord.js');
 
 const {
     execute,
@@ -156,7 +157,7 @@ test('a disabled notification does not send a Discord message', async () => {
 
 // Starts the real reminder tasks with a controlled clock and timers. fireAt() runs the earliest
 // timer at a later time if given, the way a timer fires late after the host was paused.
-function reminderScheduler(t, startIso, { userIds = ['111111111111111111'], failSend = () => false } = {}) {
+function reminderScheduler(t, startIso, { userIds = ['111111111111111111'], failSend = () => false, posted = [] } = {}) {
     let now = Date.parse(startIso);
     const timers = [], logs = [], errors = [], sends = [];
     t.mock.method(Date, 'now', () => now);
@@ -175,10 +176,13 @@ function reminderScheduler(t, startIso, { userIds = ['111111111111111111'], fail
         if (failSend(++calls)) throw Object.assign(new Error('getaddrinfo ENOTFOUND discord.com'), { code: 'ENOTFOUND' });
         sends.push(payload);
         return {};
-    } };
+    }, messages: { async fetch({ after }) {
+        const since = SnowflakeUtil.timestampFrom(after);
+        return new Map(posted.filter(message => message.at > since).map((message, index) => [index, { ...message, author: { id: message.by || 'bot' } }]));
+    } } };
     const store = { getSetting: () => ({ enabled: true }), getEnabledUserIds: () => userIds };
     t.after(() => stop());
-    execute({ channels: { fetch: async () => channel } }, { generalChannelID: 'general' }, store);
+    execute({ user: { id: 'bot' }, channels: { fetch: async () => channel } }, { generalChannelID: 'general' }, store);
     const fireAt = async iso => {
         timers.sort((a, b) => a.due - b.due);
         const timer = timers.shift();
@@ -230,6 +234,37 @@ test('retries stop when the contest starts, and the failure is reported only onc
     assert.ok(f.logs.some(line => line.startsWith('[SATURDAY CONTEST] FCC reminder skipped')));
     assert.ok(f.scheduledAt('2026-11-21T21:30:00Z'));
     assert.ok(!f.scheduledAt('2026-11-21T10:01:00Z'), 'no retry continues after the start');
+});
+
+test('a reminder that was due while the bot was offline is sent at the next start, unless its contest has started', async t => {
+    for (const [start, sends] of [['2026-11-21T09:30:20Z', 1], ['2026-11-21T09:59:00Z', 1], ['2026-11-21T10:00:30Z', 0]]) {
+        await t.test(start, async t => {
+            const f = reminderScheduler(t, start);
+            if (sends) await f.fireAt();
+            assert.equal(f.sends.length, sends);
+            assert.ok(f.scheduledAt('2026-11-21T21:30:00Z'));
+            assert.ok(!f.logs.some(line => line.includes('skipped')));
+        });
+    }
+});
+
+test('a restart does not repeat a reminder, and pings only the members it had not reached yet', async t => {
+    const userIds = Array.from({ length: 100 }, (_, index) => String(100000000000000000n + BigInt(index)));
+    const first = reminderScheduler(t, '2026-11-21T09:00:00Z', { userIds });
+    await first.fireAt();
+    assert.equal(first.sends.length, 2);
+    const messages = first.sends.map(({ content }) => ({ content, at: Date.parse('2026-11-21T09:30:01Z') }));
+    const greeting = { content: `Welcome <@${userIds.at(-1)}>!`, at: Date.parse('2026-11-21T09:30:02Z') };
+    for (const [name, posted, missing] of [['all sent', messages, []], ['one message sent', [messages[0], greeting], first.sends[1].allowedMentions.users],
+        ['the text posted by someone else', [{ ...messages[0], by: 'member' }], userIds]]) {
+        await t.test(name, async t => {
+            stop();
+            const f = reminderScheduler(t, '2026-11-21T09:31:00Z', { userIds, posted });
+            await f.fireAt();
+            assert.deepEqual(f.sends.flatMap(payload => payload.allowedMentions.users), missing);
+            assert.ok(f.scheduledAt('2026-11-21T21:30:00Z'));
+        });
+    }
 });
 
 test('an Alto Mare reminder is never sent after its race has started', async t => {

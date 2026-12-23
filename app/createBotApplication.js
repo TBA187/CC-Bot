@@ -28,7 +28,10 @@ const { createGatewayStrategy } = require('../utils/discordGateway.js');
 const { createCallbackRecovery } = require('../utils/interactionCallbackRecovery.js');
 const { CrashRestart } = require('../utils/crashRestart.js');
 const { RuntimeHealth } = require('../utils/runtimeHealth.js');
+const { BotState } = require('../utils/botState.js');
 const { MemberAuditHistory } = require('../utils/memberAuditHistory.js');
+const { RunningWork } = require('../utils/runningWork.js');
+const { SavedJobs } = require('../utils/savedJobs.js');
 const { ServerTagWelcomeLog } = require('../utils/serverTagWelcomes.js');
 const { ColorRoleStore } = require('../utils/colorRoleStore.js');
 const { EmbedMessageGroupStore } = require('../utils/embedMessageGroups.js');
@@ -51,6 +54,8 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         botTimezone, guildId, welcomeChannelID, ownerID, leaderRoleID, adminRoleID, officerRoleID, guildMemberRoleID, pvpKingRoleID, pvpKingSilverRoleID, pvpWarriorRoleID, ccRoleID, botChannelID, logChannelID, ignoredLogChannels, ignoreLogPrivateChannelCreate, blockedEditBotMsgChannels, pvpKingChannelID, pvpKingSilverChannelID, pvpScoutingGoldChannelID, pvpScoutingSilverChannelID, goldRoleID, silverRoleID, historyThreadID, historySilverThreadID, dungeonChannelID, dungeonRoleID, giveawayChannelID
     } = appConfig;
 
+    const botState = new BotState({ db, filePath: path.join(rootPath, 'data', 'bot_state.json'), storageMode: processObject.env.STORAGE_MODE });
+    const savedJobs = new SavedJobs({ state: botState, signal: lifecycle.signal });
     let interactionDiagnostics;
     const discordTransport = createDiscordTransport({
         onTiming: event => interactionDiagnostics?.recordTransportTiming(event)
@@ -71,9 +76,11 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         // Features fetch messages they need; partials cover edits, deletions and reactions on swept ones.
         sweepers: { ...Options.DefaultSweeperSettings, messages: { interval: 3600, lifetime: 6 * 3600 } },
         ws: { buildStrategy: createGatewayStrategy({ signal: lifecycle.signal,
-            onMissedEvents: missed => client.emit('missedEvents', missed) }) },
+            onMissedEvents: missed => client.emit('missedEvents', missed), onReceived: at => botState.seen(at) }) },
         rest: { makeRequest: createCallbackRecovery(discordTransport.makeRequest) }
     });
+    const runningWork = new RunningWork();
+    runningWork.follow(client);
     const crashRestart = new CrashRestart({ hostEnv, processObject });
     const runtimeHealth = new RuntimeHealth({ client, ocrSnapshot: () => sharedOcrWorkerPool.healthSnapshot() });
     const memberHistory = new MemberAuditHistory({ db, shutdownSignal: lifecycle.signal,
@@ -139,6 +146,10 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
         client,
         db,
         shutdownSignal: lifecycle.signal,
+        runningWork,
+        botState,
+        savedJobs,
+        messageDraftDirectory: path.join(rootPath, 'data', 'message_drafts'),
         botTimezone,
         guildId,
         welcomeChannelID,
@@ -199,7 +210,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
 
     configureXpRecovery(commandConfig);
 
-    return new BotApplication({ appConfig, runtimeLogging, processObject, rootPath, db, lifecycle,
+    return new BotApplication({ appConfig, runtimeLogging, processObject, rootPath, db, lifecycle, runningWork, botState, savedJobs,
         token, clientId, client, commandConfig, commandMap, guildSettings, botDiagnostics, crashRestart,
         interactionDiagnostics, discordTransport, runtimeHealth, memberHistory, xpStore,
         pvpKingStores, notificationStore, giveawayStore, guildApplicationMonitor, tbaForumShopMonitor, auctionMonitor,

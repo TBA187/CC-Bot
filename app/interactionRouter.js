@@ -11,6 +11,9 @@ const { handleAuctionButton, temporaryAuctionFailure } = require('../features/au
 const { handleScoutDeletionInteraction } = require('../features/pvp-scouting/ScoutDeletionReview.js');
 
 const SOMETHING_WENT_WRONG = '⚠️ Something went wrong!';
+const CONTROL_EXPIRED = '### ⌛ This control has expired or belongs to another member.\n- Run the command again to get your own.';
+// Collectors receive the same interaction and answer it themselves, so they go first.
+const COLLECTOR_HEAD_START_MS = 1000;
 
 function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMap, commandConfig, auctionMonitor,
     botDiagnostics, appConfig, consoleObject = console,
@@ -162,6 +165,12 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
                     return await command.execute(interaction);
                 }
                 return;
+            }
+
+            // Nothing in this process handles the control, for example because a restart ended its session.
+            await new Promise(resolve => setTimeout(resolve, COLLECTOR_HEAD_START_MS));
+            if (interactionDiagnostics.isUnanswered(interaction)) {
+                await interaction.reply({ content: CONTROL_EXPIRED, flags: MessageFlags.Ephemeral });
             }
         } catch (err) {
             const interactionErrorCode = Number(err?.code || err?.rawError?.code);

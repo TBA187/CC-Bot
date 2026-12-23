@@ -2518,7 +2518,7 @@ test('events from other servers are ignored', () => {
     assert.deepEqual(f.tracker.drain(), []);
 });
 
-test('a resumed session keeps its baseline, but a new session replaces it', () => {
+test('a resumed session keeps its baseline, but a new session and an outage of the server alone replace it', () => {
     const f = listenerFixture();
     f.tracker.needBaseline = false;
     f.handlers.get(Events.ShardDisconnect)();
@@ -2528,6 +2528,13 @@ test('a resumed session keeps its baseline, but a new session replaces it', () =
     f.handlers.get(Events.ShardReconnecting)();
     assert.equal(f.tracker.gatewaySuspended, true);
     f.handlers.get(Events.ShardReady)();
+    assert.deepEqual([f.tracker.gatewaySuspended, f.tracker.needBaseline], [false, true]);
+    f.tracker.needBaseline = false;
+    f.handlers.get(Events.GuildUnavailable)({ id: '222' });
+    assert.equal(f.tracker.gatewaySuspended, false);
+    f.handlers.get(Events.GuildUnavailable)({ id: GUILD_ID });
+    assert.deepEqual([f.tracker.gatewaySuspended, f.tracker.needBaseline], [true, false]);
+    f.handlers.get(Events.GuildAvailable)({ id: GUILD_ID });
     assert.deepEqual([f.tracker.gatewaySuspended, f.tracker.needBaseline], [false, true]);
 });
 

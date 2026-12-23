@@ -7,6 +7,8 @@ const {
     EmbedBuilder,
     MessageFlags,
     PermissionFlagsBits,
+    RESTJSONErrorCodes,
+    SnowflakeUtil,
     escapeMarkdown
 } = require('discord.js');
 const crypto = require('crypto');
@@ -21,6 +23,7 @@ const { privateFeedback } = require('../utils/interactionFeedback.js');
 const { readJsonObject, writeJsonIfChanged } = require('../utils/jsonFile.js');
 const { isTransientDiscordError, networkErrorCode } = require('../utils/networkErrors.js');
 const { parseRelativeDuration, addRelativeDuration } = require('../utils/durations.js');
+const { runPart } = require('../utils/retryingTask.js');
 
 const DEFAULT_GIVEAWAY_COLOR = '#39FF14';
 const GIVEAWAY_ACTIVE = 'active';
@@ -65,6 +68,8 @@ const GIVEAWAY_THUMBNAIL_CONTENT_TYPES = { 'image/avif': '.avif', 'image/gif': '
     'image/webp': '.webp' };
 const GIVEAWAY_THUMBNAIL_READ_ERROR = 'The thumbnail could not be read. Please upload it again.';
 const GIVEAWAY_RECOVERY_SWEEP_MS = 60 * 60 * 1000;
+// Announcements and paced edits can delay the message update of a change by this long.
+const GIVEAWAY_UPDATE_MARGIN_MS = 10 * 60 * 1000;
 const GIVEAWAY_MIN_RETRY_MS = 60 * 1000;
 const GIVEAWAY_END_LEASE_SECONDS = 300;
 const GIVEAWAY_ANNOUNCEMENT_HISTORY_LIMIT = 5000;
@@ -1738,7 +1743,7 @@ async function giveawayCreateFailed(interaction, giveaway, content) {
     await response.catch(() => { });
 }
 
-async function replyWithGiveawayMessage(interaction, giveaway, config, { thumbnailFile = null } = {}) {
+async function giveawayPayload(giveaway, config, { thumbnailFile = null } = {}) {
     const entries = await config.giveawayStore.listEntries(giveaway.giveaway_id, { activeOnly: true });
     const draws = await giveawayMessageDraws(config.giveawayStore, giveaway);
     const embed = buildGiveawayEmbed(giveaway, { participantCount: entries.length });
@@ -1750,10 +1755,77 @@ async function replyWithGiveawayMessage(interaction, giveaway, config, { thumbna
         allowedMentions: giveawayPingMentions(giveaway)
     };
     if (files.length) payload.files = files;
+    return payload;
+}
 
+async function replyWithGiveawayMessage(interaction, giveaway, config, options) {
     // The create command acknowledges its public reply before saving the giveaway.
-    await interaction.editReply(payload);
+    await interaction.editReply(await giveawayPayload(giveaway, config, options));
     return interaction.fetchReply();
+}
+
+// The messages of a giveaway whose creation was interrupted: posted is complete, but its ID was not saved any more, and
+// pinged only holds the first response, which pings the members before the giveaway is saved.
+async function findUnsavedGiveawayMessages(channel, store, giveaway, botId) {
+    const after = String(SnowflakeUtil.generate({ timestamp: parseDate(giveaway.starts_at).getTime() - 60_000 }));
+    const found = { posted: null, pinged: null };
+    for (const message of (await channel.messages.fetch({ after, limit: 100, cache: false })).values()) {
+        if (message.author.id !== botId) continue;
+        if (JSON.stringify(message.components).includes(`"${GIVEAWAY_BUTTON_ID}"`)) {
+            const [knownId] = await store.getByMessageId(message.id);
+            if (!knownId) found.posted ??= message;
+        } else if (message.content === giveawayMessageContent(giveaway)) found.pinged ??= message;
+    }
+    return found;
+}
+
+// A bot that is killed while it creates a giveaway leaves an active one without a message.
+async function publishInterruptedGiveaways(client, config, { startedAt = new Date(Date.now() - process.uptime() * 1000) } = {}) {
+    const giveaways = await config.giveawayStore.listGiveaways(GIVEAWAY_ACTIVE);
+    for (const giveaway of giveaways.filter(({ message_id: messageId, starts_at: startsAt }) => !messageId && parseDate(startsAt) < startedAt)) {
+        await runPart(`Completion of giveaway ${giveaway.giveaway_id}`, () => publishInterruptedGiveaway(client, config, giveaway));
+    }
+}
+
+async function publishInterruptedGiveaway(client, config, giveaway) {
+    const store = config.giveawayStore, giveawayId = giveaway.giveaway_id;
+    const channel = await client.channels.fetch(giveaway.channel_id);
+    const { posted, pinged } = await findUnsavedGiveawayMessages(channel, store, giveaway, client.user.id);
+    let message = posted;
+    const updates = {};
+    if (!message) {
+        if (parseDate(giveaway.ends_at) <= new Date()) {
+            await store.updateGiveaway(giveawayId, { status: GIVEAWAY_DELETED, deleted_at: utcNowIso() });
+            console.warn(`[CC LOG] Giveaway ${giveawayId} was never posted, and its end has passed. It was deleted.`);
+            return;
+        }
+        // An uploaded thumbnail existed only in the process that was killed.
+        if (attachmentReferenceName(giveaway.thumbnail_url)) updates.thumbnail_url = null;
+        const payload = await giveawayPayload({ ...giveaway, ...updates }, config);
+        message = pinged ? await pinged.edit(payload) : await channel.send(payload);
+    }
+    await store.updateGiveaway(giveawayId, { ...updates, message_id: message.id });
+    if (giveaway.pin_giveaway) await message.pin('Giveaway created with pin enabled').catch(() => {});
+    console.log(`[CC LOG] Giveaway ${giveawayId} was interrupted while it was created. It is complete now.`);
+}
+
+// Brings the messages of giveaways up to date that changed right before or during a time without events. The bot updates
+// a message after it has saved the change, so a kill or an outage can leave an ended giveaway open.
+async function updateInterruptedGiveawayMessages(client, config, { since }) {
+    const isAffected = giveaway => giveaway.message_id && (giveaway.status === GIVEAWAY_ACTIVE
+        || [giveaway.ended_at, giveaway.last_rerolled_at, giveaway.deleted_at].some(at => at && parseDate(at).getTime() >= since - GIVEAWAY_UPDATE_MARGIN_MS));
+    for (const giveaway of (await config.giveawayStore.listGiveaways('all')).filter(isAffected)) {
+        await runPart(`Message update of giveaway ${giveaway.giveaway_id}`, async () => {
+            try {
+                const channel = await client.channels.fetch(giveaway.channel_id);
+                const message = await channel.messages.fetch({ message: giveaway.message_id, force: true });
+                if (giveaway.status === GIVEAWAY_DELETED) await message.delete();
+                else await refreshGiveawayMessage(client, config, giveaway);
+            } catch (error) {
+                if (![RESTJSONErrorCodes.UnknownChannel, RESTJSONErrorCodes.UnknownMessage].includes(error.code)) throw error;
+            }
+        });
+    }
 }
 
 function refreshGiveawayMessage(client, config, giveaway, { disabled = null } = {}) {
@@ -3096,6 +3168,8 @@ function wakeGiveawayLoop(client) {
 }
 
 module.exports = {
+    publishInterruptedGiveaways,
+    updateInterruptedGiveawayMessages,
     GiveawayFinalizationDeferred,
     giveawayEntryCutoff,
     makeDrawId,

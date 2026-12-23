@@ -6,6 +6,8 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
 // Older entries used the send time after role changes and announcements finished.
 const DELIVERY_WINDOW_MS = 15 * 60 * 1000;
+// Stored event times have no milliseconds.
+const TIME_PRECISION_MS = 1000;
 
 // /pvp_crown posts this headline and /pvp_reverse searches for it, so both must share it.
 function crownHeadline(kingId, isDefense, serverEmoji) {
@@ -23,7 +25,7 @@ function embedData(embed) {
 function matchesCrownEntry(message, history, serverName, botUserId, eventTime) {
     if (message.author?.id !== botUserId || message.webhookId) return false;
     const sentAt = message.createdTimestamp;
-    if (!Number.isFinite(sentAt) || sentAt < eventTime || sentAt > eventTime + DELIVERY_WINDOW_MS) return false;
+    if (!Number.isFinite(sentAt) || sentAt < eventTime) return false;
 
     const isDefense = history.type === 'defense';
     const action = isDefense ? 'defended' : 'conquered';
@@ -50,6 +52,8 @@ function matchesCrownEntry(message, history, serverName, botUserId, eventTime) {
         if (!expectedDescriptions.includes(description) || !footers.includes(embed.footer?.text)) return false;
         const stampedAt = Date.parse(embed.timestamp);
         if (!Number.isFinite(stampedAt) || stampedAt < eventTime || stampedAt > eventTime + DELIVERY_WINDOW_MS) return false;
+        // After an outage, an entry can be sent much later. Only the time of the event itself identifies it then.
+        if (sentAt > eventTime + DELIVERY_WINDOW_MS && stampedAt - eventTime >= TIME_PRECISION_MS) return false;
         const fields = (embed.fields || []).map(field => String(field.name || '').replace(/\s+/gu, ' ').trim());
         return fields.includes(`🔥 Current Win Streak: ${history.streak_after}`)
             && fields.includes(`🏆 Total Wins: ${history.total_wins_after}`);

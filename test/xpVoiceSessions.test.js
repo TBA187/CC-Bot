@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 function fixture() {
     let now = 0;
-    const awards = [], activity = [];
+    const awards = [], activity = [], receipts = new Set();
     const settings = { sources: { voice: true }, voiceXp: { ignoreSelfMuted: true, minTimeForXp: 60, xpPerMinuteMin: 1, xpPerMinuteMax: 1 }, boostStackStrategy: 'additive' };
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../events/levels/xpVoiceHandler.js'), 'utf8'), {
@@ -19,7 +19,11 @@ function fixture() {
             if (name.endsWith('xpHelper')) return { getXPTracksForUser: async () => [{ xpType: 'global' }],
                 calculateVoiceActivityMultiplier: () => 1, calculateXpBoostMultiplier: () => 1 };
             if (name.endsWith('xpEngine')) return { processXp: async (...args) => awards.push(args) };
-            if (name.endsWith('xpDbHelper')) return { recordRawActivity: async (...args) => activity.push(args), getXpTypeFromTrackInfo: track => track.xpType };
+            if (name.endsWith('xpDbHelper')) return { getXpTypeFromTrackInfo: track => track.xpType,
+                recordRawActivity: async (...args) => { activity.push(args); receipts.add(args.at(-1)); } };
+            if (name.endsWith('networkErrors')) return { temporaryFailure: () => false };
+            if (name.endsWith('xpStore')) return { messageOperationId: (...parts) => parts.join(' '),
+                getXpStore: () => ({ recorded: async ids => new Set(ids.filter(id => receipts.has(id))) }) };
             throw new Error(`Unexpected dependency ${name}`);
         }
     });
@@ -53,14 +57,25 @@ test('voice sessions from a different client cannot be awarded or discarded', as
     assert.deepEqual(awards.map(args => args[4]), [3, 2]);
 });
 
-test('members already in voice are timed from the start, and time counts up to a stop', async () => {
-    const { execute, trackVoiceMembers, settleVoiceSessions, state, setTime, awards } = fixture();
-    const config = {}, guild = { id: 'guild', voiceStates: { cache: new Map() } };
+function voiceGuild(state) {
+    const members = new Map();
+    const guild = { id: 'guild', voiceStates: { cache: new Map() }, members: { fetch: async id => {
+        if (!members.has(id)) throw new Error('Unknown Member');
+        return members.get(id);
+    } } };
     const inVoice = (id, extra = {}) => {
-        const voice = { ...state('guild', 'voice', { id, user: { bot: false, username: id } }), id, guild, ...extra };
+        members.set(id, { id, user: { bot: false, username: id } });
+        const voice = { ...state('guild', 'voice', members.get(id)), id, guild, ...extra };
         guild.voiceStates.cache.set(id, voice);
         return voice;
     };
+    return { guild, inVoice, members };
+}
+
+test('members already in voice are timed from the start, and those who left unnoticed are forgotten', async () => {
+    const { execute, continueVoiceSessions, openVoiceSessions, state, setTime, awards } = fixture();
+    const trackVoiceMembers = (...args) => assert.deepEqual([...continueVoiceSessions(...args)], []);
+    const config = {}, { guild, inVoice } = voiceGuild(state);
     inVoice('present');
     inVoice('muted', { selfMute: true });
     inVoice('bot', { member: { id: 'bot', user: { bot: true } } });
@@ -72,9 +87,39 @@ test('members already in voice are timed from the start, and time counts up to a
     trackVoiceMembers(guild, config);
     setTime(300_000);
     await execute({ ...state('guild', 'voice'), id: 'gone' }, { ...state('guild', null), id: 'gone' }, config);
-    await settleVoiceSessions(guild, config);
-    await settleVoiceSessions(guild, config);
-    assert.deepEqual(awards.map(args => [args[0], args[8]]), [['present', 5], ['later', 3]]);
+    assert.deepEqual(Object.entries(openVoiceSessions('guild', config)).map(([id, { since, channelId }]) => [id, since, channelId]),
+        [['present', 0, 'voice'], ['later', 120_000, 'voice']]);
+    assert.equal(awards.length, 0);
+});
+
+test('a killed bot loses no voice time: short gaps count through, and others up to the last time the bot was online', async () => {
+    for (const [gapMinutes, expected] of [[2, [['stays', 60 + 2 + 5], ['gone', 60], ['moved', 60], ['muted', 60]]],
+        [600, [['stays', 60], ['gone', 60], ['moved', 60], ['muted', 60], ['stays', 5]]]]) {
+        const { execute, awardEndedSession, continueVoiceSessions, openVoiceSessions, state, setTime, awards } = fixture();
+        const before = { client: {} }, after = { client: {} }, { guild, inVoice, members } = voiceGuild(state);
+        for (const id of ['stays', 'gone', 'moved', 'muted', 'leaver']) inVoice(id);
+        continueVoiceSessions(guild, before);
+        const online = 60 * 60_000 + 30_000;
+        setTime(online);
+        const saved = JSON.parse(JSON.stringify(openVoiceSessions('guild', before)));
+
+        const start = online + gapMinutes * 60_000;
+        setTime(start);
+        guild.voiceStates.cache.delete('gone');
+        guild.voiceStates.cache.delete('leaver');
+        members.delete('leaver');
+        inVoice('moved', { channelId: 'other' });
+        inVoice('muted', { selfMute: true });
+        const ended = continueVoiceSessions(guild, after, saved, online);
+        for (const session of ended) await awardEndedSession(guild, after, session);
+        setTime(start + 5 * 60_000);
+        await execute(guild.voiceStates.cache.get('stays'), { ...state('guild', null, members.get('stays')), id: 'stays' }, after);
+        assert.deepEqual(awards.map(args => [args[0], args[8]]).toSorted(), expected.toSorted(), `gap of ${gapMinutes} minutes`);
+
+        // A kill during the awards leaves some of them open, and the next start repeats those.
+        for (const session of ended) await awardEndedSession(guild, { client: {} }, session);
+        assert.equal(awards.length, expected.length);
+    }
 });
 
 test('missing voice members discard their session without crashing or awarding XP', async () => {

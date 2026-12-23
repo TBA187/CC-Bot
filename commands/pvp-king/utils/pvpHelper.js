@@ -33,6 +33,12 @@ async function stopIfOnCooldown(interaction, onCooldown, commandKey, seconds, me
     return true;
 }
 
+// A result that is still being published changes the King role and the history, so the next change has to wait for it.
+function resultPending(jobs, server) {
+    return ['crown', 'reversal'].some(kind => jobs.isOpen(`${kind}_${server}`, 'latest'));
+}
+const RESULT_PENDING = '### ⏳ The previous PvP result is still being published. Check `/pvp_history` before trying again.';
+
 async function requireAnyRole(interaction, roleIds, message = '### ❌  No permission!') {
     if (memberHasAnyRole(interaction.member, roleIds)) return true;
 
@@ -204,5 +210,7 @@ module.exports = {
     requirePvpChannel,
     replyMissingMemberOption,
     refreshGuildMembers,
-    resolveSinglePvpKing
+    resolveSinglePvpKing,
+    resultPending,
+    RESULT_PENDING
 };

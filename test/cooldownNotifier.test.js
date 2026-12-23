@@ -20,13 +20,10 @@ function rowExpiredAgo(hours) {
     };
 }
 
-test('cooldown notifier pings recently missed expirations', () => {
+test('cooldown notifier pings expirations that a bot missed for up to 30 days', () => {
     assert.equal(shouldNotifyExpiredCooldown(rowExpiredAgo(0.5), NOW), true);
-    assert.equal(shouldNotifyExpiredCooldown(rowExpiredAgo(1), NOW), true);
-});
-
-test('cooldown notifier skips expirations missed by more than 1 hour', () => {
-    assert.equal(shouldNotifyExpiredCooldown(rowExpiredAgo(1.01), NOW), false);
+    assert.equal(shouldNotifyExpiredCooldown(rowExpiredAgo(30 * 24), NOW), true);
+    assert.equal(shouldNotifyExpiredCooldown(rowExpiredAgo(30 * 24 + 0.01), NOW), false);
 });
 
 test('cooldown notifier recognizes a recent bot ping after a crash', async () => {
@@ -35,6 +32,12 @@ test('cooldown notifier recognizes a recent bot ping after a crash', async () =>
             author: { id: 'bot-id' },
             content: '<@challenger-1>',
             createdTimestamp: NOW - 1000,
+            embeds: [{ data: { title: '🔔 PvP Cooldown Expired!' } }]
+        }],
+        ['message-3', {
+            author: { id: 'bot-id' },
+            content: '<@challenger-3>',
+            createdTimestamp: NOW - 3 * HOUR_MS,
             embeds: [{ data: { title: '🔔 PvP Cooldown Expired!' } }]
         }],
         ['message-2', {
@@ -48,11 +51,11 @@ test('cooldown notifier recognizes a recent bot ping after a crash', async () =>
 
     const notified = await recentlyNotifiedCooldownUsers(
         channel,
-        ['challenger-1', 'challenger-2'],
-        'bot-id',
-        NOW
+        ['challenger-1', 'challenger-2', 'challenger-3'].map(id => ({ ...rowExpiredAgo(2), challenger_id: id })),
+        'bot-id'
     );
 
+    // The ping of the third challenger is older than this expiry, so it announced an earlier cooldown.
     assert.deepEqual([...notified], ['challenger-1']);
 });
 
@@ -60,7 +63,7 @@ test('without a king, rows past the notification window are cleared and recent r
     const sqlTime = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
     const now = Date.now();
     const rows = [
-        { id: 1, challenger_id: 'stale', king_id: 'king', last_challenge: sqlTime(now - COOLDOWN_MS - 2 * HOUR_MS) },
+        { id: 1, challenger_id: 'stale', king_id: 'king', last_challenge: sqlTime(now - COOLDOWN_MS - 31 * 24 * HOUR_MS) },
         { id: 2, challenger_id: 'recent', king_id: 'king', last_challenge: sqlTime(now - COOLDOWN_MS - 10 * 60000) }
     ];
     const resets = [], sent = [];

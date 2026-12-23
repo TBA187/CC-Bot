@@ -1,9 +1,11 @@
 // Schedule game-event reminders at fixed UTC times for opted-in members.
+const { SnowflakeUtil } = require('discord.js');
+
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 const CONTEST_REMINDER_BEFORE_MS = 30 * MINUTE_MS;
-// A reminder that cannot go out on time, for example after the host was paused, may still be sent,
+// A reminder that cannot go out on time, for example while the bot is restarting, may still be sent,
 // and retried after a failure, for up to 30 minutes. It is never sent once its event has started.
 const REMINDER_SEND_WINDOW_MS = 30 * MINUTE_MS;
 const REMINDER_RETRY_MS = MINUTE_MS;
@@ -130,6 +132,22 @@ async function sendUserReminder(client, notificationConfig, content, userIds = [
     return sent;
 }
 
+/**
+ * Finds the members this reminder already pinged after `since`. Returns null if it was not posted.
+ */
+async function findPingedUserIds(client, { channelId }, content, since) {
+    const channel = await client.channels.fetch(channelId);
+    const messages = await channel.messages.fetch({
+        after: String(SnowflakeUtil.generate({ timestamp: since })),
+        limit: 100
+    });
+    // The first message carries the text. Further ones for a long member list only contain mentions.
+    const texts = [...messages.values()].filter(message => message.author.id === client.user.id).map(message => message.content);
+    if (!texts.some(text => text.includes(content))) return null;
+    const sent = texts.filter(text => text.includes(content) || /^(?:<@\d+>(?:, )?)+$/u.test(text));
+    return new Set(sent.flatMap(text => [...text.matchAll(/<@(\d+)>/gu)].map(([, userId]) => userId)));
+}
+
 async function sendScheduledReminder(client, notificationConfig, notificationStore, notificationKey, content, delivery = {}) {
     if (!delivery.batches) {
         const setting = notificationStore.getSetting(notificationKey);
@@ -138,11 +156,32 @@ async function sendScheduledReminder(client, notificationConfig, notificationSto
             return false;
         }
 
-        delivery.batches = mentionBatches(notificationStore.getEnabledUserIds(notificationKey), content);
+        let userIds = notificationStore.getEnabledUserIds(notificationKey);
+        if (delivery.missedAt) {
+            const pinged = await findPingedUserIds(client, notificationConfig, content, delivery.missedAt - MINUTE_MS);
+            if (pinged) {
+                userIds = userIds.filter(userId => !pinged.has(String(userId)));
+                if (!userIds.length) return false;
+            }
+        }
+        delivery.batches = mentionBatches(userIds, content);
     }
 
     await sendUserReminder(client, notificationConfig, content, [], delivery);
     return true;
+}
+
+function getSendDeadline(schedule) {
+    return Math.min(schedule.reminderTime + REMINDER_SEND_WINDOW_MS, schedule.eventStart ?? schedule.raceStart);
+}
+
+/**
+ * Start a reminder task. A reminder that was due while the bot was offline is sent late.
+ */
+function startReminders(options) {
+    const latest = options.getNextSchedule(Date.now() - REMINDER_SEND_WINDOW_MS);
+    const missed = latest.reminderTime < Date.now() && Date.now() < getSendDeadline(latest);
+    scheduleNextNotification(options, missed ? latest : null);
 }
 
 /**
@@ -151,7 +190,7 @@ async function sendScheduledReminder(client, notificationConfig, notificationSto
  * Each reminder recalculates its fixed UTC time after every run.
  * Bot restarts will NOT shift the schedule.
  */
-function scheduleNextNotification(options) {
+function scheduleNextNotification(options, missed = null) {
     const {
         client,
         notificationConfig,
@@ -163,12 +202,11 @@ function scheduleNextNotification(options) {
         logSkipped
     } = options;
     if (!started) return;
-    const schedule = getNextSchedule();
-    const eventStart = schedule.eventStart ?? schedule.raceStart;
-    const deadline = Math.min(schedule.reminderTime + REMINDER_SEND_WINDOW_MS, eventStart);
-    const delivery = {};
+    const schedule = missed || getNextSchedule();
+    const deadline = getSendDeadline(schedule);
+    const delivery = missed ? { missedAt: missed.reminderTime } : {};
 
-    if (logNextReminder) {
+    if (logNextReminder && !missed) {
         console.log(logNextReminder(schedule));
     }
 
@@ -340,7 +378,7 @@ async function sendContestReminder(client, notificationConfig, notificationStore
 function startContestReminders(client, notificationConfig, notificationStore) {
     console.log('[SATURDAY CONTEST] Starting permanent BCC/FCC reminder task.');
 
-    scheduleNextNotification({
+    startReminders({
         client,
         notificationConfig,
         notificationStore,
@@ -425,7 +463,7 @@ async function sendAltoMareReminder(client, notificationConfig, notificationStor
 }
 
 function startAltoMareReminder(client, notificationConfig, notificationStore) {
-    scheduleNextNotification({
+    startReminders({
         client,
         notificationConfig,
         notificationStore,

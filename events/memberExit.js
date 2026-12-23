@@ -2,6 +2,7 @@
 const { AuditLogEvent, Events, escapeMarkdown } = require('discord.js');
 const { buildMemberAuditPayload, auditActor, formatDiscordTime } = require('../utils/memberAuditEmbeds.js');
 const { fetchGuildMemberRoster } = require('../utils/guildMemberRoster.js');
+const { onEventsRestored } = require('../utils/discordGateway.js');
 let memberHistory = null;
 const MEMBER_COLORS = {
     left: 0x95A5A6,
@@ -242,8 +243,8 @@ module.exports = {
             }
         };
         client.once(Events.ClientReady, () => {
-            // Timeouts that were set or changed before a new session reach the bot only through the member list.
-            client.on(Events.ShardReady, restoreTimeouts);
+            // Timeouts that were set or changed while events were missing reach the bot only through the member list.
+            onEventsRestored(client, restoreTimeouts);
             return restoreTimeouts();
         });
     },

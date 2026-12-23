@@ -105,15 +105,15 @@ test('a complete member list reveals who joined and left without an event, once'
         const { joined, left } = history.seedMembers(members);
         return [joined.map(({ member: { id }, context }) => [id, context.kind]), left.map(entry => entry.userId)];
     };
-    const stays = member('stays', now - 48 * hour), leaves = member('leaves', now - 40 * hour);
+    const stays = member('stays', now - 900 * hour), leaves = member('leaves', now - 800 * hour);
     assert.deepEqual(changes(list(stays, leaves, member('recent', now - hour))), [[], []], 'the first list only fills the history');
 
     const newcomer = member('newcomer', now - 2 * hour), returned = member('recent', now - hour / 2);
     // Member lists give join times with less precision than join events.
-    const listed = list({ ...stays, joinedTimestamp: stays.joinedTimestamp + 400 }, newcomer, returned, member('long ago', now - 30 * hour));
+    const listed = list({ ...stays, joinedTimestamp: stays.joinedTimestamp + 400 }, newcomer, returned, member('long ago', now - 31 * 24 * hour));
     assert.deepEqual(changes(listed), [[['newcomer', 'new'], ['recent', 'unknown']], ['leaves']]);
     assert.equal(history.entry('guild', 'leaves').inServer, false);
-    assert.equal(history.entry('guild', 'long ago').inServer, true, 'joins older than a day are stored without an announcement');
+    assert.equal(history.entry('guild', 'long ago').inServer, true, 'joins older than 30 days are stored without an announcement');
     assert.deepEqual(changes(listed), [[], []]);
 
     // Joining after the list was requested is no departure, and a join that is being handled is left to its event.

@@ -79,7 +79,11 @@ class ResilientShard extends WebSocketShard {
         this.ackTimer = null;
         // Wall-clock time of the last sign that events still arrive.
         this.lastEventAt = null;
-        const received = () => { if (this.status === WebSocketShardStatus.Ready) this.lastEventAt = Date.now(); };
+        const received = () => {
+            if (this.status !== WebSocketShardStatus.Ready) return;
+            this.lastEventAt = Date.now();
+            settings.onReceived(this.lastEventAt);
+        };
         for (const event of [WebSocketShardEvents.Ready, WebSocketShardEvents.Resumed]) {
             this.on(event, () => {
                 this.attempts = 0;
@@ -282,10 +286,32 @@ class ResilientShardingStrategy extends SimpleShardingStrategy {
 
 // Value for the discord.js client option ws.buildStrategy. The signal stops reconnecting when the bot shuts down.
 // onMissedEvents({ since, until }) reports a time span, in milliseconds, whose events Discord did not deliver.
+// onReceived(at) reports each sign that events arrive.
 function createGatewayStrategy(options = {}) {
     const settings = { consoleObject: console, random: Math.random, delay: abortableDelay, now: () => performance.now(),
-        onMissedEvents: ignore, ...DEFAULTS, ...options };
+        onMissedEvents: ignore, onReceived: ignore, ...DEFAULTS, ...options };
     return manager => new ResilientShardingStrategy(manager, settings);
+}
+
+// Calls the handler whenever events are missing up to now: after a new session, and when an outage on Discord's side
+// ends that withheld the server while the connection stayed up. Returns a function that removes the listeners.
+function onEventsRestored(client, handler) {
+    const isWithheld = () => [...client.guilds.cache.values()].some(guild => guild.available === false);
+    let withheld = isWithheld();
+    const listeners = [
+        [Events.GuildUnavailable, () => { withheld = true; }],
+        [Events.GuildAvailable, () => {
+            if (!withheld) return;
+            withheld = false;
+            handler();
+        }],
+        [Events.ShardReady, () => {
+            withheld = isWithheld();
+            handler();
+        }]
+    ];
+    for (const [event, listener] of listeners) client.on(event, listener);
+    return () => { for (const [event, listener] of listeners) client.removeListener(event, listener); };
 }
 
 // Logs lost and restored connections and why attempts fail. Returns a function that removes the listeners.
@@ -344,4 +370,4 @@ function watchGatewayLogs(client, { consoleObject = console, logPrefix = DEFAULT
     };
 }
 
-module.exports = { createGatewayStrategy, watchGatewayLogs };
+module.exports = { createGatewayStrategy, onEventsRestored, watchGatewayLogs };

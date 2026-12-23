@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readJsonObject, writeJsonIfChanged } = require('./jsonFile.js');
 
-const MISSED_JOIN_MAX_AGE_MS = 24 * 60 * 60_000;
+const MISSED_JOIN_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 
 // Retain only the latest membership transition per user, with a bounded store.
 class MemberAuditHistory {
@@ -159,7 +159,7 @@ class MemberAuditHistory {
     }
 
     // Updates the stored members from a complete member list. Returns the changes for which no event arrived: who joined
-    // within the last day, with the context for the join log, and the stored entries of members who left.
+    // within the last 30 days, with the context for the join log, and the stored entries of members who left.
     seedMembers(members) {
         const joined = [], left = [];
         const guild = [...members.values()][0]?.guild;

@@ -199,8 +199,8 @@ module.exports = {
             },
             onCorrection: (member, correction) => sendStaff(member, config, buildCcCorrectionPayload(member, correction, client.user)) });
         config.serverTagRoleManager = manager;
-        client.on(Events.GuildMemberUpdate, (oldMember, newMember) => { void handleRoleUpdate(oldMember, newMember, config); });
-        client.on(Events.UserUpdate, (oldUser, newUser) => { void handleCcTagUpdate(oldUser, newUser, config); });
+        client.on(Events.GuildMemberUpdate, (oldMember, newMember) => handleRoleUpdate(oldMember, newMember, config));
+        client.on(Events.UserUpdate, (oldUser, newUser) => handleCcTagUpdate(oldUser, newUser, config));
         client.on(Events.GuildMemberAdd, member => { void manager.request(member, { source: 'join' }); });
         client.on(Events.GuildMemberRemove, member => manager.forget(member));
         manager.start();

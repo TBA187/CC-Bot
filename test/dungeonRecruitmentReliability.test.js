@@ -208,6 +208,7 @@ for (const reason of ['full', 'deadline']) {
     test(`a failed dungeon ${reason} close leaves the run open without announcing a result`, async () => {
         const { command, run } = fixture();
         command.closeRunNow = DungeonRecruitment.prototype.closeRunNow;
+        run.assignments = { room1: 'member', room2: 'other' };
         command.saveRuns = async () => { throw new Error('disk full'); };
         command.fetchRunMessage = async () => assert.fail('An unconfirmed close reached Discord');
         await assert.rejects(command.closeRun(run.id, reason, command.client), /disk full/);
@@ -274,4 +275,124 @@ test('a restored dungeon with an expired deadline keeps a retry after failed per
     assert.equal(timers.length, 1);
     assert.equal(timers[0].delay, 60_000);
     assert.equal(run.deadlineTimeout, timers[0]);
+});
+
+// A fake Discord channel and a storage file, which outlive the bot's processes.
+function restartFixture(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dungeon-restart-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const previousMode = process.env.STORAGE_MODE;
+    process.env.STORAGE_MODE = 'json';
+    t.after(() => { if (previousMode === undefined) delete process.env.STORAGE_MODE; else process.env.STORAGE_MODE = previousMode; });
+    for (const level of ['log', 'warn']) t.mock.method(console, level, () => {});
+    const world = { offline: false, messages: new Map(), sequence: 0 };
+    const request = async apply => {
+        if (world.offline) throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+        return apply();
+    };
+    const unknown = code => { throw Object.assign(new Error('Unknown'), { code, status: 404 }); };
+    const channel = { id: 'channel', isTextBased: () => true, messages: { fetch: id => request(() => (typeof id === 'string'
+        ? world.messages.get(id) ?? unknown(10008) : new Map([...world.messages].reverse()))) } };
+    channel.post = payload => {
+        const id = `message-${++world.sequence}`;
+        const message = { id, url: `https://discord.com/channels/guild/channel/${id}`, author: { id: 'bot' }, channel, content: '', embeds: [], files: [], loading: false,
+            flags: { has: () => message.loading }, ...payload, edit: changes => request(() => { Object.assign(message, changes); return message; }),
+            delete: () => request(() => { world.messages.delete(id); }) };
+        world.messages.set(id, message);
+        return message;
+    };
+    channel.send = payload => request(() => channel.post(payload));
+    const client = { user: { id: 'bot' }, isReady: () => false, once() {}, off() {},
+        channels: { fetch: id => request(() => (id === 'channel' ? channel : unknown(10003))) } };
+    const start = () => {
+        const command = new DungeonRecruitment({ client, dungeonChannelID: 'channel', dungeonRoleID: 'dungeon-role', dungeonRunsFile: path.join(dir, 'runs.json') });
+        // A killed process never finishes its work, so waiting for it would never end.
+        t.after(() => { command.stopped = true; });
+        return command;
+    };
+    const create = async (command, { ping = 'no', killed = false } = {}) => {
+        const interaction = { commandName: 'forlorn', guildId: 'guild', channelId: 'channel', user: { id: 'leader', username: 'Leader' }, member: { displayName: 'Leader' }, client,
+            options: { getString: name => ({ dungeon_start: '5h', ping_dungeon_role: ping })[name] ?? null } };
+        const respond = payload => { interaction.message = channel.post(payload); return { resource: { message: interaction.message } }; };
+        interaction.deferReply = async () => respond({ loading: true });
+        interaction.reply = async payload => respond(payload);
+        interaction.editReply = killed ? () => { interaction.reached = true; return new Promise(() => {}); }
+            : async payload => Object.assign(interaction.message, payload, { loading: false });
+        const started = command.execute(interaction);
+        if (killed) while (!interaction.reached) await new Promise(resolve => setImmediate(resolve));
+        else await started;
+        return [...command.activeRuns.values()].at(-1);
+    };
+    const fill = run => { for (const role of run.roles) run.assignments[role.key] = `member-${role.key}`; };
+    const stored = () => JSON.parse(fs.readFileSync(path.join(dir, 'runs.json'), 'utf8')).runs;
+    const announcements = () => [...world.messages.values()].filter(message => /Recruitment for/u.test(message.content));
+    return { world, channel, start, create, fill, stored, announcements, buttons: message => JSON.stringify(message.components ?? []) };
+}
+
+test('a start without a connection keeps every dungeon recruitment and restores it later', async t => {
+    const f = restartFixture(t);
+    const run = await f.create(f.start());
+    f.world.messages.get(run.messageId).embeds = [{ outdated: true }];
+    const restarted = f.start();
+    f.world.offline = true;
+    await assert.rejects(restarted.restorePersistedRuns(), /ECONNRESET/u);
+    assert.deepEqual([f.stored().map(({ status }) => status), restarted.activeRuns.size], [['open'], 1]);
+    f.world.offline = false;
+    await restarted.restorePersistedRuns();
+    assert.equal(f.world.messages.get(run.messageId).embeds.length, 1);
+    assert.notEqual(f.world.messages.get(run.messageId).embeds[0].outdated, true);
+
+    f.world.messages.clear();
+    const later = f.start();
+    await later.restorePersistedRuns();
+    assert.deepEqual([f.stored(), later.activeRuns.size], [[], 0], 'a deleted panel ends its recruitment');
+});
+
+test('a dungeon close that an outage or a kill interrupts is announced once', async t => {
+    const f = restartFixture(t), command = f.start();
+    const run = await f.create(command);
+    f.fill(run);
+    f.world.offline = true;
+    await assert.rejects(command.closeRun(run.id, 'full', command.client), /ECONNRESET/u);
+    assert.deepEqual([run.closed, f.stored()[0].status, f.announcements().length], [false, 'open', 0]);
+
+    // The next process announces the result, and is killed before it can save the closed run.
+    f.world.offline = false;
+    const killed = f.start();
+    const save = killed.saveRuns.bind(killed);
+    killed.saveRuns = (...args) => (f.announcements().length ? new Promise(() => {}) : save(...args));
+    void killed.restorePersistedRuns();
+    while (!f.announcements().length) await new Promise(resolve => setImmediate(resolve));
+    const next = f.start();
+    await next.restorePersistedRuns();
+    assert.equal(f.announcements().length, 1);
+    assert.deepEqual([f.stored(), next.activeRuns.size], [[], 0]);
+    assert.match(f.buttons(f.world.messages.get(run.messageId)), /"disabled":true/u);
+});
+
+test('someone who leaves before a repeated close keeps the dungeon recruitment open', async t => {
+    const f = restartFixture(t), command = f.start();
+    const run = await f.create(command);
+    f.fill(run);
+    delete run.assignments[run.roles[0].key];
+    await command.closeRun(run.id, 'full', command.client);
+    assert.deepEqual([run.closed, f.announcements().length], [false, 0]);
+});
+
+test('a dungeon recruitment whose creation was cut off gets its panel after the next start', async t => {
+    const f = restartFixture(t);
+    await f.create(f.start(), { killed: true });
+    await f.start().restorePersistedRuns();
+    let [panel, ...others] = f.world.messages.values();
+    assert.deepEqual([others.length, panel.loading, panel.embeds.length, panel.files.length], [0, false, 1, 1], 'the loading message is replaced');
+    assert.match(panel.content, /has been started by <@leader>/u);
+    assert.equal(f.stored()[0].messageId, panel.id);
+    assert.match(f.buttons(panel), /dgn:/u);
+
+    f.world.messages.clear();
+    await f.create(f.start(), { ping: 'yes', killed: true });
+    await f.start().restorePersistedRuns();
+    [panel, ...others] = f.world.messages.values();
+    assert.deepEqual([others.length, panel.embeds.length, panel.files.length], [0, 1, 1]);
+    assert.match(panel.content, /<@&dungeon-role>/u, 'the message that pinged the role becomes the panel');
 });

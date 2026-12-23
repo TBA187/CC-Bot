@@ -9,13 +9,16 @@ const {
     ButtonBuilder,
     ButtonStyle,
     AttachmentBuilder,
-    MessageFlags
+    MessageFlags,
+    RESTJSONErrorCodes
 } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
 const { readJsonObject, writeJsonIfChanged } = require('../utils/jsonFile.js');
 const { findRecentBotMessage } = require('../utils/discordMessageHistory.js');
 const { privateFeedback } = require('../utils/interactionFeedback.js');
+const { temporaryFailure } = require('../utils/networkErrors.js');
+const { RetryingTask } = require('../utils/retryingTask.js');
 const { parseRelativeDuration, addRelativeDuration } = require('../utils/durations.js');
 
 const DUNGEON_RUNS_DATA_DIR = path.join(__dirname, '../data');
@@ -159,6 +162,15 @@ function getDungeonDisplayName(runOrDungeon) {
     return `${runOrDungeon.name ?? runOrDungeon.dungeonName} Dungeon (${runOrDungeon.location})`;
 }
 
+// Only these answers mean that a message is gone. After any other failure, the lookup is repeated.
+const MISSING_MESSAGE_CODES = new Set([RESTJSONErrorCodes.UnknownChannel, RESTJSONErrorCodes.UnknownMessage, RESTJSONErrorCodes.MissingAccess]);
+const CLOSE_RETRY_MS = 60_000;
+
+function ignoreMissingMessage(error) {
+    if (MISSING_MESSAGE_CODES.has(Number(error?.code))) return null;
+    throw error;
+}
+
 class DungeonRecruitment {
     constructor(config) {
         this.name = 'dungeon_recruitment';
@@ -186,10 +198,11 @@ class DungeonRecruitment {
         ];
 
         this.loadPersistedRuns();
+        this.restoreTask = new RetryingTask({ name: 'Dungeon recruitment recovery', signal: config.shutdownSignal,
+            work: () => this.restorePersistedRuns() });
         this.restoreOnReady = () => {
             if (this.stopped) return;
-            this.restorePromise = this.restorePersistedRuns()
-                .catch(err => console.error('[CC LOG] Failed to restore Dungeon recruitments:', err));
+            this.restorePromise = this.restoreTask.start();
         };
         if (this.client?.isReady?.()) {
             this.restoreOnReady();
@@ -375,6 +388,7 @@ class DungeonRecruitment {
             : (reason === 'deadline' ? 'closed_deadline' : 'closed_missing_message');
     }
 
+    // A run that is being closed stays open in the storage until its closing message is out, so a restart can finish it.
     serializeRun(run) {
         return {
             id: run.id,
@@ -393,10 +407,10 @@ class DungeonRecruitment {
             assignments: run.assignments ?? {},
             memberNames: run.memberNames ?? {},
             joinOrder: run.joinOrder ?? [],
-            status: this.getRunStatus(run),
-            closeReason: run.closeReason ?? null,
-            closedAt: run.closedAt ?? null,
-            closed: run.closed === true,
+            status: run.closing ? 'open' : this.getRunStatus(run),
+            closeReason: run.closing ? null : run.closeReason ?? null,
+            closedAt: run.closing ? null : run.closedAt ?? null,
+            closed: run.closed === true && !run.closing,
             createdAt: run.createdAt,
             reminderCounter: run.reminderCounter ?? 0,
             remindersEnabled: run.remindersEnabled !== false,
@@ -547,7 +561,7 @@ class DungeonRecruitment {
 
     getOpenStoredRuns() {
         return [...this.activeRuns.values()]
-            .filter(run => !run.closed)
+            .filter(run => !run.closed || run.closing)
             .map(run => this.serializeRun(run));
     }
 
@@ -770,53 +784,90 @@ class DungeonRecruitment {
 
     async restorePersistedRuns() {
         if (this.stopped) return;
+        let loaded = true;
         if (this.storageMode !== 'json') {
-            await this.loadMysqlRuns();
+            // On a repeated attempt, the changes made meanwhile reach MySQL before its open runs are read.
+            const synced = !this.persistedLoaded || await this.queueStorageWrite(() => this.syncFallbackRuns()).then(() => true, () => false);
+            loaded = synced && (await this.loadMysqlRuns() || !this.canUseMysql());
             if (this.stopped) return;
-            this.loadPersistedRuns();
-            await this.queueStorageWrite(() => this.syncFallbackRuns()).catch(() => { });
+            if (!this.persistedLoaded) {
+                this.loadPersistedRuns();
+                await this.queueStorageWrite(() => this.syncFallbackRuns()).catch(() => { });
+            }
+            this.persistedLoaded = true;
         }
 
         if (this.stopped) return;
         this.startStorageSyncLoop();
-        if (this.activeRuns.size === 0) return;
 
-        let changed = false;
-        for (const run of [...this.activeRuns.values()]) {
-            const message = await this.fetchRunMessage(run, this.client);
+        let failure = null;
+        for (const run of [...this.activeRuns.values()].filter(({ restored, closed }) => !restored && !closed)) {
             if (this.stopped) return;
-            if (!message) {
-                this.markRunClosed(run, 'missing_message');
-                this.activeRuns.delete(run.id);
-                this.saveRuns(run);
-                changed = true;
-                continue;
-            }
+            try {
+                await this.restoreRun(run);
+                run.restored = true;
+            } catch (error) { failure ??= error; }
+        }
+        if (failure) throw failure;
+        if (!loaded) throw Object.assign(new Error('The open Dungeon runs could not be read from MySQL.'), { code: 'DATABASE_UNAVAILABLE' });
+    }
 
-            if (!this.isReminderWindowOpen(run)) {
-                run.remindersEnabled = false;
-                changed = true;
-            }
-
-            if (this.isFull(run)) {
-                await this.closeRun(run.id, 'full', this.client, message);
-                continue;
-            }
-
-            if (run.registrationEndTime && run.registrationEndTime.getTime() <= Date.now()) {
-                await this.closeRunAtDeadline(run, message);
-                continue;
-            }
-
-            await message.edit({
-                embeds: [this.buildEmbed(run)],
-                components: this.buildComponents(run)
-            }).catch(err => console.error('[CC LOG] Failed to refresh persisted dungeon recruitment:', err));
-
-            this.scheduleDeadline(run);
+    async restoreRun(run) {
+        const message = await this.fetchRunMessage(run, this.client);
+        if (this.stopped) return;
+        if (!message) {
+            this.markRunClosed(run, 'missing_message');
+            this.activeRuns.delete(run.id);
+            await this.saveRuns(run);
+            return;
         }
 
-        if (changed) this.saveRuns();
+        if (!this.isReminderWindowOpen(run) && run.remindersEnabled) {
+            run.remindersEnabled = false;
+            await this.saveRuns();
+        }
+
+        if (this.isFull(run)) {
+            await this.closeRun(run.id, 'full', this.client, message);
+            return;
+        }
+
+        if (run.registrationEndTime && run.registrationEndTime.getTime() <= Date.now()) {
+            await this.closeRunAtDeadline(run, message);
+            return;
+        }
+
+        try { await this.refreshPanel(run, message); }
+        catch (error) {
+            if (temporaryFailure(error)) throw error;
+            console.error('[CC LOG] Failed to refresh persisted dungeon recruitment:', error);
+        }
+        this.scheduleDeadline(run);
+    }
+
+    // Shows the current state of a run. A stop during its creation can leave the panel empty, or only the loading
+    // message of the command, which a new message replaces.
+    async refreshPanel(run, message) {
+        const panel = { embeds: [this.buildEmbed(run)], components: this.buildComponents(run) };
+        if (message.embeds?.length === 0) panel.files = [createFooterLogoAttachment()];
+        if (!message.flags?.has?.(MessageFlags.Loading)) {
+            await message.edit(panel);
+            return;
+        }
+        const sent = await message.channel.send({ content: this.startMessage(run), ...panel, allowedMentions: { parse: [] } });
+        this.setRunMessage(run, sent);
+        await this.saveRuns();
+        await message.delete().catch(() => { });
+    }
+
+    setRunMessage(run, message) {
+        run.messageId = message.id;
+        run.messageUrl = message.url ?? `https://discord.com/channels/${run.guildId}/${run.channelId}/${run.messageId}`;
+    }
+
+    startMessage(run, pingedRoleId = null) {
+        return `### ${run.titleEmoji} ${pingedRoleId ? `<@&${pingedRoleId}>, a` : 'A'} **${run.dungeonName} Dungeon** run has been started by <@${run.partyLeaderId}>!\n`
+            + '- Join by pressing the **buttons** below!';
     }
 
     async execute(interaction) {
@@ -911,20 +962,24 @@ class DungeonRecruitment {
             reminderCounter: 0,
             remindersEnabled: true,
             remindersStopAt: nowMs + REMINDER_WINDOW_MS,
-            deadlineTimeout: null
+            deadlineTimeout: null,
+            restored: true
         };
 
-        const startMessage = pingDungeonRole
-            ? `### ${run.titleEmoji} <@&${this.dungeonRoleID}>, a **${run.dungeonName} Dungeon** run has been started by <@${run.partyLeaderId}>!\n- Join by pressing the **buttons** below!`
-            : `### ${run.titleEmoji} A **${run.dungeonName} Dungeon** run has been started by <@${run.partyLeaderId}>!\n- Join by pressing the **buttons** below!`;
+        const startMessage = this.startMessage(run, pingDungeonRole ? this.dungeonRoleID : null);
         const allowedMentions = { roles: pingDungeonRole ? [this.dungeonRoleID] : [] };
 
         this.activeRuns.set(runId, run);
 
         try {
             // Discord does not notify anyone mentioned in an edit.
-            if (pingDungeonRole) await interaction.reply({ content: startMessage, allowedMentions });
-            else await interaction.deferReply();
+            const response = pingDungeonRole ? await interaction.reply({ content: startMessage, allowedMentions, withResponse: true })
+                : await interaction.deferReply({ withResponse: true });
+            // Saved before the panel is shown, so that a restart in between can complete it.
+            if (response?.resource?.message) {
+                this.setRunMessage(run, response.resource.message);
+                await this.saveRuns();
+            }
 
             const message = await interaction.editReply({
                 content: startMessage,
@@ -934,14 +989,14 @@ class DungeonRecruitment {
                 allowedMentions
             });
 
-            run.messageId = message.id;
-            run.messageUrl = message.url ?? `https://discord.com/channels/${run.guildId}/${run.channelId}/${run.messageId}`;
+            this.setRunMessage(run, message);
             this.scheduleDeadline(run);
             await this.saveRuns();
         } catch (err) {
             this.activeRuns.delete(runId);
             if (run.deadlineTimeout) clearTimeout(run.deadlineTimeout);
-            this.saveRuns();
+            this.markRunClosed(run, 'missing_message');
+            run => runthis.saveRuns(run);
             // The panel can be visible after a failed edit or save, but its run is gone. A reply that pinged
             // the Dungeon role stays so pinged members see the failure; otherwise only the leader sees it.
             if (!pingDungeonRole && interaction.deferred) {
@@ -1392,17 +1447,20 @@ class DungeonRecruitment {
     }
 
     closeRunAtDeadline(run, sourceMessage = null) {
-        return this.closeRun(run.id, 'deadline', this.client, sourceMessage).catch(err => {
-            console.error('[CC LOG] Dungeon deadline close failed:', err);
-            if (this.stopped || run.closed || this.activeRuns.get(run.id) !== run) return;
+        return this.closeRun(run.id, 'deadline', this.client, sourceMessage).catch(error => this.repeatClose(run, 'deadline', error));
+    }
 
-            // A failed local save leaves the run open; retry without a tight timer loop.
-            run.deadlineTimeout = setTimeout(() => {
-                run.deadlineTimeout = null;
-                this.scheduleDeadline(run);
-            }, 60_000);
-            run.deadlineTimeout.unref?.();
-        });
+    // Repeats a failed close without a tight timer loop.
+    repeatClose(run, reason, error) {
+        if (temporaryFailure(error)) console.log(`[CC LOG] Dungeon run ${run.id} could not be closed because of a connection problem; trying again.`);
+        else console.error('[CC LOG] Dungeon close failed:', error);
+        if (this.stopped || run.closed || this.activeRuns.get(run.id) !== run) return;
+
+        run.deadlineTimeout = setTimeout(() => {
+            run.deadlineTimeout = null;
+            void this.closeRun(run.id, reason, this.client).catch(err => this.repeatClose(run, reason, err));
+        }, CLOSE_RETRY_MS);
+        run.deadlineTimeout.unref?.();
     }
 
     async handleButton(interaction) {
@@ -1527,7 +1585,7 @@ class DungeonRecruitment {
         await this.sendJoinNotification(run, interaction, role);
 
         if (isNowFull) {
-            await this.closeRunNow(run.id, 'full', interaction.client, interaction.message);
+            await this.closeRunNow(run.id, 'full', interaction.client, interaction.message).catch(error => this.repeatClose(run, 'full', error));
         } else {
             await interaction.message.edit({
                 embeds: [this.buildEmbed(run)],
@@ -1553,36 +1611,48 @@ class DungeonRecruitment {
     async closeRunNow(runId, reason, client, sourceMessage = null) {
         const run = this.activeRuns.get(runId);
         if (!run || run.closed) return;
+        // Someone can have left again before a repeated attempt.
+        if (reason === 'full' && !this.isFull(run)) return;
 
         const previousState = {
             closed: run.closed, remindersEnabled: run.remindersEnabled,
             closeReason: run.closeReason, closedAt: run.closedAt, status: run.status
         };
         this.markRunClosed(run, reason);
+        run.closing = true;
         try {
+            // Nothing is announced while the storage does not work.
+            await this.saveRuns(run);
+            await this.announceClose(run, reason, client, sourceMessage);
+            run.closing = false;
             await this.saveRuns(run);
         } catch (error) {
-            Object.assign(run, previousState);
+            Object.assign(run, previousState, { closing: false });
             throw error;
         }
         if (run.deadlineTimeout) {
             clearTimeout(run.deadlineTimeout);
             run.deadlineTimeout = null;
         }
+        this.activeRuns.delete(runId);
+    }
 
+    // Shows the run as closed and tells its members. A failure that a repetition would not solve is only logged.
+    async announceClose(run, reason, client, sourceMessage) {
         const message = sourceMessage ?? await this.fetchRunMessage(run, client);
         if (message) {
             await message.edit({
                 embeds: [this.buildEmbed(run)],
                 components: this.buildComponents(run)
-            }).catch(err => console.error('[CC LOG] Failed to edit closed dungeon recruitment:', err));
+            }).catch(err => {
+                if (temporaryFailure(err)) throw err;
+                console.error('[CC LOG] Failed to edit closed dungeon recruitment:', err);
+            });
         }
 
-        const channel = message?.channel ?? await client.channels.fetch(run.channelId).catch(() => null);
+        const channel = message?.channel ?? await client.channels.fetch(run.channelId).catch(ignoreMissingMessage);
         if (!channel?.isTextBased?.()) {
             this.markRunClosed(run, 'missing_message');
-            this.activeRuns.delete(runId);
-            this.saveRuns(run);
             return;
         }
 
@@ -1631,19 +1701,19 @@ class DungeonRecruitment {
                     allowedMentions: { users: uniqueUserIds }
                 });
             }
-        } finally {
-            this.activeRuns.delete(runId);
-            this.saveRuns(run);
+        } catch (err) {
+            if (temporaryFailure(err)) throw err;
+            console.error('[CC LOG] Failed to announce a closed dungeon recruitment:', err);
         }
     }
 
     async fetchRunMessage(run, client) {
         if (!run.messageId) return null;
 
-        const channel = await client.channels.fetch(run.channelId).catch(() => null);
+        const channel = await client.channels.fetch(run.channelId).catch(ignoreMissingMessage);
         if (!channel?.isTextBased?.()) return null;
 
-        return channel.messages.fetch(run.messageId).catch(() => null);
+        return channel.messages.fetch(run.messageId).catch(ignoreMissingMessage);
     }
 
     async handleMessageCreate(message) {

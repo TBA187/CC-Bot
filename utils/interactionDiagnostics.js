@@ -168,6 +168,11 @@ class InteractionDiagnostics {
         return states.get(interaction)?.acknowledged ? 'was rejected after acknowledgement' : 'expired before acknowledgement';
     }
 
+    // Whether nothing has answered yet, including answers that are still on their way to Discord.
+    isUnanswered(interaction) {
+        return !states.get(interaction)?.acknowledgement && this.canAcknowledge(interaction);
+    }
+
     canAcknowledge(interaction) {
         const state = states.get(interaction);
         if (state?.acknowledged || interaction.deferred || interaction.replied) return false;

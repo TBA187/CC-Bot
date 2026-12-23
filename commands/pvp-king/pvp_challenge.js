@@ -1,8 +1,10 @@
 // Confirms a member's challenge and lets the current King accept or decline it.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
-const { SlashCommandBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, RESTJSONErrorCodes } = require('discord.js');
 const { getServerLogo, getServerBanner, pvpThumnbnail, pvpBannerImage, createPvpFooter, createPvpLogFooter } = require('./utils/pvpAssets.js');
 const { formatNowMinute, requirePvpChannel, resolveSinglePvpKing, stopIfOnCooldown } = require('./utils/pvpHelper.js');
+const { availableGuild, temporaryFailure } = require('../../utils/networkErrors.js');
+const { savedJobsOf } = require('../../utils/savedJobs.js');
 
 class PvpChallengeKing {
     constructor(config) {
@@ -21,6 +23,11 @@ class PvpChallengeKing {
         this.pvpServer = config.pvpServer;
         this.onCooldown = config.onCooldown;
         this.pendingResponses = new Set();
+        this.client = config.client;
+        this.guildId = config.guildId;
+        this.jobs = savedJobsOf(config);
+        this.jobKind = `challenge_${config.pvpServer}`;
+        this.jobs.register(this.jobKind, job => this.runResponse(job));
 
         this.data = new SlashCommandBuilder()
             .setName('pvp_challenge')
@@ -306,10 +313,29 @@ class PvpChallengeKing {
         );
 
         await interaction.update({ components: [kingLoadingRow] });
+        try {
+            await this.jobs.start(this.jobKind, interaction.message.id, { actionType, kingId, challengerId,
+                content: interaction.message.content }, { interaction });
+        } catch (error) {
+            // The bot repeats what a lost connection prevented.
+            if (!temporaryFailure(error)) throw error;
+        }
+        return true;
+    }
 
-        const currentKing = await interaction.guild.members.fetch(kingId).catch(() => null);
-        const challenger = await interaction.guild.members.fetch(challengerId).catch(() => null);
-        const unixNow = Math.floor(Date.now() / 1000);
+    // Carries out the King's answer to a challenge. A resumed job continues after the last step that its first run finished.
+    async runResponse(job) {
+        const { actionType, kingId, challengerId, content: challengeContent, startedAt } = job.data;
+        const guild = job.live?.interaction.guild ?? availableGuild(this.client, this.guildId);
+        const channel = job.live?.interaction.channel ?? guild.channels.cache.get(this.pvpKingChannelID);
+        const logChannel = guild.channels.cache.get(this.logChannelID);
+        const editRequest = payload => (job.live ? job.live.interaction.editReply(payload)
+            : channel.messages.edit(job.name, payload).catch(error => { if (error.code !== RESTJSONErrorCodes.UnknownMessage) throw error; }));
+        // Without the King's connection to Discord, their answer stays saved.
+        const member = id => guild.members.fetch(id).catch(error => { if (temporaryFailure(error)) throw error; return null; });
+        const currentKing = await member(kingId);
+        const challenger = await member(challengerId);
+        const unixNow = Math.floor(startedAt / 1000);
 
         if (!currentKing || !challenger) {
             const errorMsg = !currentKing && !challenger
@@ -325,11 +351,11 @@ class PvpChallengeKing {
                 await logChannel.send(`** ❌ Error:** ${errorMsg}\n- Current King ID: ${kingId}\n- Challenger ID: ${challengerId}`);
             }
 
-            return interaction.editReply({ content: `** ❌ Error:** ${errorMsg}`, flags: MessageFlags.Ephemeral });
+            return editRequest({ content: `** ❌ Error:** ${errorMsg}` });
         }
 
         if (!this.isCurrentKing(guild, currentKing)) {
-            return interaction.editReply({
+            return editRequest({
                 content: '### ❌  The PvP King has changed. Use `/pvp_challenge` again.',
                 components: []
             });
@@ -339,20 +365,27 @@ class PvpChallengeKing {
             //activeChallenge = null;
             let cooldownSaved = false;
             try {
-                const cooldown = await this.db.getCooldown(challengerId);
-                const lastChallenge = cooldown?.last_challenge
-                    ? new Date(`${cooldown.last_challenge}Z`).getTime() : NaN;
-                if (String(cooldown?.king_id) === kingId && Date.now() - lastChallenge < 48 * 60 * 60 * 1000) {
-                    await interaction.editReply({
+                const accepted = await job.step('cooldown', async () => {
+                    const cooldown = await this.db.getCooldown(challengerId);
+                    const lastChallenge = cooldown?.last_challenge
+                        ? new Date(`${cooldown.last_challenge}Z`).getTime() : NaN;
+                    if (String(cooldown?.king_id) === kingId && Date.now() - lastChallenge < 48 * 60 * 60 * 1000) {
+                        // A kill can come right after this answer saved the cooldown. Stored times have no milliseconds.
+                        return !job.live && lastChallenge >= startedAt - 1000;
+                    }
+                    await this.db.upsertChallengeCooldown(challengerId, challenger.displayName, kingId, currentKing.displayName);
+                    return true;
+                });
+                if (!accepted) {
+                    await editRequest({
                         content: '### ⏳ This challenger already has an active cooldown against the current PvP King. This request cannot be accepted again.',
                         components: []
                     });
                     return true;
                 }
-                await this.db.upsertChallengeCooldown(challengerId, challenger.displayName, kingId, currentKing.displayName);
                 cooldownSaved = true;
 
-                const acceptEmbed = new EmbedBuilder()
+                const createAcceptEmbed = () => new EmbedBuilder()
                     .setTitle('<:dark_murkrow:1565243892255694908>\u2002The Crows Are Watching\u2002<:dark_murkrow:1565243892255694908>')
                     .setDescription(`${this.challengeText.next(this.pvpServer)}\n\u200B`)
                     .setColor(this.pvpServerColor)
@@ -366,16 +399,16 @@ class PvpChallengeKing {
                     .setFooter(createPvpFooter(this.pvpServerName))
                     .setTimestamp();
 
-                // Send the NEW message first and capture it in a variable
-                const newMessage = await interaction.channel.send({
+                // Send the NEW message first and keep its link
+                const newMessageUrl = await job.send('announcement', channel, () => ({
                     content: `### ⚔️  The PvP King in ${this.pvpServerName} (${currentKing.displayName}) accepted a challenge from <@${challengerId}>  ${this.pvpServerEmoji}`,
-                    embeds: [acceptEmbed],
+                    embeds: [createAcceptEmbed()],
                     files: [getServerBanner(), getServerLogo()]
-                });
+                }));
 
                 // Edit the OLD message and include the link to the NEW one
-                await interaction.editReply({
-                    content: `~~${interaction.message.content}~~\n### ✅ Challenge Accepted: <t:${unixNow}:F>\n🔗 **[Jump to Challenge Message](${newMessage.url})**`,
+                await editRequest({
+                    content: `~~${challengeContent}~~\n### ✅ Challenge Accepted: <t:${unixNow}:F>\n🔗 **[Jump to Challenge Message](${newMessageUrl})**`,
                     components: []
                 });
 
@@ -390,7 +423,7 @@ class PvpChallengeKing {
                             `### ⚠️\u2002There can be 2 scenarios:\n` +
                             `- **👑\u2002If the challenger wins:**\n   - Use \`/pvp_crown\` targeting <@${challengerId}>\n` +
                             `- **🛡️\u2002If the King defends:**\n   - Use \`/pvp_crown\` targeting <@${kingId}> to log the winning streak 🔥\n` +
-                            `### 🔗\u2002Message Link:\u2002[Jump to Acceptance Message](${newMessage.url})\n`
+                            `### 🔗\u2002Message Link:\u2002[Jump to Acceptance Message](${newMessageUrl})\n`
                         )
                         .setColor(this.pvpServerColor)
                         .addFields(
@@ -402,14 +435,13 @@ class PvpChallengeKing {
                         .setFooter(createPvpLogFooter(this.pvpServerName))
                         .setTimestamp();
 
-                    await logChannel.send({
-                        embeds: [logEmbed],
-                        files: [getServerLogo()]
-                    });
+                    await job.send('log', logChannel, () => ({ embeds: [logEmbed], files: [getServerLogo()] }));
                 }
             } catch (error) {
                 console.warn('[CC LOG] PvP challenge acceptance failed:', error.code || error.name);
-                await interaction.editReply({
+                // The job stays open and continues with the failed steps.
+                if (cooldownSaved && temporaryFailure(error)) throw error;
+                await editRequest({
                     content: cooldownSaved
                         ? '### ⚠️ The challenge was accepted and its cooldown is saved, but some Discord updates failed. Officers should check the challenge messages; do not accept this request again.'
                         : '### ⚠️ Could not confirm that the challenge cooldown was saved. Check `/pvp_cooldown` before trying again.',
@@ -430,21 +462,21 @@ class PvpChallengeKing {
                 .setFooter(createPvpFooter(this.pvpServerName))
                 .setTimestamp();
 
-            const newMessage = await interaction.channel.send({
+            const newMessageUrl = await job.send('announcement', channel, () => ({
                 content: `### The PvP King in ${this.pvpServerName} declined the challenge from <@${challengerId}>`,
                 embeds: [declineEmbed],
                 files: [getServerLogo()]
-            });
+            }));
 
-            await interaction.editReply({
-                content: `~~${interaction.message.content}~~\n### ❌ Challenge Declined: <t:${unixNow}:F>\n**🔗 [Jump to Decline Message](${newMessage.url})**`,
+            await editRequest({
+                content: `~~${challengeContent}~~\n### ❌ Challenge Declined: <t:${unixNow}:F>\n**🔗 [Jump to Decline Message](${newMessageUrl})**`,
                 components: []
             });
 
             if (logChannel) {
                 const declineLogEmbed = new EmbedBuilder()
                     .setTitle(`❌\u2002PvP King Challenge Declined! — ${this.pvpServerName}`)
-                    .setDescription(`### The PvP King in ${this.pvpServerName} declined a challenge!\n**🔗 [Jump to Decline Message](${newMessage.url})**`)
+                    .setDescription(`### The PvP King in ${this.pvpServerName} declined a challenge!\n**🔗 [Jump to Decline Message](${newMessageUrl})**`)
                     .setColor(this.pvpServerColor)
                     .addFields(
                         { name: '👑 PvP King', value: `<@${kingId}>`, inline: true },
@@ -454,10 +486,7 @@ class PvpChallengeKing {
                     .setFooter(createPvpLogFooter(this.pvpServerName))
                     .setTimestamp();
 
-                await logChannel.send({
-                    embeds: [declineLogEmbed],
-                    files: [getServerLogo()]
-                });
+                await job.send('log', logChannel, () => ({ embeds: [declineLogEmbed], files: [getServerLogo()] }));
             }
         }
         return true;

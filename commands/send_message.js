@@ -51,6 +51,7 @@ class SendMessage {
                 channel, invocationChannelId: interaction.channel?.id || null, invocationChannel: interaction.channel
             }, draft });
         await session.open(interaction);
+        await this.controller.saved?.saving;
     }
     async handleContext(interaction) {
         if (!this.canBuild(currentMember(interaction)))
@@ -65,6 +66,7 @@ class SendMessage {
                 invocationChannel: interaction.channel, message
             }, draft: draftFromMessage(message) });
         await session.open(interaction);
+        await this.controller.saved?.saving;
     }
     async handleComponent(interaction, method) {
         if (!interaction.customId?.startsWith('send_message:')) return false;
@@ -72,7 +74,9 @@ class SendMessage {
             await interaction.reply({ content: '### No permission!', flags: MessageFlags.Ephemeral });
             return true;
         }
-        return this.controller[method](interaction);
+        const handled = await this.controller[method](interaction);
+        await this.controller.saved?.saving;
+        return handled;
     }
     handleButton(interaction) { return this.handleComponent(interaction, 'handleButton'); }
     handleSelect(interaction) { return this.handleComponent(interaction, 'handleSelect'); }

@@ -30,8 +30,16 @@ function isTransientGatewayError(error) {
 function temporaryFailure(error) {
     return isTransientDiscordError(error) || Number(error?.status) === 429
         || ['AbortError', 'TimeoutError'].includes(error?.name)
-        || ['DATABASE_UNAVAILABLE', 'PROTOCOL_CONNECTION_LOST'].includes(error?.code);
+        || ['DATABASE_UNAVAILABLE', 'GUILD_UNAVAILABLE', 'PROTOCOL_CONNECTION_LOST'].includes(error?.code);
 }
+
+// During an outage, Discord reports a server without its channels and members. Work that needs them has to wait.
+function requireAvailable(guild) {
+    if (!guild || guild.available === false) throw Object.assign(new Error('The server is not available.'), { code: 'GUILD_UNAVAILABLE' });
+    return guild;
+}
+
+function availableGuild(client, guildId) { return requireAvailable(client.guilds.cache.get(guildId)); }
 
 // Names the cause by HTTP status or error code only. Error text can contain an interaction URL with its token.
 function failureLabel(error) {
@@ -44,4 +52,4 @@ function isDiscordApiError(error) {
     return error instanceof DiscordAPIError || error instanceof HTTPError;
 }
 
-module.exports = { networkErrorCode, isTransientDiscordError, isTransientGatewayError, temporaryFailure, failureLabel, isDiscordApiError };
+module.exports = { availableGuild, requireAvailable, networkErrorCode, isTransientDiscordError, isTransientGatewayError, temporaryFailure, failureLabel, isDiscordApiError };

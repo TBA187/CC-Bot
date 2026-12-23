@@ -3,9 +3,14 @@ const xpSettings = require('../../config/xpConfig');
 const { getXPTracksForUser, calculateXpBoostMultiplier } = require('../../utils/xpHelper');
 const { processXp } = require('../../utils/xpEngine');
 const { recordRawActivity, getXpTypeFromTrackInfo } = require('../../utils/xpDbHelper');
+const { getXpStore, messageOperationId } = require('../../utils/xpStore');
+
+// The same member and emoji on a message always give the same ID, so a reaction that is read again cannot count twice.
+const reactionKey = (reaction, userId) => `${reaction.message.id}:${userId}:${reaction.emoji.id || reaction.emoji.name}`;
 
 module.exports = {
     name: 'messageReactionAdd',
+    // Returns whether the reaction counted.
     async execute(...args) {
         const reaction = args[0];
         const user = args[1];
@@ -35,13 +40,19 @@ module.exports = {
         // Hand over to xpHelper.js - Shared logic to check for Master Blacklist, Special XP Tracks, and Global XP Check
         const tracksToAward = await getXPTracksForUser(member, channelId, commandConfig.db);
         if (tracksToAward.length === 0) return;
+        const key = reactionKey(reaction, userId);
+        const activityIds = tracksToAward.map(getXpTypeFromTrackInfo).filter(Boolean).map(trackKey => messageOperationId('reaction', key, trackKey));
+        // Without an answer the reaction is saved for later, and its receipt decides then.
+        const recorded = await getXpStore(commandConfig.db).recorded(activityIds).catch(() => new Set());
+        if (recorded.size) return;
 
         // Count eligible reactions even when an XP cooldown prevents an award.
         const displayName = member.displayName || member.user.globalName || member.user.username;
         for (const trackInfo of tracksToAward) {
             const trackKey = getXpTypeFromTrackInfo(trackInfo);
             if (!trackKey) continue;
-            await recordRawActivity(commandConfig.db, userId, guild.id, displayName, trackKey, 'reaction');
+            await recordRawActivity(commandConfig.db, userId, guild.id, displayName, trackKey, 'reaction', 1,
+                messageOperationId('reaction', key, trackKey));
         }
 
         // Calculate XP for Message REACTIONS (No length bonus XP for Reactions)
@@ -59,7 +70,9 @@ module.exports = {
             const cooldownTimer = trackInfo.cooldownOverrides?.reaction || xpSettings.reactionXp.cooldownTimer;
             if (commandConfig.onCooldown(userId, `xp_react_${trackKey}`, cooldownTimer)) continue;
             // Pass 'reaction' as the actionType
-            await processXp(userId, guild, channelId, member, xpGained, trackInfo, commandConfig, 'reaction');
+            await processXp(userId, guild, channelId, member, xpGained, trackInfo, commandConfig, 'reaction', 1,
+                messageOperationId('reaction-award', key, trackKey));
         }
+        return true;
     }
 };

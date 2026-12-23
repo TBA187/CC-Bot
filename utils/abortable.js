@@ -46,10 +46,16 @@ function abortableDelay(ms, signal) {
 }
 
 class StartupLifecycle {
-    constructor() { this.controller = new AbortController(); }
+    constructor() {
+        this.controller = new AbortController();
+        // Refuses new work while running work may still finish. stop() also cancels what is left.
+        this.stopping = false;
+    }
     get signal() { return this.controller.signal; }
-    get stopping() { return this.signal.aborted; }
-    stop() { this.controller.abort(); }
+    stop() {
+        this.stopping = true;
+        this.controller.abort();
+    }
     check() { throwIfAborted(this.signal); }
     async run(work) {
         this.check();

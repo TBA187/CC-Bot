@@ -1,16 +1,19 @@
 // Own startup, Discord readiness and shutdown for one bot instance.
 'use strict';
 
-const { REST, Routes, Events, ActivityType } = require('discord.js');
+const { REST, Routes, Events, ActivityType, Status } = require('discord.js');
 const { abortable } = require('../utils/abortable.js');
 const { buildCommandSummary } = require('../utils/commandSummary.js');
 const { CommandRegistration } = require('../utils/commandRegistration.js');
 const { replaceProcess } = require('../utils/replaceProcess.js');
+const { RetryingTask } = require('../utils/retryingTask.js');
 const { fetchSpecialTracks } = require('../utils/xpDbHelper.js');
-const { startGiveawayLoop } = require('../events/giveaways.js');
-const { settleVoiceSessions } = require('../events/levels/xpVoiceHandler.js');
+const { publishInterruptedGiveaways, startGiveawayLoop } = require('../events/giveaways.js');
 const { loadCommands, loadEvents, registerEvents } = require('./moduleLoader.js');
 const { createInteractionHandler } = require('./interactionRouter.js');
+
+const FINISH_WORK_MS = 15_000;
+const FINISH_WORK_AFTER_CRASH_MS = 5_000;
 
 class BotApplication {
     constructor(context) {
@@ -77,6 +80,7 @@ class BotApplication {
             this.console.log('[CC LOG] Establishing database connection...');
             const dbReady = await lifecycle.run(() => db.initPromise);
             if (!dbReady) this.console.warn('[CC LOG] Database unavailable at startup. DB-backed features will retry when used.');
+            await this.startupStep('bot state', () => this.botState.load());
             await this.startupStep('guild settings', () => this.guildSettings.sync());
             await this.startupStep('XP recovery data', () => xpStore.restore());
             await lifecycle.preload(() => fetchSpecialTracks(db), {
@@ -112,7 +116,7 @@ class BotApplication {
         } catch (error) {
             if (this.shutdownStarted) return;
             this.console.error('[CC LOG] 🚨 Startup Failed:', error);
-            await this.shutdown('Startup failed', 1);
+            await this.shutdown('Startup failed', 1, error);
         }
     }
 
@@ -137,10 +141,13 @@ class BotApplication {
             name: env.ACTIVITY_NAME || 'Crow Control', type: ActivityType[env.ACTIVITY_TYPE || 'Watching'] || ActivityType.Playing
         }] });
         for (const store of Object.values(this.pvpKingStores)) store.startSyncLoop();
+        void this.runningWork.track('jobs from before the start', this.savedJobs.task.start());
         notificationStore.startSyncLoop();
         this.xpStore.startSyncLoop()?.catch(error => this.console.error('[XP QUEUE] Could not start recovery:', error));
         this.guildSettings.startSyncLoop();
         startGiveawayLoop(client, commandConfig);
+        void new RetryingTask({ name: 'Completion of interrupted giveaways', signal: this.lifecycle.signal,
+            work: () => publishInterruptedGiveaways(client, commandConfig) }).start();
         this.guildApplicationMonitor.start().catch(error => this.console.error('[CC LOG] Guild Application monitor failed to start:', error));
         this.tbaForumShopMonitor.start().catch(error => this.console.error('[CC LOG] TBA PRO Forum shop monitor failed to start:', error));
         this.auctionMonitor.start().catch(error => this.console.error('[CC LOG] Auction monitor failed to start:', error));
@@ -167,20 +174,18 @@ class BotApplication {
     }
 
     async stopAndExit(signal, exitCode, crash) {
-        // XP updates are accepted only until the lifecycle stops.
-        const guild = this.client.isReady?.() && this.client.guilds?.cache.get(this.appConfig?.guildId);
-        if (guild) {
-            await abortable(settleVoiceSessions(guild, this.commandConfig), { timeoutMs: 2000, timeoutCode: 'SHUTDOWN_VOICE_XP_TIMEOUT' })
-                .catch(error => this.console.error('[CC LOG] Voice XP could not be awarded before the stop:', error));
-        }
-        this.lifecycle.stop();
         this.console.log(`[CC LOG] ${signal} received. Shutting down cleanly...`);
+        this.lifecycle.stopping = true;
+        this.botState.beginStop({ connected: Boolean(this.client.ws?.shards?.every(shard => shard.status === Status.Ready)) });
+        await this.runningWork.finish(crash ? FINISH_WORK_AFTER_CRASH_MS : FINISH_WORK_MS);
+        this.lifecycle.stop();
         // Run every cleanup even if an earlier feature throws while stopping.
         const pending = [];
         const stop = work => {
             try { pending.push(Promise.resolve(work()).catch(error => this.console.error('[CC LOG] Cleanup failed:', error))); }
             catch (error) { this.console.error('[CC LOG] Cleanup failed:', error); }
         };
+        stop(() => this.botState.stop());
         stop(() => this.commandRegistration?.stop());
         stop(() => this.runtimeHealth.stop());
         stop(() => this.client.cooldownNotifier?.stop?.());

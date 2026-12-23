@@ -6,13 +6,17 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { AuditLogEvent, Collection, Events, MessageType, SnowflakeUtil } = require('discord.js');
 const missedEvents = require('../events/missedEvents.js');
+const { catchUpLogs } = require('../features/missed-events/logs.js');
 const { catchUpMembers } = require('../features/missed-events/members.js');
 const { catchUpMessages } = require('../features/missed-events/messages.js');
+const { SavedQueue } = require('../features/missed-events/queue.js');
+const { BotState } = require('../utils/botState.js');
 const { MemberAuditHistory } = require('../utils/memberAuditHistory.js');
 const { RetryingTask } = require('../utils/retryingTask.js');
 const { messageOperationId } = require('../utils/xpStore.js');
 
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const NOW = Date.now();
 const idAt = (at, offset = 0n) => String(SnowflakeUtil.generate({ timestamp: at }) + offset);
 const settle = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)); };
@@ -27,9 +31,12 @@ function createGuild(members = []) {
     const client = Object.assign(new EventEmitter(), { user: { id: 'bot', username: 'Crow Control' },
         users: { fetch: async id => ({ id, username: `name-${id}` }) } });
     const sent = { welcome: [], log: [] };
-    const guild = { id: 'guild', client, memberCount: 0, channels: { cache: new Collection() }, audits: [] };
+    const guild = { id: 'guild', client, available: true, memberCount: 0, channels: { cache: new Collection() }, audits: [] };
     const cache = new Collection();
-    guild.members = { cache, me: { id: 'bot' }, _add: data => cache.get(data.user.id) };
+    guild.members = { cache, me: { id: 'bot' }, _add: data => cache.get(data.user.id), fetch: async id => {
+        if (!cache.has(id)) throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+        return cache.get(id);
+    } };
     guild.setMembers = list => {
         cache.clear();
         for (const { id, joinedAt = NOW - 90 * 24 * 60 * MINUTE, bot = false } of list) {
@@ -42,9 +49,13 @@ function createGuild(members = []) {
     client.rest = { get: async () => [...cache.keys()].map(id => ({ user: { id } })) };
     client.guilds = { cache: new Collection([['guild', guild]]) };
     for (const name of ['welcome', 'log']) {
-        guild.channels.cache.set(name, { id: name, isTextBased: () => true, send: async payload => { sent[name].push(payload); } });
+        guild.channels.cache.set(name, { id: name, isTextBased: () => true, permissionsFor: () => ({ has: () => false }),
+            send: async payload => { sent[name].push(payload); },
+            messages: { fetch: async () => new Collection(sent[name].map((payload, index) => [index, { author: { id: 'bot' }, content: '', components: [], ...payload }])) } });
     }
-    guild.fetchAuditLogs = async ({ type }) => ({ entries: new Collection(guild.audits.filter(entry => entry.type === type).map((entry, index) => [index, entry])) });
+    guild.fetchAuditLogs = async ({ type, after = '0', limit }) => ({ entries: new Collection(guild.audits
+        .filter(entry => (type === undefined || entry.type === type) && BigInt(entry.id ?? 1) > BigInt(after)).slice(0, limit)
+        .map((entry, index) => [index, entry]).reverse()) });
     guild.voiceStates = { cache: new Collection() };
     guild.setMembers(members);
     return { guild, client, sent };
@@ -58,6 +69,7 @@ function createConfig(client, extra = {}) {
         record: async operation => { if (!operations.some(({ id }) => id === operation.id)) operations.push(operation); }
     };
     return { client, guildId: 'guild', welcomeChannelID: 'welcome', logChannelID: 'log', memberHistory: new MemberAuditHistory(),
+        botState: new BotState({ storageMode: 'json' }), ignoredLogChannels: [], giveawayStore: { listGiveaways: async () => [] },
         guildSettingsCache: new Map([['guild', { xpEnabled: true }]]),
         db: { hasRequiredConfig: true, xpStore, query: async () => [[]] }, onCooldown: () => assert.fail('live cooldowns are not used'), ...extra };
 }
@@ -84,20 +96,35 @@ function message(guild, author, at, extra = {}) {
         guild, createdTimestamp: at, content: 'hello', attachments: new Collection(), type: MessageType.Default, ...extra };
 }
 
+function reaction(name, userIds) {
+    return { partial: false, emoji: { id: null, name }, users: { fetch: async ({ after = '', limit }) =>
+        new Collection(userIds.filter(id => id > after).slice(0, limit).map(id => [id, { id, bot: false }])) } };
+}
+
+function react(target, ...reactions) {
+    for (const entry of reactions) entry.message = target;
+    target.reactions = { cache: new Collection(reactions.map(entry => [entry.emoji.name, entry])) };
+    return target;
+}
+
+function openQueues(state = new BotState({ storageMode: 'json' })) {
+    return Object.fromEntries(['joined', 'left'].map(name => [name, new SavedQueue(state, `missed_${name}`)]));
+}
+
 const awarded = config => config.db.xpStore.operations.filter(operation => operation.kind === 'award').map(operation => operation.userId);
 const description = payload => payload.embeds[0].data.description;
 
 test('members who joined unnoticed are welcomed and logged, and departures are listed with their reason', async () => {
     const { guild, client, sent } = createGuild([{ id: 'stays' }, { id: 'left' }, { id: 'kicked' }, { id: 'banned' }]);
-    const config = createConfig(client), consoleObject = quietConsole();
-    await catchUpMembers(guild, config, { consoleObject });
+    const config = createConfig(client), consoleObject = quietConsole(), queues = openQueues();
+    await catchUpMembers(guild, config, { ...queues, consoleObject });
     assert.deepEqual([sent.welcome, sent.log], [[], []], 'the first member list announces nobody');
     assert.deepEqual(consoleObject.lines.splice(0), ['log [CC LOG] Member catch-up: nobody joined or left unnoticed.']);
 
     guild.audits = [{ type: AuditLogEvent.MemberKick, targetId: 'kicked', createdTimestamp: NOW - 5 * MINUTE, executor: { id: 'officer' } },
         { type: AuditLogEvent.MemberBanAdd, targetId: 'banned', createdTimestamp: NOW - 4 * MINUTE, executor: { id: 'leader' } }];
     guild.setMembers([{ id: 'stays' }, { id: 'new', joinedAt: NOW - 30 * MINUTE }]);
-    await catchUpMembers(guild, config, { consoleObject });
+    await catchUpMembers(guild, config, { ...queues, consoleObject });
     assert.equal(sent.welcome.length, 1);
     assert.deepEqual(sent.welcome[0].allowedMentions, { users: ['new'] });
     assert.equal(sent.log.length, 2);
@@ -107,14 +134,17 @@ test('members who joined unnoticed are welcomed and logged, and departures are l
     assert.deepEqual(['left', 'kicked', 'banned'].map(id => config.memberHistory.entry('guild', id).lastDeparture.kind), ['left', 'kicked', 'banned']);
     assert.deepEqual(consoleObject.lines, ['log [CC LOG] Member catch-up: 1 joined and 3 left while the bot received no events.']);
 
-    await catchUpMembers(guild, config, { consoleObject });
+    await catchUpMembers(guild, config, { ...queues, consoleObject });
     assert.deepEqual([sent.welcome.length, sent.log.length], [1, 2], 'a repeated catch-up announces nothing again');
 });
 
 test('announcements that fail during an outage are sent later, each once, and a missing permission stops none of the others', async () => {
     const { guild, client, sent } = createGuild([{ id: 'stays' }, { id: 'left' }]);
-    const config = createConfig(client), consoleObject = quietConsole(), open = { joined: [], left: [] };
-    const run = () => catchUpMembers(guild, config, { open, consoleObject });
+    const config = createConfig(client), consoleObject = quietConsole(), state = new BotState({ storageMode: 'json' });
+    // Each attempt can follow a restart, so it only knows what was saved.
+    const saved = () => openQueues(Object.assign(state, { entries: JSON.parse(JSON.stringify(state.entries)) }));
+    const open = () => Object.values(saved()).map(queue => queue.items.length);
+    const run = () => catchUpMembers(guild, config, { ...saved(), consoleObject });
     await run();
     guild.setMembers([{ id: 'stays' }, { id: 'first', joinedAt: NOW - 30 * MINUTE }, { id: 'second', joinedAt: NOW - 20 * MINUTE }]);
     const log = guild.channels.cache.get('log'), welcome = guild.channels.cache.get('welcome');
@@ -122,14 +152,14 @@ test('announcements that fail during an outage are sent later, each once, and a 
     const outage = async () => { throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); };
     log.send = outage;
     await assert.rejects(run(), /ECONNRESET/u);
-    assert.deepEqual([sent.welcome.length, sent.log.length, open.joined.length, open.left.length], [1, 0, 2, 1]);
+    assert.deepEqual([sent.welcome.length, sent.log.length, ...open()], [1, 0, 2, 1]);
     log.send = sendLog;
     welcome.send = outage;
     await assert.rejects(run(), /ECONNRESET/u);
-    assert.deepEqual([sent.welcome.length, sent.log.length, open.joined.length], [1, 1, 1], 'the first member is not welcomed again');
+    assert.deepEqual([sent.welcome.length, sent.log.length, ...open()], [1, 1, 1, 1], 'the first member is not welcomed again');
     welcome.send = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013, status: 403 }); };
     await run();
-    assert.deepEqual([sent.welcome.length, sent.log.length, open], [1, 3, { joined: [], left: [] }]);
+    assert.deepEqual([sent.welcome.length, sent.log.length, ...open()], [1, 3, 0, 0]);
     assert.match(description(sent.log[2]), /<@left> \(`name-left`\) left/u);
     assert.equal(config.memberHistory.entry('guild', 'left').lastDeparture.kind, 'left');
     assert.deepEqual(consoleObject.lines, ['log [CC LOG] Member catch-up: nobody joined or left unnoticed.',
@@ -140,12 +170,81 @@ test('announcements that fail during an outage are sent later, each once, and a 
     assert.deepEqual([sent.welcome.length, sent.log.length], [1, 3]);
 });
 
+test('a join that a killed bot had recorded still gets the messages that are missing', async () => {
+    const online = NOW - 3 * 60 * MINUTE;
+    const { guild, client, sent } = createGuild([{ id: 'old' }, { id: 'complete', joinedAt: online - 4 * MINUTE },
+        { id: 'unlogged', joinedAt: online - MINUTE }, { id: 'silent', joinedAt: online - 1_000 }]);
+    const config = createConfig(client), consoleObject = quietConsole();
+    config.memberHistory.seedMembers(guild.members.cache);
+    sent.welcome.push({ embeds: [{ description: '<@complete>' }] }, { content: '<@unlogged>' });
+    sent.log.push({ embeds: [{ description: '<@complete> joined' }] });
+    const run = () => catchUpMembers(guild, config, { ...openQueues(), onlineAt: online, consoleObject });
+    await run();
+    assert.deepEqual(sent.welcome.slice(2).map(payload => payload.allowedMentions), [{ users: ['silent'] }]);
+    assert.deepEqual(sent.log.slice(1).map(payload => /<@(\w+)> joined/u.exec(description(payload))[1]), ['unlogged', 'silent']);
+    assert.deepEqual(consoleObject.lines, ['log [CC LOG] Member catch-up: the last stop interrupted the messages for 2 join(s).']);
+
+    await run();
+    assert.deepEqual([sent.welcome.length, sent.log.length], [3, 3], 'nothing is announced twice');
+    for (const name of ['welcome', 'log']) {
+        sent[name].length = 0;
+        guild.channels.cache.get(name).messages.fetch = async () => { throw Object.assign(new Error('Missing Access'), { code: 50001, status: 403 }); };
+    }
+    await run();
+    assert.deepEqual([sent.welcome.length, sent.log.length], [0, 0], 'an unreadable channel never leads to a second welcome');
+});
+
+test('server changes from the audit log are listed once, without the ones of the bot itself', async () => {
+    const { guild, client, sent } = createGuild([{ id: 'amy' }]);
+    const config = createConfig(client, { ignoredLogChannels: ['secret'], ownerID: 'owner', ignoreLogPrivateChannelCreate: 1 }), consoleObject = quietConsole();
+    const start = NOW - 60 * MINUTE;
+    const audit = (minutes, action, targetId, extra = {}) => ({ id: idAt(start + minutes * MINUTE), createdTimestamp: start + minutes * MINUTE,
+        action, targetId, executorId: 'officer', executor: { id: 'officer' }, target: { name: `name-${targetId}` }, changes: [], ...extra });
+    guild.audits = [
+        audit(-5, AuditLogEvent.RoleCreate, 'before'),
+        audit(1, AuditLogEvent.ChannelCreate, 'room'),
+        audit(2, AuditLogEvent.ChannelUpdate, 'room', { changes: [{ key: 'name', old: 'room', new: 'hall' }] }),
+        audit(3, AuditLogEvent.MemberRoleUpdate, 'amy', { changes: [{ key: '$add', new: [{ id: 'member', name: 'Member' }] }] }),
+        audit(4, AuditLogEvent.MemberRoleUpdate, 'amy', { executorId: 'bot', changes: [{ key: '$add', new: [{ id: 'king', name: 'King' }] }] }),
+        audit(5, AuditLogEvent.ChannelDelete, 'secret'),
+        audit(6, AuditLogEvent.MemberKick, 'ben'),
+        audit(7, AuditLogEvent.MemberUpdate, 'amy', { changes: [{ key: 'nick', old: 'Amy', new: undefined }] }),
+        audit(8, AuditLogEvent.ChannelCreate, 'private', { executorId: 'owner', changes: [{ key: 'permission_overwrites', new: [{ id: 'guild', deny: '1024' }] }] }),
+        audit(9, AuditLogEvent.MemberBanRemove, 'cleo'),
+        audit(61, AuditLogEvent.RoleDelete, 'after')
+    ];
+    await catchUpLogs(guild, config, { since: start, until: NOW, consoleObject });
+    assert.equal(sent.log.length, 1);
+    const text = description(sent.log[0]);
+    assert.deepEqual(text.match(/^- <t:.+$/gmu).map(line => line.replace(/^- <t:\d+:t> /u, '')), [
+        '<@officer> created the channel <#room> (`name-room`)',
+        '<@officer> changed the channel <#room> (`name-room`): name `room` ➜ `hall`',
+        '<@officer> gave <@&member> to <@amy>',
+        '<@officer> changed the nickname of <@amy>: `Amy` ➜ none',
+        '<@officer> unbanned <@cleo>']);
+    assert.deepEqual(sent.log[0].allowedMentions, { parse: [] });
+    assert.deepEqual(consoleObject.lines, ['log [CC LOG] Log catch-up: 5 server change(s) found in the audit log.']);
+
+    // A long absence is split over several messages, and a failed one continues where it stopped.
+    sent.log.length = 0;
+    guild.audits = Array.from({ length: 250 }, (_, index) => audit(index / 10, AuditLogEvent.RoleCreate, `role${index}`));
+    const log = guild.channels.cache.get('log'), send = log.send, spans = [];
+    log.send = async payload => {
+        if (sent.log.length === 2 && !spans.failed) { spans.failed = true; throw new Error('read ECONNRESET'); }
+        return send(payload);
+    };
+    await assert.rejects(catchUpLogs(guild, config, { since: start - 1, until: NOW, onProgress: at => spans.push(at), consoleObject }), /ECONNRESET/u);
+    await catchUpLogs(guild, config, { since: spans.at(-1), until: NOW, consoleObject });
+    const listed = sent.log.flatMap(payload => description(payload).match(/<@&role\d+>/gu));
+    assert.deepEqual(listed, Array.from({ length: 250 }, (_, index) => `<@&role${index}>`));
+});
+
 test('many joins in one gap are summarized without pinging anyone', async () => {
     const { guild, client, sent } = createGuild([{ id: 'stays' }]);
     const config = createConfig(client);
-    await catchUpMembers(guild, config, { consoleObject: quietConsole() });
+    await catchUpMembers(guild, config, { ...openQueues(), consoleObject: quietConsole() });
     guild.setMembers([{ id: 'stays' }, ...Array.from({ length: 40 }, (_, index) => ({ id: `raid${index}`, joinedAt: NOW - MINUTE }))]);
-    await catchUpMembers(guild, config, { consoleObject: quietConsole() });
+    await catchUpMembers(guild, config, { ...openQueues(), consoleObject: quietConsole() });
     assert.deepEqual([sent.welcome.length, sent.log.length], [0, 1]);
     assert.match(description(sent.log[0]), /<@raid0>[\s\S]*…and 15 more/u);
     assert.deepEqual(sent.log[0].allowedMentions, { parse: [] });
@@ -169,7 +268,7 @@ test('missed messages earn XP once, with cooldowns that follow the time of each 
     assert.equal(sent.welcome.length, 1);
     assert.match(sent.welcome[0].content, /<@ben>/u);
     assert.deepEqual([general.requests.length, quiet.requests.length], [1, 0]);
-    assert.match(consoleObject.lines[0], /^log \[CC LOG\] Message catch-up: 4 message\(s\) in 2 channel\(s\) from .+ \(1h\) counted for XP\.$/u);
+    assert.match(consoleObject.lines[0], /^log \[CC LOG\] Message catch-up: 4 message\(s\) in 2 channel\(s\) and 0 reaction\(s\) from .+ \(1h\) counted for XP\.$/u);
 
     await catchUpMessages(guild, config, { since: start, now: NOW, consoleObject });
     assert.equal(awarded(config).length, 3);
@@ -183,23 +282,48 @@ test('missed messages earn XP once, with cooldowns that follow the time of each 
     assert.match(consoleObject.lines[2], /^error \[CC LOG\] Count of missed message \d+ failed:/u);
 });
 
-test('long channels are read page by page and nothing older than a day is counted', async () => {
+test('missed reactions earn XP once, also on messages of bots and of members who left', async () => {
+    const { guild, client } = createGuild([{ id: 'amy' }, { id: 'ben' }, { id: 'robot', bot: true }]);
+    const config = createConfig(client), consoleObject = quietConsole(), start = NOW - 60 * MINUTE;
+    const run = () => catchUpMessages(guild, config, { since: start, now: NOW, consoleObject });
+    addChannel(guild, 'general', [react(message(guild, 'robot', start + MINUTE), reaction('👍', ['amy', 'former']), reaction('🎉', ['amy', 'ben'])),
+        react(message(guild, 'former', start + 30 * MINUTE), reaction('👍', ['amy']))]);
+    const counted = () => config.db.xpStore.operations.filter(({ kind }) => kind === 'activity').map(({ userId }) => userId);
+    await run();
+    assert.deepEqual(counted(), ['amy', 'amy', 'ben', 'amy']);
+    assert.deepEqual(awarded(config), ['amy', 'ben', 'amy'], 'the second reaction of the same minute is on cooldown');
+    assert.match(consoleObject.lines[0], /: 0 message\(s\) in 0 channel\(s\) and 4 reaction\(s\) from /u);
+    await run();
+    assert.deepEqual([counted().length, awarded(config).length], [4, 3]);
+    assert.match(consoleObject.lines[1], /no uncounted messages/u);
+});
+
+test('long channels are read page by page, up to 30 days back', async () => {
     const { guild, client } = createGuild([{ id: 'amy' }]);
     const config = createConfig(client);
-    const old = message(guild, 'amy', NOW - 25 * 60 * MINUTE);
+    const old = message(guild, 'amy', NOW - 31 * DAY);
     const recent = Array.from({ length: 230 }, (_, index) => message(guild, 'amy', NOW - 300 * MINUTE + index * MINUTE));
     const channel = addChannel(guild, 'general', [old, ...recent]);
     const consoleObject = quietConsole();
-    const run = () => catchUpMessages(guild, config, { since: NOW - 72 * 60 * MINUTE, now: NOW, consoleObject });
+    const run = () => catchUpMessages(guild, config, { since: NOW - 40 * DAY, now: NOW, consoleObject });
     await run();
     assert.equal(channel.requests.length, 3);
     assert.equal(config.db.xpStore.operations.filter(operation => operation.kind === 'activity').length, 230);
     assert.equal(consoleObject.lines.length, 1);
 
-    addChannel(guild, 'raided', Array.from({ length: 1_001 }, (_, index) => message(guild, 'amy', NOW - 60 * MINUTE + index * 1_000)));
-    await run();
-    assert.equal(config.db.xpStore.operations.filter(operation => operation.kind === 'activity').length, 1_230);
-    assert.equal(consoleObject.lines.at(-1), 'log [CC LOG] Message catch-up: only the first 1000 messages were read in #raided.');
+    // A connection that breaks in between leaves a later start, so the next attempt does not read everything again.
+    const raided = addChannel(guild, 'raided', Array.from({ length: 1_050 }, (_, index) => message(guild, 'amy', NOW - 60 * MINUTE + index * 1_000)));
+    const fetch = raided.messages.fetch, progress = [];
+    raided.messages.fetch = async options => {
+        if (raided.requests.length === 8) { raided.requests.length = 0; throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); }
+        return fetch(options);
+    };
+    const continued = since => catchUpMessages(guild, config, { since, now: NOW, consoleObject, onProgress: at => progress.push(at) });
+    await assert.rejects(continued(NOW - 40 * DAY), /ECONNRESET/u);
+    assert.ok(progress.length && progress.at(-1) > NOW - 60 * MINUTE);
+    await continued(progress.at(-1));
+    assert.ok(raided.requests.length < 8, 'only the rest is read again');
+    assert.equal(config.db.xpStore.operations.filter(operation => operation.kind === 'activity').length, 1_280);
 });
 
 test('a start and every replaced session are caught up, and a failure keeps its gap for the next attempt', async t => {
@@ -221,8 +345,11 @@ test('a start and every replaced session are caught up, and a failure keeps its 
     client.emit(Events.ClientReady);
     await settle();
     assert.deepEqual(awarded(config), []);
-    assert.deepEqual(lines.lines.toSorted(), ['log [CC LOG] Member catch-up: nobody joined or left unnoticed.',
-        'log [CC LOG] Message catch-up is waiting for a connection (ETIMEDOUT); trying again in 1m.']);
+    assert.deepEqual(lines.lines.toSorted(), ['log [CC LOG] Giveaway message catch-up is waiting for a connection (ETIMEDOUT); trying again in 1m.',
+        'log [CC LOG] Log catch-up is waiting for a connection (ETIMEDOUT); trying again in 1m.',
+        'log [CC LOG] Member catch-up: nobody joined or left unnoticed.',
+        'log [CC LOG] Message catch-up is waiting for a connection (ETIMEDOUT); trying again in 1m.',
+        'log [CC LOG] Translation catch-up is waiting for a connection (ETIMEDOUT); trying again in 1m.']);
 
     // A second gap before the retry must not replace the first one.
     general.add(message(guild, 'amy', NOW - 10 * MINUTE));
@@ -235,6 +362,140 @@ test('a start and every replaced session are caught up, and a failure keeps its 
     t.mock.timers.tick(5 * MINUTE);
     await settle();
     assert.equal(general.requests.length, requests, 'the pending retry has nothing left to do');
+    assert.deepEqual(['messages', 'logs', 'translations', 'giveaways'].map(key => config.botState.get(`missed_${key}`)), [null, null, null, null]);
+});
+
+test('a bot that is killed during a catch-up continues it after the next start', async t => {
+    const start = async ({ previous, online, broken }) => {
+        const { guild, client, sent } = createGuild([{ id: 'amy' }]);
+        const controller = new AbortController();
+        const botState = Object.assign(new BotState({ storageMode: 'json' }), { entries: structuredClone(previous), previousOnlineAt: previous.online.value });
+        const config = createConfig(client, { shutdownSignal: controller.signal, botState });
+        guild.audits = [{ id: idAt(NOW - 50 * MINUTE), createdTimestamp: NOW - 50 * MINUTE, action: AuditLogEvent.RoleCreate, targetId: 'new',
+            executorId: 'officer', executor: { id: 'officer' }, changes: [] }];
+        addChannel(guild, 'general', [message(guild, 'amy', NOW - 50 * MINUTE)]);
+        if (broken) guild.channels.cache.get('general').messages.fetch = guild.fetchAuditLogs = () => new Promise(() => {});
+        missedEvents.register(client, config);
+        client.emit(Events.ClientReady);
+        botState.seen(online);
+        await settle();
+        controller.abort();
+        return { entries: structuredClone(botState.entries), sent, config };
+    };
+    const lines = quietConsole();
+    for (const level of ['log', 'error']) t.mock.method(console, level, lines[level]);
+    const killed = await start({ previous: { online: { value: NOW - 60 * MINUTE, updatedAt: 1 } }, online: NOW - 5 * MINUTE, broken: true });
+    assert.deepEqual(killed.sent.log, []);
+    assert.equal(killed.entries.missed_messages.value[0].since, NOW - 60 * MINUTE);
+    const restarted = await start({ previous: killed.entries, online: NOW });
+    assert.deepEqual(awarded(restarted.config), ['amy']);
+    assert.match(description(restarted.sent.log[0]), /<@officer> created the role <@&new>/u);
+    assert.equal(restarted.sent.log.length, 1);
+});
+
+test('a server that Discord reports as unavailable is caught up as soon as it is back, with exact voice times', async t => {
+    const { guild, client } = createGuild([{ id: 'amy' }, { id: 'ben' }]);
+    const lines = quietConsole(), controller = new AbortController();
+    t.after(() => controller.abort());
+    for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, lines[level]);
+    const session = since => ({ since, channelId: 'voice', streaming: false, selfVideo: false });
+    const entries = { online: { value: NOW - 90 * MINUTE, updatedAt: 1 }, voice: { value: { amy: session(NOW - 120 * MINUTE), ben: session(NOW - 100 * MINUTE) }, updatedAt: 1 } };
+    const start = async (saved, previousOnlineAt) => {
+        const botState = Object.assign(new BotState({ storageMode: 'json' }), { entries: structuredClone(saved), previousOnlineAt });
+        const config = createConfig(client, { shutdownSignal: controller.signal, botState });
+        missedEvents.register(client, config);
+        client.emit(Events.ClientReady);
+        botState.seen(NOW);
+        await botState.beat();
+        await settle();
+        return { botState, config };
+    };
+    const activity = ({ config }) => config.db.xpStore.operations.filter(({ kind }) => kind === 'activity')
+        .map(({ userId, actionType, statCount }) => `${userId} ${actionType} ${statCount}`).toSorted();
+
+    // The first start is killed before the server is back. Its own time online must not be paid.
+    guild.available = false;
+    guild.voiceStates.cache.set('amy', { id: 'amy', guild, member: guild.members.cache.get('amy'), channelId: 'voice' });
+    const killed = await start(entries, NOW - 90 * MINUTE);
+    client.removeAllListeners();
+    assert.deepEqual([activity(killed), lines.lines], [[], []]);
+    const next = await start(killed.botState.entries, NOW);
+    guild.available = true;
+    client.emit(Events.GuildAvailable, guild);
+    await settle();
+    assert.deepEqual(activity(next), ['amy voice 30', 'ben voice 10']);
+    assert.equal(next.botState.get('voice_interrupted'), null);
+    assert.deepEqual(Object.keys(next.botState.get('voice')), ['amy'], 'she is still in the channel, so a new session began');
+
+    // An outage of the server alone keeps the Discord session, but its events are missing too.
+    guild.available = false;
+    client.emit(Events.GuildUnavailable, guild);
+    assert.deepEqual(Object.keys(next.botState.get('voice_interrupted').sessions), ['amy']);
+    addChannel(guild, 'general', [message(guild, 'ben', Date.now() + 1)]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    guild.available = true;
+    client.emit(Events.GuildAvailable, guild);
+    await settle();
+    assert.deepEqual(activity(next), ['amy voice 30', 'ben message 1', 'ben voice 10']);
+    assert.deepEqual(Object.keys(next.botState.get('voice')), ['amy']);
+    assert.deepEqual(lines.lines.filter(line => line.startsWith('error')), []);
+});
+
+test('nothing is lost while Discord withholds the server, even if the bot restarts or loses its connection meanwhile', async t => {
+    const { guild, client } = createGuild([{ id: 'amy' }, { id: 'ben' }, { id: 'cat' }, { id: 'dan' }]);
+    const controller = new AbortController(), general = addChannel(guild, 'general', []);
+    t.after(() => controller.abort());
+    for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, () => {});
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+    const pass = minutes => t.mock.timers.tick(minutes * MINUTE);
+    const write = author => {
+        pass(5);
+        general.add(message(guild, author, Date.now()));
+        pass(5);
+    };
+    const start = async entries => {
+        const botState = Object.assign(new BotState({ storageMode: 'json' }), { entries: structuredClone(entries) });
+        botState.previousOnlineAt = botState.get('online');
+        botState.seen(Date.now());
+        const config = createConfig(client, { shutdownSignal: controller.signal, botState });
+        missedEvents.register(client, config);
+        client.emit(Events.ClientReady);
+        await settle();
+        return { botState, config };
+    };
+    // Heartbeats are answered all the time, although no events of the server arrive.
+    const beat = ({ botState }) => { botState.seen(Date.now()); return botState.beat(); };
+
+    guild.available = false;
+    const killed = await start({ online: { value: NOW - 10 * MINUTE, updatedAt: 1 } });
+    write('amy');
+    await beat(killed);
+    client.removeAllListeners();
+
+    const next = await start(killed.botState.entries);
+    write('ben');
+    client.emit('missedEvents', { since: Date.now(), until: Date.now() });
+    client.emit(Events.ShardReady, 0);
+    write('cat');
+    assert.deepEqual(awarded(next.config), []);
+    guild.available = true;
+    client.emit(Events.GuildAvailable, guild);
+    await settle();
+    assert.deepEqual(awarded(next.config), ['amy', 'ben', 'cat']);
+
+    // The same without a new session, and then the time online goes on.
+    guild.available = false;
+    client.emit(Events.GuildUnavailable, guild);
+    const lostAt = Date.now();
+    write('dan');
+    await beat(next);
+    assert.ok(next.botState.get('online') <= lostAt);
+    guild.available = true;
+    client.emit(Events.GuildAvailable, guild);
+    await settle();
+    assert.deepEqual(awarded(next.config).slice(3), ['dan']);
+    await beat(next);
+    assert.equal(next.botState.get('online'), Date.now());
 });
 
 test('a repeated task waits longer after each failure, reports unexpected ones and stops with the bot', async t => {

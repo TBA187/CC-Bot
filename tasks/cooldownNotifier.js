@@ -8,7 +8,7 @@ const { FailureStreak } = require('../utils/failureStreak.js');
 
 const COOLDOWN_CHECK_INTERVAL_MS = 60000;
 const PVP_COOLDOWN_MS = 48 * 60 * 60 * 1000;
-const MAX_MISSED_NOTIFICATION_AGE_MS = 60 * 60 * 1000;
+const MAX_MISSED_NOTIFICATION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 function getCooldownExpiryMs(row) {
     if (!row?.last_challenge) return null;
@@ -29,20 +29,22 @@ function shouldNotifyExpiredCooldown(row, nowMs = Date.now()) {
     return nowMs - expiryMs <= MAX_MISSED_NOTIFICATION_AGE_MS;
 }
 
-async function recentlyNotifiedCooldownUsers(channel, userIds, botUserId, nowMs = Date.now()) {
+// Finds the challengers who were already pinged for the given expired cooldowns.
+async function recentlyNotifiedCooldownUsers(channel, rows, botUserId) {
     const notified = new Set();
-    if (!channel?.messages?.fetch || !userIds?.length) return notified;
+    if (!channel?.messages?.fetch || !rows?.length) return notified;
     const messages = await channel.messages.fetch({ limit: 100 });
     if (!messages || typeof messages.values !== 'function') return notified;
 
     for (const message of messages.values()) {
         if (botUserId && String(message.author?.id || '') !== String(botUserId)) continue;
         const createdMs = Number(message.createdTimestamp || message.createdAt?.getTime?.());
-        if (!Number.isFinite(createdMs) || nowMs - createdMs > MAX_MISSED_NOTIFICATION_AGE_MS) continue;
+        if (!Number.isFinite(createdMs)) continue;
         const text = messageSearchText(message);
         if (!text.includes('PvP Cooldown Expired!')) continue;
-        for (const userId of userIds) {
-            if (text.includes(`<@${userId}>`)) notified.add(String(userId));
+        for (const row of rows) {
+            // A ping from before this expiry belongs to an earlier cooldown.
+            if (createdMs >= getCooldownExpiryMs(row) && text.includes(`<@${row.challenger_id}>`)) notified.add(String(row.challenger_id));
         }
     }
     return notified;
@@ -104,7 +106,7 @@ function startServerCooldownNotifier(client, config) {
             try {
                 alreadyNotified = await recentlyNotifiedCooldownUsers(
                     pvpChannel,
-                    expired.map(row => String(row.challenger_id)),
+                    expired,
                     client.user?.id
                 );
                 if (alreadyNotified.size) {

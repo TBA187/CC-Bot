@@ -9,7 +9,7 @@ function register(client, config) {
     const run = (label, work) => {
         if (stopping()) return;
         try {
-            Promise.resolve(work()).catch(error =>
+            return Promise.resolve(work()).catch(error =>
                 console.error(`[CC LOG] Translation ${label} failed:`, error));
         } catch (error) {
             console.error(`[CC LOG] Translation ${label} failed:`, error);

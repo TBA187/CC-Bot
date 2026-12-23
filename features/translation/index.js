@@ -30,6 +30,8 @@ function createTranslationFeature({ client, db, config = {}, rootPath, storageMo
         service,
         async restore() {
             await store.restore();
+            // The service read only the JSON recovery file when it was created.
+            service.hydrateRuntimeState();
         },
         start() {
             if (started) return;

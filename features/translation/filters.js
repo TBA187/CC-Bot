@@ -48,6 +48,14 @@ const _PLACEHOLDER_TOKEN_RE = new RegExp(
     'giu'
 );
 const _ANY_PLACEHOLDER_RE = /\[\[CC\p{Nd}+\]\]/gu;
+const _INTACT_PLACEHOLDER_RE = /^\[\[CC\p{Nd}+\]\]$/u;
+// Every shape a translator may leave of a placeholder, including a lost number or bracket and Cyrillic letters.
+const _PLACEHOLDER_LIKE_RE = new RegExp([
+    String.raw`[\[［【](?:\s*[\[［【])?\s*(?:cc|сс|цц)\s*[_-]?\s*(\p{Nd}+)(?:\s*[\]］】]){0,2}`,
+    String.raw`[\[［【]\s*[\[［【]\s*(?:cc|сс|цц)(?![\p{L}\p{N}_])(?:\s*[\]］】]){0,2}`,
+    String.raw`[\[［【]\s*(?:cc|сс|цц)(?:\s*[\]］】]){1,2}`,
+    String.raw`(?<![A-Za-z0-9])cc(\p{Nd}+)(?![A-Za-z0-9])(?:\s*[\]］】]){0,2}`
+].join('|'), 'giu');
 const _PRO_AMOUNT_RE = new RegExp(
     _WORD_BOUNDARY + String.raw`\p{Nd}+(?:[.,]\p{Nd}+)?[kmb]` + _WORD_BOUNDARY,
     'giu'
@@ -2263,6 +2271,60 @@ function protectDiscordTokens(text, options = {}) {
     return [protectedText, tokens];
 }
 
+// Number() reads ASCII digits only, while translators may localize them ("०"). Digits of a script are
+// ten consecutive code points, so a digit's value is the number of digits directly before it.
+function _digitValue(ch) {
+    if (ch >= '0' && ch <= '9') return Number(ch);
+    let value = 0;
+    while (value < 9 && _DIGIT_CHAR_RE.test(String.fromCodePoint(ch.codePointAt(0) - value - 1))) value += 1;
+    return value;
+}
+
+// Rewrites placeholders that a translator damaged, and adds back the ones it dropped. A placeholder
+// without a usable number gets its token back only when no other token could belong there. Otherwise it
+// becomes "…", because guessing could swap two members or items. Tokens the translation no longer shows,
+// such as a channel link or an item name, follow at the end. sourceText is the masked text that was
+// translated; when the member typed something that looks like a placeholder, nothing is changed.
+function repairPlaceholders(translatedText, tokens, sourceText) {
+    const text = String(translatedText || '');
+    if (!tokens.length || !text.trim()) return text;
+    for (const [match] of String(sourceText || '').matchAll(_PLACEHOLDER_LIKE_RE)) {
+        if (!_INTACT_PLACEHOLDER_RE.test(match)) return text;
+    }
+    const found = new Set();
+    const pieces = [];
+    let cursor = 0;
+    let unnumbered = 0;
+    for (const match of text.matchAll(_PLACEHOLDER_LIKE_RE)) {
+        const digits = match[1] ?? match[2];
+        const index = digits ? Number([...digits].map(_digitValue).join('')) : tokens.length;
+        pieces.push(text.slice(cursor, match.index), index < tokens.length ? index : null);
+        cursor = match.index + match[0].length;
+        if (index < tokens.length) found.add(index);
+        else unnumbered += 1;
+    }
+
+    const missing = [...tokens.keys()].filter(index => !found.has(index));
+    const clear = new Set(tokens).size === 1
+        || (new Set(missing.map(index => tokens[index])).size === 1 && unnumbered <= missing.length);
+    const remaining = missing.values();
+    const shown = new Set();
+    const repaired = pieces.map(piece => {
+        if (typeof piece === 'string') return piece;
+        if (piece === null && !clear) return '…';
+        const index = piece ?? remaining.next().value ?? 0;
+        shown.add(tokens[index]);
+        return `[[CC${index}]]`;
+    }).join('') + text.slice(cursor);
+    const lost = [];
+    for (const index of missing) {
+        if (shown.has(tokens[index])) continue;
+        shown.add(tokens[index]);
+        lost.push(`[[CC${index}]]`);
+    }
+    return lost.length ? `${repaired.trimEnd()} ${lost.join(' ')}` : repaired;
+}
+
 function restoreDiscordTokens(text, tokens, options = {}) {
     const requiredIndices = options.requiredIndices ?? null;
     const rawText = String(text || '');
@@ -2485,6 +2547,7 @@ module.exports = {
     detectSensitiveTypes,
     detachEdgeDiscordTokens,
     protectDiscordTokens,
+    repairPlaceholders,
     restoreDiscordTokens,
     neutralizeBroadcastMentions,
     stripNonTranslatableSegments,

@@ -338,7 +338,7 @@ test('Less Chatter skips chat replies in any language before the rate limit for 
 
 test('the short message check trusts short messages only in the rule languages', async t => {
     const detected = {
-        'Come in now': 'en', 'Ven ahora': 'es', 'Gud stuff': 'da', 'Vent lidt': 'da',
+        'Come in now': 'en', 'Ven ahora': 'es', 'Gud stuff': 'da', 'Vent her': 'da', 'Vent lidt': 'da',
         'Jeg kommer om lidt, vent venligst': 'da'
     };
     const { store, provider, service, channel } = setup(t);
@@ -359,18 +359,129 @@ test('the short message check trusts short messages only in the rule languages',
     // Short English still reaches the Spanish side, and short Spanish the English side.
     assert.ok(replies['Come in now'].includes('[ES] Come in now'));
     assert.ok(replies['Ven ahora'].includes('[EN] Ven ahora'));
-    // A short message detected as a third language is a misdetection; a long one is not.
-    assert.deepEqual([replies['Gud stuff'], replies['Vent lidt']], [null, null]);
+    // A short message detected as a third language is a misdetection, unless one of its words belongs to
+    // that language; a long one is not.
+    assert.deepEqual([replies['Gud stuff'], replies['Vent her']], [null, null]);
+    assert.ok(replies['Vent lidt'].includes('[EN] Vent lidt'));
     assert.ok(replies['Jeg kommer om lidt, vent venligst'].includes('[EN] Jeg kommer om lidt, vent venligst'));
 
     await store.upsertRule({ targetType: 'channel', targetId: channel.id, targetLanguage: 'en',
         counterpartLanguage: 'es', sensitivity: 'less_chatter' });
-    const unfiltered = message(97, channel, 100, 'Vent lidt');
+    const unfiltered = message(97, channel, 100, 'Vent her');
     await service.handleMessage(unfiltered);
     assert.equal(unfiltered.replies.length, 1);
 
     const manual = await service.translateTextWithProtection('Yeah!', { targetLanguage: 'es' });
     assert.equal(manual.text, '[ES] Yeah!');
+});
+
+test('the short message check keeps real Hindi and restores the channel link', async t => {
+    const guesses = {
+        '[[CC0]] ka kya kare': ['What to do with [[CC]]', 'hi'], 'kitna hai': ['how much is it', 'hi'],
+        Kardo: ['Cardo', 'it'], cardo: ['thistle', 'es'], 'z cystal guide?': ['With Cystal Guide?', 'pl']
+    };
+    const { store, provider, service, channel } = setup(t);
+    provider.behavior = text => guesses[text];
+    const repliesFor = async firstId => {
+        const found = {};
+        let id = firstId;
+        for (const text of ['<#999> ka kya kare', 'kitna hai', 'Kardo', 'cardo', 'z cystal guide?']) {
+            const msg = message(id++, channel, 100, text);
+            await service.handleMessage(msg);
+            found[text] = msg.replies.length ? description(msg) : null;
+        }
+        return found;
+    };
+    const rule = { targetType: 'channel', targetId: channel.id, targetLanguage: 'auto', bidirectional: false,
+        sensitivity: 'less_chatter', minLetters: 5, typoTolerance: true };
+    await store.upsertRule({ ...rule, shortCheckLetters: 15 });
+    const checked = await repliesFor(150);
+    assert.ok(checked['<#999> ka kya kare'].includes('What to do with <#999>'));
+    assert.ok(checked['kitna hai'].includes('how much is it'));
+    assert.deepEqual([checked.Kardo, checked.cardo, checked['z cystal guide?']], [null, null, null]);
+
+    // With the check off, the same rule still translates everything it is given.
+    await store.upsertRule(rule);
+    assert.ok(Object.values(await repliesFor(160)).every(Boolean));
+});
+
+test('the short message check ignores the learned language of one-way rules', async t => {
+    for (const [bidirectional, expectedReplies] of [[false, 0], [true, 1]]) {
+        const { store, provider, service, channel } = setup(t);
+        provider.behavior = (text, targetLanguage) => [`[${targetLanguage.toUpperCase()}] ${text}`, 'pl'];
+        await store.upsertRule({ targetType: 'channel', targetId: channel.id, targetLanguage: 'auto',
+            bidirectional, shortCheckLetters: 15 });
+        await service.handleMessage(message(170, channel, 100, 'Dorno crystal guide na staff vault'));
+        assert.equal(service.learnedChannelLanguages.get(channel.id), 'pl');
+        const short = message(171, channel, 100, 'z cystal guide?');
+        await service.handleMessage(short);
+        assert.equal(short.replies.length, expectedReplies, String(bidirectional));
+    }
+});
+
+test('a short misdetection never replaces a learned reply language', async t => {
+    const spanish = 'Necesito ayuda con mi pedido por favor';
+    const english = 'Please send the payment when you are ready';
+    const guesses = { [spanish]: 'es', 'z cystal guide?': 'pl', 'wie viel': 'de', 'Merhaba, siparişim nerede': 'tr' };
+    for (const targetType of ['channel', 'user', 'role']) {
+        const { store, provider, service, channel } = setup(t);
+        provider.behavior = (text, targetLanguage) => [`[${targetLanguage.toUpperCase()}] ${text}`, guesses[text] ?? 'en'];
+        await store.upsertRule({ targetType, targetId: { channel: channel.id, user: '100', role: '300' }[targetType],
+            channelId: targetType === 'channel' ? null : channel.id, targetLanguage: 'auto', bidirectional: true });
+        const replyLanguageAfter = async (id, text) => {
+            await service.handleMessage(message(id, channel, 100, text, ['300']));
+            const answer = message(id + 1, channel, 200, english);
+            await service.handleMessage(answer);
+            return description(answer).match(/\[([A-Z]{2})\]/)[1];
+        };
+        // The first detection counts; a short guess does not change it, a known word or longer text does.
+        assert.equal(await replyLanguageAfter(700, spanish), 'ES', targetType);
+        assert.equal(await replyLanguageAfter(710, 'z cystal guide?'), 'ES', targetType);
+        assert.equal(await replyLanguageAfter(720, 'wie viel'), 'DE', targetType);
+        assert.equal(await replyLanguageAfter(730, 'Merhaba, siparişim nerede'), 'TR', targetType);
+    }
+});
+
+test('a usual language is saved when it changes and survives a restart', async t => {
+    const spanish = 'Necesito ayuda con mi pedido de anoche por favor';
+    const english = 'I will send the payment after the trade';
+    const { store, provider, service, channel } = setup(t);
+    provider.behavior = (text, targetLanguage) => [`[${targetLanguage.toUpperCase()}] ${text}`, 'es'];
+    await store.upsertRule({ targetType: 'channel', targetId: channel.id, targetLanguage: 'auto', shortCheckLetters: 15 });
+    const save = t.mock.method(store, 'saveSpeakerLanguage');
+    for (let id = 180; id < 185; id += 1) {
+        await service.handleMessage(message(id, channel, 100, `${spanish} ${id}`));
+    }
+    assert.deepEqual(save.mock.calls.map(call => call.arguments), [['100', 'es']]);
+
+    const reloaded = new TranslationStore({ db: null, filePath: store.filePath, storageMode: 'json',
+        maxSpeakerLanguages: 2, logger: { log() {}, warn() {} } });
+    const restarted = new TranslationService({ client: service.client, store: reloaded, router: service.router,
+        settings: service.settings, guildId: '1' });
+    assert.equal(restarted.speakerLanguage('100'), 'es');
+    // Newer messages still outweigh the saved language, and an unclear one is forgotten.
+    const saved = () => reloaded.getRuntimeChannelState().speaker_languages;
+    for (let count = 0; count < 2; count += 1) await restarted.recordSpeakerLanguage('100', 'en', english);
+    assert.equal(restarted.speakerLanguage('100'), null);
+    assert.deepEqual(saved(), {});
+    for (let count = 0; count < 4; count += 1) await restarted.recordSpeakerLanguage('100', 'en', english);
+    assert.deepEqual(saved(), { 100: 'en' });
+
+    // A failed save never costs the translation.
+    save.mock.mockImplementation(async () => { throw new Error('disk full'); });
+    const log = t.mock.method(console, 'log', () => {});
+    service.speakerLanguages.clear();
+    for (let id = 190; id < 193; id += 1) {
+        const msg = message(id, channel, 100, `${spanish} ${id}`);
+        await service.handleMessage(msg);
+        assert.equal(msg.replies.length, 1);
+    }
+    assert.match(log.mock.calls[0].arguments[0], /Failed to save the usual language of member 100: disk full/);
+
+    await reloaded.saveSpeakerLanguage('111111111111111111', 'de');
+    await reloaded.saveSpeakerLanguage('222222222222222222', 'de');
+    assert.deepEqual(saved(), { '111111111111111111': 'de', '222222222222222222': 'de' });
+    assert.deepEqual(reloaded.state.pending_mysql_state['learned:speaker:100'], { action: 'delete' });
 });
 
 test('the short message check compares medium messages with the member\'s usual language', async t => {

@@ -10,6 +10,7 @@ const {
     compatibleLanguageScript,
     cousinLanguageGroup,
     detectLanguageHint,
+    hasKnownWord,
     hasLanguageSignal,
     languageChoices,
     languageLabel,
@@ -92,6 +93,26 @@ test('script compatibility and language hints recognize representative text', ()
     assert.equal(hint.code, 'es');
     assert.equal(detectLanguageHint('こんにちは').code, 'ja');
     assert.equal(detectLanguageHint(''), null);
+});
+
+test('known words identify a language only when they are not English', () => {
+    for (const [text, language] of [
+        ['ka kya kare', 'hi'], ['Kitna hai?', 'hi'], ['kitna hai', 'ur'], ['wie viel', 'de'],
+        ['cuanto cuesta', 'es'], ['vent lidt', 'da'], ['vent lidt', 'no'], ['quanto custa', 'pt'],
+        ['combien ?', 'fr'], ['hoeveel kost dit', 'nl'], ['ile kosztuje', 'pl'], ['berapa harga', 'id']
+    ]) {
+        assert.equal(hasKnownWord(text, language), true, text);
+    }
+    for (const [text, language] of [
+        ['Kardo', 'it'], ['cardo', 'es'], ['z cystal guide?', 'pl'], ['mons', 'fr'], ['Kardo', 'hi'],
+        ['main acc', 'hi'], ['die now', 'de'], ['van dat', 'nl'], ['pour it', 'fr'], ['send it', 'en'],
+        ['kitna hai', 'es'], ['mana potion', 'id'], ['john cena', 'pl'], ['', 'hi']
+    ]) {
+        assert.equal(hasKnownWord(text, language), false, text);
+    }
+    // The Latin-letter Hindi list stays out of the general language hints.
+    assert.equal(detectLanguageHint('ka kya kare'), null);
+    assert.equal(hasLanguageSignal('ka kya kare', 'hi'), false);
 });
 
 test('language lists accept languages only providers report', () => {

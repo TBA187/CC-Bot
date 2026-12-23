@@ -17,6 +17,7 @@ const {
     matchesCredentialPromptReply,
     neutralizeBroadcastMentions,
     protectDiscordTokens,
+    repairPlaceholders,
     restoreDiscordTokens,
     safeAllowedMentions,
     sameEffectiveText,
@@ -31,6 +32,52 @@ test('Discord tokens survive protection and restore unchanged', () => {
     assert.match(protectedText, /\[\[CC1\]\]/);
     assert.doesNotMatch(protectedText, /123456789012345678/);
     assert.equal(restoreDiscordTokens(protectedText, tokens), original);
+});
+
+test('damaged placeholders are repaired or removed but never posted', () => {
+    const channel = '<#11>';
+    const member = '<@22>';
+    const source = '[[CC0]] ka kya kare';
+    for (const damaged of [
+        'What to do with [[CC]]', 'What to do with [[ CC ]]', 'What to do with [CC]', 'What to do with [[CC0',
+        'What to do with CC0', 'What to do with CC0]]', 'What to do with [[ЦЦ0]]', 'What to do with [[CC7]]',
+        'What to do with [[CC 0]', 'What to do with [[CC०]]'
+    ]) {
+        const repaired = repairPlaceholders(damaged, [channel], source);
+        assert.equal(restoreDiscordTokens(repaired, [channel]), 'What to do with <#11>', damaged);
+    }
+    assert.equal(repairPlaceholders('Ask [[CC in chat', [channel], source), 'Ask [[CC0]] in chat');
+
+    // With two tokens, only the one that is missing can belong to the placeholder.
+    const pair = '[[CC0]] me [[CC1]] ko bulao';
+    assert.equal(repairPlaceholders('Call [[CC1]] in [[CC]]', [channel, member], pair), 'Call [[CC1]] in [[CC0]]');
+    assert.equal(repairPlaceholders('Call [[CC१]] in [[CC०]]', [channel, member], pair), 'Call [[CC1]] in [[CC0]]');
+    // Word order can change, so two lost numbers are not guessed; both tokens still reach the reader.
+    assert.equal(repairPlaceholders('Call [[CC]] in [[CC]]', [channel, member], pair), 'Call … in … [[CC0]] [[CC1]]');
+    assert.equal(repairPlaceholders('[[CC0]] and [[CC1]] [[CC]]', [channel, member], pair), '[[CC0]] and [[CC1]] …');
+    const secrets = ['||Secret123||', '||482910||'];
+    assert.equal(restoreDiscordTokens(
+        repairPlaceholders('Password [[CC]] and code [[CC]]', secrets, '[[CC0]] y [[CC1]]'),
+        secrets, { requiredIndices: new Set([0, 1]) }
+    ), 'Password … and code … ||Secret123|| ||482910||');
+
+    // A link or item the translator dropped follows at the end once; nothing is added to an empty result.
+    const item = 'Garchomp';
+    const trade = '[[CC0]] ke liye [[CC1]] aur [[CC2]]';
+    assert.equal(repairPlaceholders('How much is it?', [item], '[[CC0]] kitna hai'), 'How much is it? [[CC0]]');
+    assert.equal(repairPlaceholders('For [[CC1]]', [item, member, item], trade), 'For [[CC1]] [[CC0]]');
+    assert.equal(repairPlaceholders('For [[CC2]]', [item, member, item], trade), 'For [[CC2]] [[CC1]]');
+    assert.equal(repairPlaceholders(' ', [item], '[[CC0]] kitna hai'), ' ');
+
+    // Intact text, text without tokens, and look-alikes the member typed stay as they are.
+    for (const [text, tokens, original] of [
+        ['Call [[CC1]] in [[CC0]]', [channel, member], pair],
+        ['It shows [[CC]]', [], 'Muestra [[CC]]'],
+        ['[[CC0]] shows [[CC]] and cc0', [channel], '[[CC0]] muestra [[CC]] y cc0'],
+        ['[[CC0]] needs cc and [CCTV]', [channel], '[[CC0]] necesita cc y cámara']
+    ]) {
+        assert.equal(repairPlaceholders(text, tokens, original), text);
+    }
 });
 
 test('credential types are detected in plain and masked text', () => {

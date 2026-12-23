@@ -441,6 +441,38 @@ test('pruning removes rules for channels deleted while the bot was offline', asy
     assert.deepEqual(deleted, ['500']);
 });
 
+test('restoring the feature hands languages saved in MySQL to the service', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-translation-'));
+    const stateRows = [
+        { state_key: 'learned:channel:500', channel_id: '500', state_value: '{"lang": "es"}' },
+        { state_key: 'learned:speaker:111111111111111111', channel_id: null, state_value: { lang: 'hi' } }
+    ];
+    const connection = {
+        query: async sql => [String(sql).includes('FROM cc_translation_state') && String(sql).startsWith('SELECT') ? stateRows : []],
+        release() {}
+    };
+    const quiet = { log() {}, warn() {}, error() {} };
+    const feature = createTranslationFeature({
+        client: { guilds: { cache: new Map() }, channels: { fetch: async () => null } },
+        db: { query: connection.query, getConnection: async () => connection },
+        config: { guildId: '100' },
+        rootPath: directory,
+        storageMode: 'auto',
+        processObject: { env: {} },
+        consoleObject: quiet
+    });
+    try {
+        assert.equal(feature.service.speakerLanguage('111111111111111111'), null);
+        await feature.restore();
+        assert.equal(feature.store.backendName(), 'mysql');
+        assert.equal(feature.service.speakerLanguage('111111111111111111'), 'hi');
+        assert.equal(feature.service.learnedChannelLanguages.get('500'), 'es');
+    } finally {
+        await feature.stop();
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
+
 test('starting the feature prunes channels deleted while offline', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-translation-'));
     const logs = [];

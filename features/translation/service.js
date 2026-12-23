@@ -9,6 +9,7 @@ const {
     compatibleLanguageScript,
     cousinLanguageGroup,
     detectLanguageHint,
+    hasKnownWord,
     hasLanguageSignal,
     languageLabel,
     matchesIgnoredLanguage,
@@ -54,10 +55,12 @@ const {
     neutralizeBroadcastMentions,
     pairSecretStrength,
     protectDiscordTokens,
+    repairPlaceholders,
     restoreDiscordTokens,
     safeAllowedMentions,
     sameEffectiveText,
-    shouldSkipTranslation
+    shouldSkipTranslation,
+    stripNonTranslatableSegments
 } = require('./filters.js');
 const {
     SENSITIVE_NOTICE_COLOR,
@@ -747,18 +750,12 @@ class TranslationService {
         if (typeof loader !== 'function') return;
         const runtime = loader.call(this.store);
         if (!runtime || typeof runtime !== 'object') return;
-        for (const [channelId, lang] of Object.entries(runtime.channel_languages || {})) {
-            this.learnedChannelLanguages.set(String(channelId), String(lang));
-        }
-        for (const [userId, lang] of Object.entries(runtime.user_languages || {})) {
-            this.learnedUserLanguages.set(String(userId), String(lang));
-        }
-        for (const [pair, lang] of Object.entries(runtime.user_channel_languages || {})) {
-            this.learnedUserChannelLanguages.set(String(pair), String(lang));
-        }
-        for (const [pair, lang] of Object.entries(runtime.role_languages || {})) {
-            this.learnedRoleLanguages.set(String(pair), String(lang));
-        }
+        this.learnedChannelLanguages = new Map(Object.entries(runtime.channel_languages || {}));
+        this.learnedUserLanguages = new Map(Object.entries(runtime.user_languages || {}));
+        this.learnedUserChannelLanguages = new Map(Object.entries(runtime.user_channel_languages || {}));
+        this.learnedRoleLanguages = new Map(Object.entries(runtime.role_languages || {}));
+        this.speakerLanguages = new Map(Object.entries(runtime.speaker_languages || {})
+            .map(([userId, lang]) => [userId, Array(SPEAKER_LANGUAGE_MIN_SAMPLES).fill(lang)]));
     }
 
     get glossary() {
@@ -1099,13 +1096,28 @@ class TranslationService {
         this.speakerLanguages.set(uid, history);
     }
 
+    // Remembers a detected language, and saves the member's usual language when it changed.
+    async recordSpeakerLanguage(userId, language, text) {
+        const previous = this.speakerLanguage(userId);
+        this.rememberSpeakerLanguage(userId, language, text);
+        const current = this.speakerLanguage(userId);
+        if (current === previous || typeof this.store?.saveSpeakerLanguage !== 'function') return;
+        try {
+            await this.store.saveSpeakerLanguage(userId, current);
+        } catch (error) {
+            console.log(`[TRANSLATION] Failed to save the usual language of member ${userId}: ${error?.message ?? error}`);
+        }
+    }
+
     filterViewOf(text, { builtin = true, skipWords = [], typos = false } = {}) {
         const [protectedText, tokens] = protectDiscordTokens(text);
         return lessChatterView(protectGlossaryTerms(protectedText, tokens, this.glossary, { typos }),
             { builtin, skipWords, typos });
     }
 
-    // Languages a rule translates between, with the language learned for an Auto-Detect rule.
+    // Languages a rule translates between, with the one a two-way Auto-Detect rule learned. A one-way rule
+    // never translates into its learned language, and one wrong detection is enough to change that
+    // language, so it does not count there.
     ruleLanguages(rule, channelId) {
         const languages = new Set();
         for (const code of [
@@ -1114,7 +1126,8 @@ class TranslationService {
         ]) {
             if (code) languages.add(code);
         }
-        if (rule.target_language === AUTO_LANGUAGE_CODE && channelId !== null && channelId !== undefined) {
+        if (rule.target_language === AUTO_LANGUAGE_CODE && rule.bidirectional !== false
+            && channelId !== null && channelId !== undefined) {
             let learned;
             if (rule.target_type === 'channel') learned = this.learnedChannelLanguages.get(String(channelId));
             else if (rule.target_type === 'user') learned = this.learnedUserLanguage(rule.target_id, channelId);
@@ -1164,7 +1177,20 @@ class TranslationService {
         return new Set();
     }
 
-    async recordLearnedLanguages({ channelId, context, author, results }) {
+    // Whether the text is long or distinctive enough for its detected language to be reliable.
+    identifiesLanguage(text, language) {
+        const view = this.filterViewOf(text);
+        return view.distinctiveLetters
+            || view.contentLetters >= SPEAKER_LANGUAGE_MIN_LETTERS
+            || hasKnownWord(stripNonTranslatableSegments(text), language);
+    }
+
+    // Remembers the author's detected language for two-way Auto-Detect replies. A short text that could be
+    // a misdetection may set the first language, but never replaces a learned one: replies would go out in
+    // the wrong language until the next longer message.
+    async recordLearnedLanguages({ channelId, context, author, results, text }) {
+        const replaces = (previous, source) => !previous || sameLanguageFamily(previous, source)
+            || this.identifiesLanguage(text, source);
         const authorRoleIds = this.roleIdsOf(author);
         let channelUpdate = null;
         const userUpdates = [];
@@ -1175,8 +1201,8 @@ class TranslationService {
             const channelRule = context.channelRule ?? null;
             if (channelRule !== null && channelRule.target_language === AUTO_LANGUAGE_CODE) {
                 const counterpart = normalizeLanguageCode(channelRule.counterpart_language) || this.defaultLanguage;
-                if (!sameLanguageFamily(source, counterpart)
-                    && this.learnedChannelLanguages.get(String(channelId)) !== source) {
+                const previous = this.learnedChannelLanguages.get(String(channelId));
+                if (!sameLanguageFamily(source, counterpart) && previous !== source && replaces(previous, source)) {
                     this.learnedChannelLanguages.set(String(channelId), source);
                     channelUpdate = [String(channelId), source];
                 }
@@ -1189,6 +1215,7 @@ class TranslationService {
                 const scopedKey = `${String(channelId)}:${userId}`;
                 const prevScoped = this.learnedUserChannelLanguages.get(scopedKey);
                 const prevGlobal = this.learnedUserLanguages.get(userId);
+                if (!replaces(prevScoped || prevGlobal, source)) continue;
                 this.learnedUserChannelLanguages.set(scopedKey, source);
                 if (!this.learnedUserLanguages.has(userId) && this.learnedUserLanguages.size >= MAX_LEARNED_USER_LANGUAGES) {
                     const oldest = this.learnedUserLanguages.keys().next().value;
@@ -1203,7 +1230,8 @@ class TranslationService {
                 const counterpart = normalizeLanguageCode(rule.counterpart_language) || this.defaultLanguage;
                 if (sameLanguageFamily(source, counterpart)) continue;
                 const key = `${String(channelId)}:${roleId}`;
-                if (this.learnedRoleLanguages.get(key) === source) continue;
+                const previous = this.learnedRoleLanguages.get(key);
+                if (previous === source || !replaces(previous, source)) continue;
                 this.learnedRoleLanguages.set(key, source);
                 roleUpdates.push([String(channelId), roleId, source]);
             }
@@ -1429,7 +1457,8 @@ class TranslationService {
                 channelId: channel.id,
                 context,
                 author: resolvedAuthor,
-                results
+                results,
+                text: combinedText
             });
         }
         return results;
@@ -1730,12 +1759,13 @@ class TranslationService {
                 + `not ${languageLabel(requiredSourceLanguage)}`);
             return null;
         }
-        if (sameEffectiveText(protectedText, result.text)) {
+        const translatedText = repairPlaceholders(result.text, tokens, protectedText);
+        if (sameEffectiveText(protectedText, translatedText)) {
             skip('the translation matched the original text');
             return null;
         }
         const restoredCore = restoreDiscordTokens(
-            result.text,
+            translatedText,
             tokens,
             credentialIndices.size ? { requiredIndices: credentialIndices } : {}
         );
@@ -1778,7 +1808,8 @@ class TranslationService {
             if (item.ignoredSources.some(code => matchesIgnoredLanguage(detected, code))) {
                 reason = `${languageLabel(detected)} is ignored by the rule`;
             } else if (item.plausibleSources.length
-                && !item.plausibleSources.some(code => cousinLanguageGroup(detected, code))) {
+                && !item.plausibleSources.some(code => cousinLanguageGroup(detected, code))
+                && !hasKnownWord(stripNonTranslatableSegments(rawContent), detected)) {
                 detectionTrusted = false;
                 reason = `the message is too short to trust its detected language, ${languageLabel(detected)}`;
             } else {
@@ -1877,7 +1908,7 @@ class TranslationService {
             }
         }
         if (speakerId !== null && detectionTrusted && detectedMessageLanguage) {
-            this.rememberSpeakerLanguage(speakerId, detectedMessageLanguage, rawContent);
+            await this.recordSpeakerLanguage(speakerId, detectedMessageLanguage, rawContent);
         }
         return results;
     }
@@ -2431,7 +2462,7 @@ class TranslationService {
             this.logNotTranslated(message, 'it already appears to be in every language the rules need');
             const hint = detectLanguageHint(maskedCleanText);
             if (hint !== null && hint.confidence >= 0.78) {
-                this.rememberSpeakerLanguage(message.author.id, hint.code, combinedText);
+                await this.recordSpeakerLanguage(message.author.id, hint.code, combinedText);
             }
             return;
         }
@@ -2466,7 +2497,8 @@ class TranslationService {
             channelId: channelKey,
             context,
             author: messageMember(message),
-            results
+            results,
+            text: combinedText
         });
         const now = this.monotonic();
         const newSources = batch.slice(0, -1)
@@ -2699,7 +2731,8 @@ class TranslationService {
                 channelId,
                 context,
                 author: messageMember(after),
-                results
+                results,
+                text: afterText
             });
             const previousContent = source.content;
             const previousResults = source.results;

@@ -13,6 +13,7 @@ const MAX_DAILY_USAGE_DAYS = 60;
 const MAX_MONTHLY_USAGE_MONTHS = 18;
 const MYSQL_CACHE_RETENTION_DAYS = 90;
 const MAX_LEARNED_USER_ENTRIES = 500;
+const MAX_SPEAKER_LANGUAGES = 5000;
 const MAX_QUOTA_ALERTS = 200;
 const CACHE_HIT_FLUSH_COUNT = 10;
 const CACHE_HIT_FLUSH_MS = 30_000;
@@ -38,7 +39,7 @@ const RULE_COLUMN_KEYS = new Set(['rule_key', 'target_type', 'target_id', 'targe
 const EDITABLE_RULE_FIELDS = ['target_language', 'counterpart_language', 'bidirectional',
     'translate_other_languages', 'provider_mode', 'sensitivity', 'min_letters', 'short_check_letters',
     'ignored_languages', 'skip_words', 'profanity_filter', 'typo_tolerance', 'paused'];
-const LEARNED_BUCKETS = ['channel', 'user', 'user_channel', 'role_channel'];
+const LEARNED_BUCKETS = ['channel', 'user', 'user_channel', 'role_channel', 'speaker'];
 const JSON_OBJECT_KEYS = ['rules', 'usage', 'cooldowns', 'quota_alerts', 'learned',
     'cache', 'pending_mysql_rules', 'pending_mysql_state', 'pending_mysql_usage', 'pending_mysql_cache'];
 const HORIZONTAL_SPACE_PATTERN = /[ \t]+/gu;
@@ -254,7 +255,7 @@ function makeCacheKey(sourceLang, targetLang, text, { providerScope = null } = {
 }
 
 function emptyLearned() {
-    return { channel: {}, user: {}, user_channel: {}, role_channel: {} };
+    return { channel: {}, user: {}, user_channel: {}, role_channel: {}, speaker: {} };
 }
 
 function emptyState() {
@@ -281,7 +282,8 @@ class TranslationStore {
         guildId = null,
         signal = null,
         logger = console,
-        syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS
+        syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS,
+        maxSpeakerLanguages = MAX_SPEAKER_LANGUAGES
     } = {}) {
         const mode = String(storageMode || 'auto').toLowerCase();
         this.storageMode = ['auto', 'mysql', 'json'].includes(mode) ? mode : 'auto';
@@ -291,6 +293,7 @@ class TranslationStore {
         this.signal = signal;
         this.logger = logger;
         this.syncIntervalMs = syncIntervalMs;
+        this.maxSpeakerLanguages = maxSpeakerLanguages;
         this.stopped = false;
         this.restored = false;
         this.mysqlAvailable = null;
@@ -533,6 +536,10 @@ class TranslationStore {
                 const pair = stateKey.slice('learned:role_channel:'.length);
                 const lang = String(payload.lang || '');
                 if (pair.includes(':') && lang) learned.role_channel[pair] = lang;
+            } else if (stateKey.startsWith('learned:speaker:')) {
+                const userId = stateKey.slice('learned:speaker:'.length);
+                const lang = String(payload.lang || '');
+                if (userId && lang) learned.speaker[userId] = lang;
             }
         }
         this.state.quota_alerts = alerts;
@@ -1088,7 +1095,9 @@ class TranslationStore {
             channel_languages: channelLanguages,
             user_languages: userLanguages,
             user_channel_languages: userChannelLanguages,
-            role_languages: roleLanguages
+            role_languages: roleLanguages,
+            speaker_languages: Object.fromEntries(
+                Object.entries(learned.speaker).filter(([userId]) => DIGITS_PATTERN.test(userId)))
         };
     }
 
@@ -1158,6 +1167,29 @@ class TranslationStore {
 
         if (!changed) return false;
         this.pruneLocal();
+        await this.trySyncMysql();
+        this.saveJson();
+        return true;
+    }
+
+    // Persist a member's usual language, or forget it when language is null; returns whether storage changed.
+    async saveSpeakerLanguage(userId, language) {
+        const uid = toId(userId);
+        const speakers = this.state.learned.speaker;
+        if ((speakers[uid] ?? null) === language) return false;
+        const pending = this.state.pending_mysql_state;
+        delete speakers[uid];
+        if (language) {
+            speakers[uid] = language;
+            pending[`learned:speaker:${uid}`] = { action: 'upsert', channel_id: null, value: { lang: language } };
+        } else {
+            pending[`learned:speaker:${uid}`] = { action: 'delete' };
+        }
+        const members = Object.keys(speakers);
+        for (const oldest of members.slice(0, Math.max(0, members.length - this.maxSpeakerLanguages))) {
+            delete speakers[oldest];
+            pending[`learned:speaker:${oldest}`] = { action: 'delete' };
+        }
         await this.trySyncMysql();
         this.saveJson();
         return true;

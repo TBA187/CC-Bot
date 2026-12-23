@@ -158,7 +158,7 @@ const slashData = new SlashCommandBuilder()
             .setMaxValue(MAX_FILTER_LETTERS))
         .addIntegerOption(option => option
             .setName('short_check')
-            .setDescription('Below this many letters, translate only the rule\'s or member\'s usual languages (default: off).')
+            .setDescription('Below this many letters, skip messages whose language is only a guess. Try 15 (default: off).')
             .setMinValue(0)
             .setMaxValue(MAX_FILTER_LETTERS))
         .addStringOption(option => option
@@ -1866,7 +1866,7 @@ class TranslateCommand {
                     .setTextInputComponent(numberInput('min_letters', ruleMinLetters(values))),
                 new LabelBuilder()
                     .setLabel('Short message check')
-                    .setDescription('Below this many letters, translate only the rule\'s or member\'s usual languages. 0 = off.')
+                    .setDescription('Below this many letters, skip messages whose language is only a guess. Try 15. 0 turns this off.')
                     .setTextInputComponent(numberInput('short_check_letters', ruleShortCheckLetters(values))),
                 new LabelBuilder()
                     .setLabel('Ignored languages')

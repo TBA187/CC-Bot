@@ -574,6 +574,60 @@ const _LATIN_STOPWORDS = {
     ])
 };
 
+// Everyday Hindi and Urdu words as members type them in Latin letters. Only hasKnownWord reads them:
+// in _LATIN_STOPWORDS they would also change language hints and Less Chatter matching. Words that are
+// also English ("main", "to", "ho") or common in English chat ("bhai", "yaar") stay out.
+const _ROMANIZED_HINDI_WORDS = new Set([
+    'kya', 'kyu', 'kyun', 'kyon', 'kaise', 'kaisa', 'kaisi', 'kahan', 'kab', 'kaun', 'kitna', 'kitne',
+    'kitni', 'hai', 'hain', 'hoon', 'tha', 'thi', 'hoga', 'hogi', 'hogaya', 'hogya', 'hua', 'hui', 'gaya',
+    'gayi', 'kar', 'karo', 'karna', 'karne', 'kare', 'karu', 'karun', 'karenge', 'karega', 'karke', 'kiya',
+    'raha', 'rahe', 'rahi', 'rha', 'rhe', 'rhi', 'nahi', 'nahin', 'nhi', 'mera', 'meri', 'tera', 'teri',
+    'apna', 'apne', 'mujhe', 'muje', 'tujhe', 'tum', 'tumhe', 'aap', 'yeh', 'woh', 'abhi', 'aaj', 'kal',
+    'phir', 'lekin', 'aur', 'bhi', 'sirf', 'bahut', 'bohot', 'thoda', 'jaldi', 'baad', 'pehle', 'paise',
+    'paisa', 'chahiye', 'chaiye', 'milega', 'dena', 'dedo', 'dunga', 'lena', 'lelo', 'bata', 'batao',
+    'bolo', 'dekho', 'ruko', 'matlab', 'kuch', 'koi', 'sab', 'wala', 'wale', 'wali'
+]);
+// Price and question words, which often make up a whole short message ("quanto custa"). Like the Hindi
+// list, only hasKnownWord reads them. Accented spellings already identify a language on their own, and
+// words that are English, names or game talk ("was", "cat", "mana", "cena") stay out.
+const _QUESTION_WORDS = {
+    es: ['cuesta', 'cuestan', 'cuantos', 'cuantas', 'precio', 'porque', 'puede'],
+    pt: ['quanto', 'quanta', 'quantos', 'quantas', 'custa', 'custam', 'preco', 'qual', 'quais', 'cade'],
+    fr: ['combien', 'coute', 'quel', 'quelle', 'quels', 'quelles', 'qui'],
+    it: ['quanto', 'quanta', 'quanti', 'costa', 'costano', 'prezzo', 'cosa', 'quale'],
+    de: ['viel', 'viele', 'wieviel', 'kostet', 'kosten', 'preis', 'wer', 'welche', 'welcher', 'welches'],
+    nl: ['hoeveel', 'kost', 'kosten', 'prijs', 'wie', 'welke'],
+    pl: ['ile', 'kosztuje', 'kto', 'ktory'],
+    cs: ['kolik', 'stoji', 'kde', 'kdo', 'kdy'],
+    hr: ['koliko', 'kosta', 'gdje', 'gde', 'kada', 'zasto'],
+    hu: ['mennyi', 'mennyibe', 'kerul', 'mikor'],
+    ro: ['cati', 'cate', 'costa'],
+    tr: ['kac', 'fiyat', 'kadar', 'nekadar', 'hangi'],
+    sq: ['sa', 'kushton', 'cmimi'],
+    id: ['berapa', 'harga', 'siapa', 'gimana', 'kenapa'],
+    tl: ['magkano', 'presyo', 'sino'],
+    vi: ['nhieu'],
+    da: ['koster', 'pris', 'prisen'],
+    no: ['koster', 'pris', 'prisen', 'hvor', 'mye'],
+    sv: ['kostar', 'pris', 'priset', 'hur', 'mycket'],
+    fi: ['paljonko', 'maksaa', 'milloin', 'kuka', 'hinta']
+};
+// Stopwords of other languages that are also English words or chat shorthand, so they identify nothing.
+const _ENGLISH_LOOKALIKES = new Set([
+    'ada', 'ale', 'ama', 'ban', 'ben', 'bra', 'cam', 'chao', 'comment', 'con', 'dan', 'dank', 'dat', 'die',
+    'dig', 'er', 'est', 'fur', 'gusto', 'gut', 'halo', 'hast', 'heel', 'hindi', 'hoe', 'hun', 'jag', 'jam',
+    'jest', 'jo', 'lad', 'lang', 'les', 'mam', 'mange', 'med', 'meg', 'met', 'mire', 'mit', 'ne', 'non',
+    'nu', 'og', 'oo', 'os', 'pas', 'per', 'po', 'pot', 'pour', 'tack', 'tot', 'tout', 'uno', 'van', 'var'
+]);
+// [language, its everyday words that are not also English], built once because the lists never change.
+const _KNOWN_WORDS_BY_LANGUAGE = [
+    ...Object.entries(_LATIN_STOPWORDS),
+    ...Object.entries(_QUESTION_WORDS),
+    ['hi', _ROMANIZED_HINDI_WORDS],
+    ['ur', _ROMANIZED_HINDI_WORDS]
+].map(([language, words]) => [language, new Set([...words].filter(word =>
+    !_ENGLISH_LOOKALIKES.has(word) && !_LATIN_STOPWORDS.en.has(word)))]);
+
 const _VIETNAMESE_TONE_CHARS = new Set([...'ơưƠƯ', ...Array.from({ length: 0x1EFA - 0x1EA0 }, (_, index) => String.fromCodePoint(0x1EA0 + index))]);
 
 const _CHAR_HINTS = [
@@ -725,6 +779,13 @@ function hasLanguageSignal(text, language) {
     return false;
 }
 
+// Whether the text contains an everyday word of the language that is not also an English word.
+function hasKnownWord(text, language) {
+    const words = [...String(text || '').replace(_APOSTROPHE_RE, '').matchAll(_WORD_RE)].map(([word]) => _caseFold(word));
+    return _KNOWN_WORDS_BY_LANGUAGE.some(([code, known]) =>
+        sameLanguageFamily(code, language) && words.some(word => known.has(word)));
+}
+
 function detectLanguageHint(text) {
     const cleaned = String(text || '').replace(_PLACEHOLDER_RE, ' ').trim();
     if (!cleaned) {
@@ -795,6 +856,7 @@ module.exports = {
     cousinLanguageGroup,
     compatibleLanguageScript,
     hasLanguageSignal,
+    hasKnownWord,
     detectLanguageHint,
     LanguageInfo,
     LanguageHint,

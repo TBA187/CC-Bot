@@ -21,6 +21,8 @@ class MemberAuditHistory {
         this.storageMode = String(storageMode || 'auto').toLowerCase();
         this.dirty = new Set();
         this.loadedMysql = false;
+        // Set when MySQL refused the history for another reason than an outage, so that waiting for it is pointless.
+        this.mysqlRefused = false;
         this.schemaReady = false;
         this.stopped = false;
         this.filePath = filePath;
@@ -83,6 +85,9 @@ class MemberAuditHistory {
 
     canUseMysql() { return this.storageMode !== 'json' && Boolean(this.db?.hasRequiredConfig); }
 
+    // While this is true, the local copy can be older than the last run on another host.
+    get awaitsMysql() { return this.canUseMysql() && !this.loadedMysql && !this.mysqlRefused; }
+
     restore() { return this.flush(); }
 
     async loadMember(guildId, userId) {
@@ -102,6 +107,7 @@ class MemberAuditHistory {
         if (this.flushing) return this.flushing;
         if (this.stopped || this.shutdownSignal?.aborted || !this.canUseMysql()) return Promise.resolve();
         this.flushing = this.syncMysql().catch(error => {
+            this.mysqlRefused = !(this.db.isDatabaseUnavailableError?.(error) ?? true);
             if (!this.stopped && !this.shutdownSignal?.aborted && !this.outage) { this.outage = true; this.onError(error); }
         }).finally(() => { this.flushing = null; });
         return this.flushing;
@@ -115,16 +121,26 @@ class MemberAuditHistory {
         if (!this.loadedMysql) {
             const [rows] = await this.db.query('SELECT guild_id, user_id, state_json FROM member_audit_history ORDER BY updated_at_ms DESC LIMIT ?', [this.maxEntries]);
             if (this.stopped || this.shutdownSignal?.aborted) return;
+            const present = new Set();
+            let unreadable = null;
             for (const row of rows) {
-                const saved = typeof row.state_json === 'string' || Buffer.isBuffer(row.state_json) ? JSON.parse(row.state_json) : row.state_json;
-                if (!saved || String(saved.guildId) !== String(row.guild_id) || String(saved.userId) !== String(row.user_id)) throw new Error('Invalid MySQL member audit record.');
+                let saved;
+                try {
+                    saved = typeof row.state_json === 'string' || Buffer.isBuffer(row.state_json) ? JSON.parse(row.state_json) : row.state_json;
+                    if (!saved || String(saved.guildId) !== String(row.guild_id) || String(saved.userId) !== String(row.user_id)) throw new Error('Invalid MySQL member audit record.');
+                } catch (error) {
+                    unreadable ??= error;
+                    continue;
+                }
+                present.add(this.key(row.guild_id, row.user_id));
                 const key = this.key(saved.guildId, saved.userId), local = this.entries.get(key);
                 if (!local || (saved.updatedAt || 0) > (local.updatedAt || 0)) { this.entries.set(key, saved); this.dirty.delete(key); }
                 else if ((local.updatedAt || 0) > (saved.updatedAt || 0)) this.dirty.add(key);
             }
-            const present = new Set(rows.map(row => this.key(row.guild_id, row.user_id)));
             for (const key of this.entries.keys()) if (!present.has(key)) this.dirty.add(key);
             this.loadedMysql = true;
+            // The other records are used although one is unreadable.
+            if (unreadable) this.onError(unreadable);
             this.persist();
         }
         for (const key of [...this.dirty]) {

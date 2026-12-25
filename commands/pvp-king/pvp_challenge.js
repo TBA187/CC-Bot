@@ -6,6 +6,20 @@ const { formatNowMinute, requirePvpChannel, resolveSinglePvpKing, stopIfOnCooldo
 const { availableGuild, temporaryFailure } = require('../../utils/networkErrors.js');
 const { savedJobsOf } = require('../../utils/savedJobs.js');
 
+// The router reports an unexpected error, but it leaves the controls of a message as they are.
+async function removeLoadingButton(interaction) {
+    await interaction.editReply({ components: [] }).catch(() => { });
+}
+
+// A refused log message must not hide the answer to a challenge. After a temporary failure, the open steps are repeated.
+async function sendLog(send) {
+    try { await send(); }
+    catch (error) {
+        if (temporaryFailure(error)) throw error;
+        console.warn('[CC LOG] PvP challenge log message failed:', error.code || error.name);
+    }
+}
+
 class PvpChallengeKing {
     constructor(config) {
         this.pvpServerName = config.pvpServerName;
@@ -27,7 +41,14 @@ class PvpChallengeKing {
         this.guildId = config.guildId;
         this.jobs = savedJobsOf(config);
         this.jobKind = `challenge_${config.pvpServer}`;
-        this.jobs.register(this.jobKind, job => this.runResponse(job));
+        this.jobs.register(this.jobKind, async job => {
+            try { return await this.runResponse(job); }
+            catch (error) {
+                // No other attempt follows, so nothing else would remove the loading button.
+                if (!temporaryFailure(error)) await this.editRequest(job, { components: [] }).catch(() => { });
+                throw error;
+            }
+        });
 
         this.data = new SlashCommandBuilder()
             .setName('pvp_challenge')
@@ -270,14 +291,19 @@ class PvpChallengeKing {
                         .setStyle(ButtonStyle.Danger)
                 );
 
-                // Send public challenge message
-                await interaction.channel.send({
-                    content:
-                        `## <@&${this.pvpKingRoleID}> has been challenged in ${this.pvpServerName} ${this.pvpServerEmoji}\n\n` +
-                        `**🏆 <@${kingId}>**, do you accept the challenge from <@${challengerId}>?\n` +
-                        `-# When the PvP King accepts the challenge, a **48 hours cooldown** will be applied to the challenger.\n-# When a new King is Crowned, all active cooldowns will reset and the New King may be challenged immediately!`,
-                    components: [row]
-                });
+                try {
+                    // Send public challenge message
+                    await interaction.channel.send({
+                        content:
+                            `## <@&${this.pvpKingRoleID}> has been challenged in ${this.pvpServerName} ${this.pvpServerEmoji}\n\n` +
+                            `**🏆 <@${kingId}>**, do you accept the challenge from <@${challengerId}>?\n` +
+                            `-# When the PvP King accepts the challenge, a **48 hours cooldown** will be applied to the challenger.\n-# When a new King is Crowned, all active cooldowns will reset and the New King may be challenged immediately!`,
+                        components: [row]
+                    });
+                } catch (error) {
+                    await removeLoadingButton(interaction);
+                    throw error;
+                }
 
                 return interaction.editReply({
                     content: "### ⚔️  Challenge sent!  ⚔️",
@@ -323,14 +349,20 @@ class PvpChallengeKing {
         return true;
     }
 
+    // Changes the message with the King's buttons, through their click or, for a resumed job, through the channel.
+    async editRequest(job, payload) {
+        if (job.live) return job.live.interaction.editReply(payload);
+        return availableGuild(this.client, this.guildId).channels.cache.get(this.pvpKingChannelID).messages.edit(job.name, payload)
+            .catch(error => { if (error.code !== RESTJSONErrorCodes.UnknownMessage) throw error; });
+    }
+
     // Carries out the King's answer to a challenge. A resumed job continues after the last step that its first run finished.
     async runResponse(job) {
         const { actionType, kingId, challengerId, content: challengeContent, startedAt } = job.data;
         const guild = job.live?.interaction.guild ?? availableGuild(this.client, this.guildId);
         const channel = job.live?.interaction.channel ?? guild.channels.cache.get(this.pvpKingChannelID);
         const logChannel = guild.channels.cache.get(this.logChannelID);
-        const editRequest = payload => (job.live ? job.live.interaction.editReply(payload)
-            : channel.messages.edit(job.name, payload).catch(error => { if (error.code !== RESTJSONErrorCodes.UnknownMessage) throw error; }));
+        const editRequest = payload => this.editRequest(job, payload);
         // Without the King's connection to Discord, their answer stays saved.
         const member = id => guild.members.fetch(id).catch(error => { if (temporaryFailure(error)) throw error; return null; });
         const currentKing = await member(kingId);
@@ -348,10 +380,10 @@ class PvpChallengeKing {
 
             // Log to Discord Log Channel
             if (logChannel) {
-                await logChannel.send(`** ❌ Error:** ${errorMsg}\n- Current King ID: ${kingId}\n- Challenger ID: ${challengerId}`);
+                await sendLog(() => logChannel.send(`** ❌ Error:** ${errorMsg}\n- Current King ID: ${kingId}\n- Challenger ID: ${challengerId}`));
             }
 
-            return editRequest({ content: `** ❌ Error:** ${errorMsg}` });
+            return editRequest({ content: `** ❌ Error:** ${errorMsg}`, components: [] });
         }
 
         if (!this.isCurrentKing(guild, currentKing)) {
@@ -403,7 +435,9 @@ class PvpChallengeKing {
                 const newMessageUrl = await job.send('announcement', channel, () => ({
                     content: `### ⚔️  The PvP King in ${this.pvpServerName} (${currentKing.displayName}) accepted a challenge from <@${challengerId}>  ${this.pvpServerEmoji}`,
                     embeds: [createAcceptEmbed()],
-                    files: [getServerBanner(), getServerLogo()]
+                    files: [getServerBanner(), getServerLogo()],
+                    // A nickname can contain the mention of everyone or of a role.
+                    allowedMentions: { users: [challengerId] }
                 }));
 
                 // Edit the OLD message and include the link to the NEW one
@@ -435,7 +469,7 @@ class PvpChallengeKing {
                         .setFooter(createPvpLogFooter(this.pvpServerName))
                         .setTimestamp();
 
-                    await job.send('log', logChannel, () => ({ embeds: [logEmbed], files: [getServerLogo()] }));
+                    await sendLog(() => job.send('log', logChannel, () => ({ embeds: [logEmbed], files: [getServerLogo()] })));
                 }
             } catch (error) {
                 console.warn('[CC LOG] PvP challenge acceptance failed:', error.code || error.name);
@@ -486,7 +520,7 @@ class PvpChallengeKing {
                     .setFooter(createPvpLogFooter(this.pvpServerName))
                     .setTimestamp();
 
-                await job.send('log', logChannel, () => ({ embeds: [declineLogEmbed], files: [getServerLogo()] }));
+                await sendLog(() => job.send('log', logChannel, () => ({ embeds: [declineLogEmbed], files: [getServerLogo()] })));
             }
         }
         return true;

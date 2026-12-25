@@ -18,7 +18,7 @@ function fixture() {
             if (name.endsWith('xpConfig')) return settings;
             if (name.endsWith('xpHelper')) return { getXPTracksForUser: async () => [{ xpType: 'global' }],
                 calculateVoiceActivityMultiplier: () => 1, calculateXpBoostMultiplier: () => 1 };
-            if (name.endsWith('xpEngine')) return { processXp: async (...args) => awards.push(args) };
+            if (name.endsWith('xpEngine')) return { processXp: async (...args) => { awards.push(args); receipts.add(args.at(-1)); } };
             if (name.endsWith('xpDbHelper')) return { getXpTypeFromTrackInfo: track => track.xpType,
                 recordRawActivity: async (...args) => { activity.push(args); receipts.add(args.at(-1)); } };
             if (name.endsWith('networkErrors')) return { temporaryFailure: () => false };

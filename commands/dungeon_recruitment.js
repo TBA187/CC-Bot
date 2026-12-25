@@ -559,9 +559,10 @@ class DungeonRecruitment {
         });
     }
 
+    // A run has no message ID until Discord has accepted its command, and the storage requires one.
     getOpenStoredRuns() {
         return [...this.activeRuns.values()]
-            .filter(run => !run.closed || run.closing)
+            .filter(run => run.messageId && (!run.closed || run.closing))
             .map(run => this.serializeRun(run));
     }
 
@@ -996,7 +997,9 @@ class DungeonRecruitment {
             this.activeRuns.delete(runId);
             if (run.deadlineTimeout) clearTimeout(run.deadlineTimeout);
             this.markRunClosed(run, 'missing_message');
-            run => runthis.saveRuns(run);
+            // A run without a message ID was never saved.
+            // A failed save is already logged and must not hide why the start failed.
+            if (run.messageId) await this.saveRuns(run).catch(() => { });
             // The panel can be visible after a failed edit or save, but its run is gone. A reply that pinged
             // the Dungeon role stays so pinged members see the failure; otherwise only the leader sees it.
             if (!pingDungeonRole && interaction.deferred) {

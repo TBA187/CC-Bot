@@ -123,7 +123,10 @@ class PvpCrownKing {
         const guild = job.live?.interaction.guild ?? availableGuild(this.client, this.guildId);
         const interaction = job.live?.interaction ?? { id: eventId, guild, client: this.client };
         const newKing = job.live?.newKing ?? await guild.members.fetch(newKingId);
-        const oldKing = job.live?.oldKing ?? (oldKingId && await guild.members.fetch(oldKingId).catch(() => null));
+        const oldKing = job.live?.oldKing ?? (oldKingId && await guild.members.fetch(oldKingId).catch(error => {
+            if (temporaryFailure(error)) throw error;
+            return null;
+        }));
         const logChannel = getLogChannel(guild, this.logChannelID);
         const isDefense = oldKingId === newKingId;
 
@@ -319,8 +322,11 @@ class PvpCrownKing {
         } catch (err) {
             if (!job.live) throw err;
             if (crownSaved && temporaryFailure(err)) {
-                await interaction.editReply({ content: '### ⚠️ The PvP result is saved, but Discord did not accept all of its updates.\n'
-                    + 'The bot repeats them automatically, so do not run `/pvp_crown` again for this battle.' }).catch(() => {});
+                const notice = { content: '### ⚠️ The PvP result is saved, but Discord did not accept all of its updates.\n'
+                    + 'The bot repeats them automatically, so do not run `/pvp_crown` again for this battle.' };
+                // The repetition replaces the loading message, but it would not remove the notice from a published crown.
+                await ('public crown response' in job.data.done ? interaction.followUp({ ...notice, flags: MessageFlags.Ephemeral })
+                    : interaction.editReply(notice)).catch(() => {});
                 throw err;
             }
             console.error(`[CC LOG] PvP crown failed; ${crownSaved ? 'the crown is saved' : 'save status is uncertain'}:`, {

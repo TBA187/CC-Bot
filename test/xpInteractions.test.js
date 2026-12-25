@@ -6,6 +6,8 @@ const assert = require('node:assert/strict');
 const { MessageFlags } = require('discord.js');
 const Rank = require('../commands/levels/rank.js');
 const Leaderboard = require('../commands/levels/leaderboard.js');
+const LevelAdmin = require('../commands/levels/levelAdmin.js');
+const { getLevelFromTotalXp, getTotalXpForLevel } = require('../utils/xpMath.js');
 
 function interactionFixture() {
     const calls = [];
@@ -34,6 +36,23 @@ for (const Command of [Rank, Leaderboard]) {
         await assert.rejects(new Command({ db }).execute(interaction), /expired/);
     });
 }
+
+test('level adjustments add to the XP and level that a member already has', async () => {
+    const adjusted = { add_xp: 1600, set_xp: 100, add_level: getTotalXpForLevel(106), set_level: getTotalXpForLevel(100) };
+    for (const [subcommand, xp] of Object.entries(adjusted)) {
+        const interaction = interactionFixture(), saved = [];
+        Object.assign(interaction.options, { getSubcommand: () => subcommand, getInteger: () => 100, getString: () => null,
+            getMember: () => ({ displayName: 'Target', roles: { cache: new Map() } }) });
+        const db = { async query(sql, params) {
+            // The connection returns BIGINT columns as text (bigNumberStrings).
+            if (/^\s*SELECT xp_amount, level FROM xp_user_levels/u.test(sql)) return [[{ xp_amount: '1500', level: 6 }]];
+            saved.push(params.slice(-2));
+            return [{ affectedRows: 1 }];
+        } };
+        await new LevelAdmin({ db }).execute(interaction);
+        assert.deepEqual(saved, [[xp, getLevelFromTotalXp(xp)]], subcommand);
+    }
+});
 
 test('rank uses the target username when that target has no cached guild member', async () => {
     const interaction = interactionFixture();

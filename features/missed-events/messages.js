@@ -14,6 +14,8 @@ const MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 const PAGE_SIZE = 100;
 const BATCH_SIZE = 500;
 const READ_PERMISSIONS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
+// Discord also requires this permission for the messages of a voice channel.
+const READ_VOICE_PERMISSIONS = [...READ_PERMISSIONS, PermissionFlagsBits.Connect];
 
 const newerThan = (first, second) => BigInt(first) > BigInt(second);
 const idAt = timestamp => String(SnowflakeUtil.generate({ timestamp }));
@@ -21,13 +23,18 @@ const idAt = timestamp => String(SnowflakeUtil.generate({ timestamp }));
 // The channels that have messages after an ID and that the bot can read.
 const readableChannels = (guild, after) => [...guild.channels.cache.values()].filter(channel =>
     channel.lastMessageId && newerThan(channel.lastMessageId, after) && channel.isTextBased()
-    && channel.permissionsFor(guild.members.me)?.has(READ_PERMISSIONS));
+    && channel.permissionsFor(guild.members.me)?.has(channel.isVoiceBased() ? READ_VOICE_PERMISSIONS : READ_PERMISSIONS));
 
-// Yields the messages between two IDs, oldest first, with only one page in memory.
-async function* readMessages(channel, after, before) {
+// Yields the messages between two IDs, oldest first, with only one page in memory. A channel that refuses access ends
+// there, so that the others are still read.
+async function* readMessages(channel, after, before, consoleObject) {
     for (;;) {
-        const page = [...(await channel.messages.fetch({ limit: PAGE_SIZE, after, cache: false })).values()]
-            .sort((first, second) => (newerThan(first.id, second.id) ? 1 : -1));
+        let page = null;
+        await runPart(`Message catch-up in channel ${channel.id}`, async () => {
+            page = [...(await channel.messages.fetch({ limit: PAGE_SIZE, after, cache: false })).values()]
+                .sort((first, second) => (newerThan(first.id, second.id) ? 1 : -1));
+        }, consoleObject);
+        if (!page) return;
         for (const message of page) {
             if (!newerThan(before, message.id)) return;
             yield message;
@@ -101,7 +108,7 @@ async function catchUpMessages(guild, config, { since, now = Date.now(), console
         onProgress(batch.at(-1).createdTimestamp);
     };
     let batch = [];
-    for await (const message of inOrder(channels.map(channel => readMessages(channel, after, before)))) {
+    for await (const message of inOrder(channels.map(channel => readMessages(channel, after, before, consoleObject)))) {
         batch.push(message);
         if (batch.length < BATCH_SIZE) continue;
         await count(batch);

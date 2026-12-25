@@ -24,7 +24,7 @@ const { ScoutAuditLogger } = require('../features/pvp-scouting/ScoutAuditLogger.
 const { DiscordDiagnosticLogger } = require('../utils/discordDiagnostics.js');
 const { InteractionDiagnostics } = require('../utils/interactionDiagnostics.js');
 const { createDiscordTransport } = require('../utils/discordTransport.js');
-const { createGatewayStrategy } = require('../utils/discordGateway.js');
+const { createGatewayStrategy, passOnRepeatedMemberEvents } = require('../utils/discordGateway.js');
 const { createCallbackRecovery } = require('../utils/interactionCallbackRecovery.js');
 const { CrashRestart } = require('../utils/crashRestart.js');
 const { RuntimeHealth } = require('../utils/runtimeHealth.js');
@@ -79,6 +79,7 @@ function createBotApplication({ appConfig, runtimeLogging, processObject = proce
             onMissedEvents: missed => client.emit('missedEvents', missed), onReceived: at => botState.seen(at) }) },
         rest: { makeRequest: createCallbackRecovery(discordTransport.makeRequest) }
     });
+    passOnRepeatedMemberEvents(client);
     const runningWork = new RunningWork();
     runningWork.follow(client);
     const crashRestart = new CrashRestart({ hostEnv, processObject });

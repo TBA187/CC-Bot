@@ -85,17 +85,21 @@ async function awardVoiceTime(member, guild, voiceState, since, durationMs, comm
     // Only complete minutes count toward voice activity and XP.
     const minutesSpent = Math.floor(durationMs / 60000);
     const displayName = member.displayName || member.user.globalName || member.user.username;
-    // A session that was awarded right before a kill is still saved, so its receipt keeps it from counting twice.
+    // A stop can come between any two of the operations below, and the session is then paid again. Receipts tell which
+    // operations are done.
     const sessionId = `${guild.id}:${userId}:${since}`;
-    const receipts = tracksToAward.map(getXpTypeFromTrackInfo).filter(Boolean).map(trackKey => messageOperationId('voice', sessionId, trackKey));
-    if ((await getXpStore(commandConfig.db).recorded(receipts).catch(() => new Set())).size) return;
+    const operation = (kind, trackKey) => messageOperationId(kind, sessionId, trackKey);
+    const trackKeys = tracksToAward.map(getXpTypeFromTrackInfo).filter(Boolean);
+    const done = await getXpStore(commandConfig.db)
+        .recorded(trackKeys.flatMap(trackKey => [operation('voice', trackKey), operation('voice-award', trackKey)])).catch(() => new Set());
 
     for (const trackInfo of tracksToAward) {
         const trackKey = getXpTypeFromTrackInfo(trackInfo);
         if (!trackKey) continue;
         // Record activity even if the track's minimum XP duration has not been met.
-        await recordRawActivity(commandConfig.db, userId, guild.id, displayName, trackKey, 'voice', minutesSpent,
-            messageOperationId('voice', sessionId, trackKey));
+        if (!done.has(operation('voice', trackKey))) {
+            await recordRawActivity(commandConfig.db, userId, guild.id, displayName, trackKey, 'voice', minutesSpent, operation('voice', trackKey));
+        }
 
         // XP Cooldown: Check if this specific Track has a custom minTimeForXp
         // If 'minTimeForXp' is set to 60 seconds, and a user is in a voice channel for 59 seconds,
@@ -104,7 +108,7 @@ async function awardVoiceTime(member, guild, voiceState, since, durationMs, comm
         const minMsRequired = minTimeSecs * 1000;
         // Both the track's threshold and one full minute must be reached.
         if (durationMs < minMsRequired) continue;
-        if (minutesSpent < 1) continue;
+        if (minutesSpent < 1 || done.has(operation('voice-award', trackKey))) continue;
         // Roll the configured random XP amount separately for each complete minute.
         const minXp = xpSettings.voiceXp.xpPerMinuteMin;
         const maxXp = xpSettings.voiceXp.xpPerMinuteMax;
@@ -135,7 +139,7 @@ async function awardVoiceTime(member, guild, voiceState, since, durationMs, comm
         // Hand over to xpEngine.js - Shared logic to process XP, update DB, and handle level-ups.
         // Pass 'voice' as action type, and 'minutesSpent' as the stat count
         await processXp(userId, guild, channelId, member, totalXpGained, trackInfo, commandConfig, 'voice', minutesSpent,
-            messageOperationId('voice-award', sessionId, trackKey));
+            operation('voice-award', trackKey));
     }
 }
 

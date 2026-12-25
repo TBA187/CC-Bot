@@ -1,4 +1,4 @@
-// Kills the bot after every single effect of a PvP result, and checks that the next start completes it.
+// Interrupts a PvP result at every single effect, and checks that the bot or its next start completes it.
 'use strict';
 
 const test = require('node:test');
@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
-const { Collection, ThreadChannel } = require('discord.js');
+const { Collection, REST, ThreadChannel } = require('discord.js');
 const appConfig = require('../config.json');
 const PvpKingStorage = require('../commands/pvp-king/utils/pvpKingStorage.js');
 const { PvpChallengeText } = require('../commands/pvp-king/utils/pvpChallengeText.js');
@@ -28,14 +28,19 @@ function createWorld(t) {
         roles: new Map([[KING_ROLE, new Set(['old'])], ['warrior', new Set(['old'])], ['officers', new Set(['officer'])]]) };
 }
 
-// At the effect with the number fail, the process is killed after the effect, or it loses Discord before it.
+// At the effect with the number fail, the process is killed after the effect, or before it, it loses Discord (outage),
+// logs out because the bot stops (stop), or gets one error from Discord (hiccup).
 async function startProcess(world, { fail = 0, mode } = {}) {
-    const process = { effects: 0, dead: false, offline: false };
+    const process = { effects: 0, dead: false, offline: false, loggedOut: false };
     const act = async (apply, { discord = true } = {}) => {
         if (process.dead) return never();
         const hit = ++process.effects === fail;
         if (hit && mode === 'outage') process.offline = true;
+        if (hit && mode === 'stop') process.loggedOut = true;
         if (process.offline && discord) throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+        // A REST client without a token fails like the one of a destroyed client.
+        if (process.loggedOut && discord) await new REST().get('/gateway');
+        if (hit && mode === 'hiccup' && discord) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
         const result = await apply();
         if (hit && mode === 'kill') process.dead = true;
         return process.dead ? never() : result;
@@ -112,9 +117,9 @@ async function startProcess(world, { fail = 0, mode } = {}) {
 }
 
 // Waits until the work ends or the process is dead.
-async function finish(process, work) {
+async function finish(process, work, { interrupted = process.offline } = {}) {
     let done = false;
-    const settled = work.then(() => { done = true; }, error => { done = true; if (!process.offline) throw error; });
+    const settled = work.then(() => { done = true; }, error => { done = true; if (!(interrupted || process.offline)) throw error; });
     while (!done && !process.dead) await new Promise(resolve => setImmediate(resolve));
     if (done) await settled;
 }
@@ -203,7 +208,7 @@ test('an interrupted result is dropped once a newer one was recorded', async t =
 });
 
 for (const [name, flow] of Object.entries(FLOWS)) {
-    test(`${name} survives a kill and a lost connection at every step`, async t => {
+    test(`${name} survives a kill, a stop, a lost connection and a failed request at every step`, async t => {
         for (const level of ['log', 'warn']) t.mock.method(console, level, () => {});
         const errors = t.mock.method(console, 'error', () => {});
         const setup = async options => {
@@ -217,13 +222,13 @@ for (const [name, flow] of Object.entries(FLOWS)) {
         assert.equal(complete.process.isOpen(), false);
         assert.notDeepEqual(expected, complete.initial);
 
-        let unsaved = 0;
-        for (const mode of ['kill', 'outage']) {
+        for (const mode of ['kill', 'stop', 'outage', 'hiccup']) {
+            let unsaved = 0;
             for (let fail = 1; fail <= total; fail++) {
                 const { world, initial, process } = await setup({ fail, mode });
-                await finish(process, flow.run(process, world));
+                await finish(process, flow.run(process, world), { interrupted: mode !== 'kill' });
                 process.offline = false;
-                const next = mode === 'outage' ? process : await startProcess(world);
+                const next = ['outage', 'hiccup'].includes(mode) ? process : await startProcess(world);
                 const saved = next.isOpen();
                 await next.savedJobs.finishAll();
                 assert.equal(next.isOpen(), false);
@@ -239,7 +244,21 @@ for (const [name, flow] of Object.entries(FLOWS)) {
                     errors.mock.resetCalls();
                 }
             }
+            assert.ok(unsaved <= 3, `${mode}: ${unsaved} interruptions came before the first save`);
         }
-        assert.ok(unsaved <= 6, `${unsaved} interruptions came before the first save`);
     });
 }
+
+test('a resumed crown waits for the old King instead of leaving them the role', async t => {
+    for (const level of ['log', 'warn']) t.mock.method(console, level, () => {});
+    const world = createWorld(t);
+    await seedKing(world);
+    const next = await startAfterUnsavedResult(world, 'a new King');
+    const { members } = next.interaction('officer').guild, { fetch } = members;
+    members.fetch = async id => { if (id === 'old') throw Object.assign(new Error('Service Unavailable'), { status: 503 }); return fetch(id); };
+    await assert.rejects(next.savedJobs.finishAll(), /Service Unavailable/u);
+    assert.equal(next.isOpen(), true);
+    members.fetch = fetch;
+    await next.savedJobs.finishAll();
+    assert.deepEqual([...world.roles.get(KING_ROLE)], ['next']);
+});

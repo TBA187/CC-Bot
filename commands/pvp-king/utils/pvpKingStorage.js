@@ -1143,7 +1143,7 @@ class PvpKingStorage {
 
     async findExpiredNotifiableCooldowns() {
         const [rows] = await this.query(`
-            SELECT id, challenger_id, king_id
+            SELECT id, challenger_id, king_id, last_challenge
             FROM pvp_king_cooldowns
             WHERE notify_on_expire = 1
               AND last_challenge IS NOT NULL
@@ -1307,15 +1307,16 @@ class PvpKingStorage {
         return rows[0] ?? null;
     }
 
+    // Returns the newest entries, oldest first.
     async historyAscending(limit = 500) {
         const [rows] = await this.query(`
             SELECT id, king_id, king_name, type, total_wins_after, streak_after, created_at
             FROM pvp_king_history
-            ORDER BY id ASC
+            ORDER BY id DESC
             LIMIT ${Number(limit) || 500}
         `);
 
-        return rows;
+        return rows.reverse();
     }
 
     async countHistory() {

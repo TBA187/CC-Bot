@@ -19,11 +19,14 @@ const INTERRUPTED_JOIN_MS = 5 * 60_000;
 async function describeDeparture(guild, entry) {
     const user = await guild.client.users.fetch(entry.userId).catch(() => null);
     const name = `<@${entry.userId}>${user ? ` (${inlineCode(user.username)})` : ''}`;
+    let failure = null;
     for (const [type, kind] of [[AuditLogEvent.MemberBanAdd, 'banned'], [AuditLogEvent.MemberKick, 'kicked']]) {
-        const audit = await findModerationAuditEntry(guild, type, entry.userId, { attempts: 1, notBefore: entry.lastJoinedAt ?? 0 });
+        const audit = await findModerationAuditEntry(guild, type, entry.userId, { attempts: 1, notBefore: entry.lastJoinedAt ?? 0,
+            onUnavailable: error => { failure = error; } });
+        if (temporaryFailure(failure)) throw failure;
         if (audit) return { kind, at: audit.createdTimestamp, line: `- ${name} was ${kind} by ${auditActor(audit.executor)}` };
     }
-    return { kind: 'left', at: entry.noticedAt, line: `- ${name} left` };
+    return { kind: failure ? 'unknown' : 'left', at: entry.noticedAt, line: `- ${name} left` };
 }
 
 function summaryPayload(guild, title, lines, total, color) {
@@ -92,6 +95,10 @@ async function announceDepartures(guild, left, channel, history, consoleObject) 
 // onlineAt is the last time the bot was online before this process, for the first catch-up after a start.
 async function catchUpMembers(guild, config, { joined, left, onlineAt = null, consoleObject = console }) {
     const history = config.memberHistory;
+    // The last run on another host has announced members whom the local copy does not know.
+    if (history?.awaitsMysql) {
+        throw Object.assign(new Error('The member history was not read from MySQL yet.'), { code: 'DATABASE_UNAVAILABLE' });
+    }
     const members = await fetchGuildMemberRoster(guild, { signal: config.shutdownSignal });
     if (!history || config.shutdownSignal?.aborted) return;
     const changes = history.seedMembers(members), noticedAt = Date.now();

@@ -181,7 +181,8 @@ class LevelAdmin {
                 );
 
                 if (rows.length > 0) {
-                    currentXp = rows[0].xp_amount;
+                    // The connection returns BIGINT columns as text.
+                    currentXp = Number(rows[0].xp_amount);
                     currentLevel = rows[0].level;
                 }
             }

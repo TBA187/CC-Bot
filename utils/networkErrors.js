@@ -2,6 +2,9 @@
 
 const { DiscordAPIError, HTTPError } = require('discord.js');
 
+// What the REST client throws once the bot has logged out, so work that a stop cuts off ends with it.
+const LOGGED_OUT = 'Expected token to be set for this request, but none was present';
+
 function networkErrorCode(error) {
     const seen = new Set();
     let name;
@@ -26,9 +29,9 @@ function isTransientGatewayError(error) {
 }
 
 // Discord, network and MySQL outages have their own delayed connection alerts, so a failure they cause
-// can stay in the console.
+// can stay in the console. Work that the end of the bot cuts off is completed after the next start.
 function temporaryFailure(error) {
-    return isTransientDiscordError(error) || Number(error?.status) === 429
+    return isTransientDiscordError(error) || Number(error?.status) === 429 || error?.message === LOGGED_OUT
         || ['AbortError', 'TimeoutError'].includes(error?.name)
         || ['DATABASE_UNAVAILABLE', 'GUILD_UNAVAILABLE', 'PROTOCOL_CONNECTION_LOST'].includes(error?.code);
 }

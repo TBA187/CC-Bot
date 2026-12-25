@@ -61,6 +61,7 @@ const CHANNEL_EVENTS = new Map([
     [AuditLogEvent.ThreadUpdate, entry => `changed the thread ${channel(entry)}${changesOf(entry)}`],
     [AuditLogEvent.ThreadDelete, entry => `deleted the thread ${nameOf(entry)}`]
 ]);
+const THREAD_EVENTS = new Set([AuditLogEvent.ThreadCreate, AuditLogEvent.ThreadUpdate, AuditLogEvent.ThreadDelete]);
 const OTHER_EVENTS = new Map([
     [AuditLogEvent.RoleCreate, entry => `created the role <@&${entry.targetId}> (${nameOf(entry)})`],
     [AuditLogEvent.RoleUpdate, entry => `changed the role <@&${entry.targetId}>${changesOf(entry)}`],
@@ -79,6 +80,16 @@ const OTHER_EVENTS = new Map([
     [AuditLogEvent.BotAdd, entry => `added the bot ${user(entry)}`]
 ]);
 
+const WEBHOOK_EVENTS = new Set([AuditLogEvent.WebhookCreate, AuditLogEvent.WebhookUpdate, AuditLogEvent.WebhookDelete]);
+
+// The channels that a change belongs to. The live log leaves the changes in ignored channels out.
+function channelsOf(entry) {
+    if (WEBHOOK_EVENTS.has(entry.action)) return [entry.target?.channelId];
+    // A thread is left out together with its channel. Discord no longer names the channel of a deleted thread.
+    if (THREAD_EVENTS.has(entry.action)) return [entry.targetId, entry.target?.parentId];
+    return CHANNEL_EVENTS.has(entry.action) ? [entry.targetId] : [];
+}
+
 // The live log leaves out a channel that the owner created as private, if the configuration says so.
 function hiddenCreation(entry, guild, config) {
     if (entry.action !== AuditLogEvent.ChannelCreate || config.ignoreLogPrivateChannelCreate !== 1 || entry.executorId !== config.ownerID) return false;
@@ -89,9 +100,8 @@ function hiddenCreation(entry, guild, config) {
 function describe(entry, guild, config) {
     // The bot's own changes are results of commands and features that report them.
     if (entry.executorId === guild.client.user.id || hiddenCreation(entry, guild, config)) return null;
-    const onChannel = CHANNEL_EVENTS.get(entry.action);
-    if (onChannel && isBlockedLogChannel(entry.targetId, config.ignoredLogChannels)) return null;
-    const what = (onChannel ?? OTHER_EVENTS.get(entry.action))?.(entry);
+    if (channelsOf(entry).some(id => isBlockedLogChannel(id, config.ignoredLogChannels))) return null;
+    const what = (CHANNEL_EVENTS.get(entry.action) ?? OTHER_EVENTS.get(entry.action))?.(entry);
     return what ? `- <t:${Math.floor(entry.createdTimestamp / 1000)}:t> ${auditActor(entry.executor)} ${what}` : null;
 }
 

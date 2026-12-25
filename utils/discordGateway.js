@@ -2,7 +2,7 @@
 'use strict';
 
 const { performance } = require('node:perf_hooks');
-const { Events, GatewayCloseCodes } = require('discord.js');
+const { Events, GatewayCloseCodes, Status } = require('discord.js');
 const { SimpleContextFetchingStrategy, SimpleShardingStrategy, WebSocketShard, WebSocketShardDestroyRecovery,
     WebSocketShardEvents, WebSocketShardStatus, managerToFetchingStrategyOptions } = require('@discordjs/ws');
 const { abortableDelay, shutdownError } = require('./abortable.js');
@@ -34,6 +34,8 @@ const DEFAULTS = {
     resumeTimeoutMs: 60_000,
     closeTimeoutMs: 2_000
 };
+
+const MEMBER_EVENTS = new Set(['GUILD_MEMBER_ADD', 'GUILD_MEMBER_REMOVE', 'GUILD_MEMBER_UPDATE']);
 
 // During a long outage the log shows this often that the bot is still trying.
 const OUTAGE_LOG_MS = 15 * 60_000;
@@ -370,4 +372,14 @@ function watchGatewayLogs(client, { consoleObject = console, logPrefix = DEFAULT
     };
 }
 
-module.exports = { createGatewayStrategy, onEventsRestored, watchGatewayLogs };
+// When it resumes a session, Discord repeats the events of the interruption. discord.js handles the member events among
+// them without passing them on, so the bot would never hear of a join or departure. An event that arrives shows that the
+// connection works, and discord.js passes on member events of a working connection.
+function passOnRepeatedMemberEvents(client) {
+    client.on(Events.Raw, (packet, shardId) => {
+        const shard = client.ws.shards.get(shardId);
+        if (shard?.status === Status.Resuming && MEMBER_EVENTS.has(packet.t)) shard.status = Status.Ready;
+    });
+}
+
+module.exports = { createGatewayStrategy, onEventsRestored, passOnRepeatedMemberEvents, watchGatewayLogs };

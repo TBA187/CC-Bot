@@ -6,9 +6,9 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const http = require('node:http');
 const { WebSocketManager } = require('@discordjs/ws');
-const { Events } = require('discord.js');
+const { Client, Events, GatewayIntentBits } = require('discord.js');
 const { WebSocketServer } = require('ws');
-const { createGatewayStrategy, onEventsRestored, watchGatewayLogs } = require('../utils/discordGateway.js');
+const { createGatewayStrategy, onEventsRestored, passOnRepeatedMemberEvents, watchGatewayLogs } = require('../utils/discordGateway.js');
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const settled = (promise, ms) => Promise.race([promise.then(() => true, () => true), wait(ms).then(() => false)]);
@@ -41,13 +41,13 @@ async function createHost(t, serve) {
 async function createDiscord(t) {
     const sessions = new Map();
     const discord = { sessions, identifies: 0, resumes: 0, answersIdentify: true, answersResume: true, identifyCloseCode: null,
-        heartbeatMs: 45_000, silent: false };
+        heartbeatMs: 45_000, silent: false, ready: {}, gapMs: 0 };
     let current = null;
     const serve = client => {
         const send = payload => client.send(JSON.stringify(payload));
         client.on('error', () => {});
         send({ op: 10, d: { heartbeat_interval: discord.heartbeatMs } });
-        client.on('message', text => {
+        client.on('message', async text => {
             const { op, d } = JSON.parse(text);
             if (op === 1) discord.onHeartbeat?.();
             if (discord.silent) return;
@@ -58,7 +58,7 @@ async function createDiscord(t) {
                 if (!discord.answersIdentify) return;
                 sessions.set(id, []);
                 current = { client, id };
-                send({ op: 0, s: 1, t: 'READY', d: { session_id: id, resume_gateway_url: discord.regional.url } });
+                send({ op: 0, s: 1, t: 'READY', d: { ...discord.ready, session_id: id, resume_gateway_url: discord.regional.url } });
             }
             if (op === 6) {
                 discord.resumes++;
@@ -66,7 +66,10 @@ async function createDiscord(t) {
                 const missed = sessions.get(d.session_id);
                 if (!missed) { send({ op: 9, d: false }); return; }
                 current = { client, id: d.session_id };
-                for (const event of missed.filter(event => event.s > d.seq)) send(event);
+                for (const event of missed.filter(event => event.s > d.seq)) {
+                    send(event);
+                    if (discord.gapMs) await wait(discord.gapMs);
+                }
                 send({ op: 0, s: missed.length + 1, t: 'RESUMED', d: {} });
             }
         });
@@ -75,9 +78,9 @@ async function createDiscord(t) {
     discord.regional = await createHost(t, serve);
     discord.setMode = mode => { discord.main.mode = mode; discord.regional.mode = mode; };
     discord.cut = () => { for (const host of [discord.main, discord.regional]) for (const socket of host.sockets) socket.destroy(); };
-    discord.publish = text => {
+    discord.publish = (data, type = 'TEST') => {
         const events = sessions.get(current.id);
-        events.push({ op: 0, s: events.length + 2, t: 'TEST', d: text });
+        events.push({ op: 0, s: events.length + 2, t: type, d: data });
         if (current.client.readyState === current.client.OPEN) current.client.send(JSON.stringify(events.at(-1)));
     };
     return discord;
@@ -123,6 +126,47 @@ describe('Discord gateway recovery', { concurrency: true, timeout: 20_000 }, () 
         assert.deepEqual(bot.received, ['sent during the outage']);
         assert.equal(discord.identifies, 1);
         assert.deepEqual([bot.missed, bot.logs], [[], []], 'a resumed session misses nothing');
+    });
+
+    test('joins, departures and member updates during a short disconnect reach the bot', async t => {
+        const discord = await createDiscord(t);
+        const user = id => ({ id, username: `user-${id}`, discriminator: '0', avatar: null });
+        const member = (id, nick = null) => ({ user: user(id), nick, roles: [], joined_at: '2026-01-01T00:00:00Z' });
+        discord.ready = { user: user('1'), application: { id: '1', flags: 0 }, guilds: [{ id: '10', unavailable: true }] };
+        // Discord repeats the events one after the other, and only then reports the resumed session.
+        discord.gapMs = 20;
+        const silent = { log() { }, warn() { } };
+        const client = new Client({
+            intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+            ws: { buildStrategy: createGatewayStrategy({ consoleObject: silent, retryMs: 20, maxRetryMs: 50, maxResumeRetryMs: 50 }) },
+            rest: { makeRequest: async () => Response.json({ url: discord.main.url, shards: 1,
+                session_start_limit: { total: 1000, remaining: 1000, reset_after: 60_000, max_concurrency: 1 } }) }
+        });
+        t.after(() => client.destroy());
+        passOnRepeatedMemberEvents(client);
+        const seen = [];
+        client.on(Events.GuildMemberAdd, ({ id }) => seen.push(`${id} joined`));
+        client.on(Events.GuildMemberRemove, ({ id }) => seen.push(`${id} left`));
+        client.on(Events.GuildMemberUpdate, (_before, { id, nickname }) => seen.push(`${id} is ${nickname}`));
+        const once = event => new Promise(resolve => { client.once(event, resolve); });
+
+        const ready = once(Events.ClientReady);
+        await client.login('test-token');
+        discord.publish({ id: '10', name: 'Guild', member_count: 3, members: ['1', '2', '3'].map(id => member(id)),
+            roles: [{ id: '10', name: '@everyone', permissions: '0', position: 0 }], channels: [], threads: [], emojis: [], stickers: [],
+            presences: [], voice_states: [], stage_instances: [], guild_scheduled_events: [] }, 'GUILD_CREATE');
+        await ready;
+        const resumed = once(Events.ShardResume);
+        discord.setMode('reset');
+        discord.cut();
+        discord.publish({ guild_id: '10', ...member('4') }, 'GUILD_MEMBER_ADD');
+        discord.publish({ guild_id: '10', user: user('2') }, 'GUILD_MEMBER_REMOVE');
+        discord.publish({ guild_id: '10', ...member('3', 'Renamed') }, 'GUILD_MEMBER_UPDATE');
+        discord.setMode('ok');
+        await resumed;
+        await wait(30);
+        assert.deepEqual(seen, ['4 joined', '2 left', '3 is Renamed']);
+        assert.equal(discord.identifies, 1);
     });
 
     test('an attempt to resume is cut short, while a first connection gets more time', async t => {

@@ -44,7 +44,11 @@ module.exports = {
             logs: spanTask('Log catch-up', 'logs', span => catchUpLogs(guild(), config, span)),
             translations: spanTask('Translation catch-up', 'translations', span => catchUpTranslations(guild(), config, span)),
             giveaways: spanTask('Giveaway message catch-up', 'giveaways', span => updateInterruptedGiveawayMessages(client, config, span)),
-            voice: task('Voice XP catch-up', () => queues.voice.run(ended => awardEndedSession(guild(), config, ended)))
+            // The XP store ignores new work once the bot stops, so a session that is paid meanwhile stays saved.
+            voice: task('Voice XP catch-up', () => queues.voice.run(async ended => {
+                await awardEndedSession(guild(), config, ended);
+                return !signal?.aborted;
+            }))
         };
         let coveredUntil = null;
         const missed = since => {

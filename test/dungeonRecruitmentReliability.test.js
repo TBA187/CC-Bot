@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { REST } = require('discord.js');
 const DungeonRecruitment = require('../commands/dungeon_recruitment.js');
 
 function gate() {
@@ -287,6 +288,7 @@ function restartFixture(t) {
     for (const level of ['log', 'warn']) t.mock.method(console, level, () => {});
     const world = { offline: false, messages: new Map(), sequence: 0 };
     const request = async apply => {
+        await world.failure?.();
         if (world.offline) throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
         return apply();
     };
@@ -310,14 +312,15 @@ function restartFixture(t) {
         t.after(() => { command.stopped = true; });
         return command;
     };
-    const create = async (command, { ping = 'no', killed = false } = {}) => {
+    const create = async (command, { ping = 'no', killed = false, failed = false, acknowledge = async () => {} } = {}) => {
         const interaction = { commandName: 'forlorn', guildId: 'guild', channelId: 'channel', user: { id: 'leader', username: 'Leader' }, member: { displayName: 'Leader' }, client,
             options: { getString: name => ({ dungeon_start: '5h', ping_dungeon_role: ping })[name] ?? null } };
         const respond = payload => { interaction.message = channel.post(payload); return { resource: { message: interaction.message } }; };
-        interaction.deferReply = async () => respond({ loading: true });
+        interaction.deferReply = async () => { await acknowledge(); return respond({ loading: true }); };
         interaction.reply = async payload => respond(payload);
         interaction.editReply = killed ? () => { interaction.reached = true; return new Promise(() => {}); }
-            : async payload => Object.assign(interaction.message, payload, { loading: false });
+            : failed ? async () => { throw new Error('Unavailable'); }
+                : async payload => Object.assign(interaction.message, payload, { loading: false });
         const started = command.execute(interaction);
         if (killed) while (!interaction.reached) await new Promise(resolve => setImmediate(resolve));
         else await started;
@@ -370,6 +373,21 @@ test('a dungeon close that an outage or a kill interrupts is announced once', as
     assert.match(f.buttons(f.world.messages.get(run.messageId)), /"disabled":true/u);
 });
 
+test('a dungeon close that the end of the bot cuts off is announced after the next start', async t => {
+    const f = restartFixture(t), command = f.start();
+    const run = await f.create(command);
+    f.fill(run);
+    // The client has logged out, so its REST client has no token any more.
+    f.world.failure = () => new REST().get('/gateway');
+    const click = f.world.messages.get(run.messageId);
+    await command.closeRun(run.id, 'full', command.client, click).catch(() => {});
+    assert.deepEqual([f.stored()[0]?.status, f.announcements().length], ['open', 0]);
+    f.world.failure = null;
+    const next = f.start();
+    await next.restorePersistedRuns();
+    assert.deepEqual([f.stored(), f.announcements().length], [[], 1]);
+});
+
 test('someone who leaves before a repeated close keeps the dungeon recruitment open', async t => {
     const f = restartFixture(t), command = f.start();
     const run = await f.create(command);
@@ -377,6 +395,39 @@ test('someone who leaves before a repeated close keeps the dungeon recruitment o
     delete run.assignments[run.roles[0].key];
     await command.closeRun(run.id, 'full', command.client);
     assert.deepEqual([run.closed, f.announcements().length], [false, 0]);
+});
+
+test('a dungeon recruitment that could not be started is saved as closed and does not return', async t => {
+    for (const ping of ['no', 'yes']) {
+        const f = restartFixture(t), command = f.start();
+        const save = command.saveRuns.bind(command), saves = [];
+        command.saveRuns = run => { saves.push(run?.status ?? 'open'); return save(run); };
+        await assert.rejects(f.create(command, { ping, failed: true }), /Unavailable/u);
+        assert.deepEqual(f.stored(), []);
+        // MySQL keeps a run open until it is saved together with its closed status.
+        assert.deepEqual(saves, ['open', 'closed_missing_message']);
+        const next = f.start();
+        await next.restorePersistedRuns();
+        assert.equal(next.activeRuns.size, 0);
+        assert.ok([...f.world.messages.values()].every(({ embeds }) => !embeds.length));
+    }
+});
+
+test('a dungeon recruitment is not saved with others before Discord has accepted its command', async t => {
+    const f = restartFixture(t), command = f.start(), answer = gate();
+    const open = await f.create(command);
+    const refused = f.create(command, { acknowledge: async () => {
+        await answer.promise;
+        throw Object.assign(new Error('Unknown interaction'), { code: 10062 });
+    } }).catch(error => error.code);
+    assert.equal(command.activeRuns.size, 2);
+    // Every message in the channel counts towards the next reminder and saves the open runs.
+    await command.handleMessageCreate({ author: { bot: false }, channelId: 'channel', channel: f.channel });
+    await command.pendingStorageWrite;
+    assert.deepEqual(f.stored().map(({ id, reminderCounter }) => [id, reminderCounter]), [[open.id, 1]]);
+    answer.resolve();
+    assert.equal(await refused, 10062);
+    assert.deepEqual(f.stored().map(({ id }) => id), [open.id]);
 });
 
 test('a dungeon recruitment whose creation was cut off gets its panel after the next start', async t => {

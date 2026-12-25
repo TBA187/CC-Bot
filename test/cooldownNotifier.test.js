@@ -1,7 +1,11 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 
 const { Collection } = require('discord.js');
+const PvpKingStorage = require('../commands/pvp-king/utils/pvpKingStorage.js');
 const {
     recentlyNotifiedCooldownUsers,
     shouldNotifyExpiredCooldown,
@@ -57,6 +61,40 @@ test('cooldown notifier recognizes a recent bot ping after a crash', async () =>
 
     // The ping of the third challenger is older than this expiry, so it announced an earlier cooldown.
     assert.deepEqual([...notified], ['challenger-1']);
+});
+
+test('a challenger who asked for it is pinged when a cooldown stored in MySQL expires', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-cooldown-'));
+    const { DB_HOST, DB_USER, DB_NAME } = process.env;
+    Object.assign(process.env, { DB_HOST: 'localhost', DB_USER: 'tester', DB_NAME: 'cc_test' });
+    t.after(() => {
+        fs.rmSync(dir, { recursive: true, force: true });
+        for (const [name, value] of Object.entries({ DB_HOST, DB_USER, DB_NAME })) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+    });
+    const row = { id: 1, challenger_id: 'challenger', challenger_name: 'Challenger', king_id: 'king', king_name: 'King',
+        last_challenge: new Date(Date.now() - COOLDOWN_MS - 60000), notify_on_expire: 1 };
+    const cleared = [], sent = [];
+    // Like MySQL, this returns only the columns that the query names.
+    const query = async (sql, params) => {
+        if (/^\s*UPDATE pvp_king_cooldowns/u.test(sql)) return [{ affectedRows: cleared.push(...params) }];
+        const columns = /SELECT\s+([\w\s,]+?)\s+FROM pvp_king_cooldowns/u.exec(sql)?.[1].split(/\s*,\s*/u) ?? [];
+        return [columns.length ? [Object.fromEntries(columns.map(column => [column, row[column]]))] : []];
+    };
+    const pvpKingStorage = new PvpKingStorage({ db: { query, isDatabaseUnavailableError: () => false }, storageMode: 'auto',
+        dataFile: path.join(dir, 'gold.json') });
+    const king = { id: 'king', displayAvatarURL: () => 'https://cdn.example/avatar.webp' };
+    const channel = { messages: { fetch: async () => new Collection() }, send: async payload => sent.push(payload.content) };
+    const guild = { channels: { cache: new Map([['channel', channel]]) },
+        roles: { cache: new Map([['king-role', { members: new Collection([['king', king]]) }]]) } };
+    const task = startServerCooldownNotifier({ guilds: { cache: new Map([['guild', guild]]) }, user: { id: 'bot' } }, { guildId: 'guild',
+        pvpKingChannelID: 'channel', pvpKingRoleID: 'king-role', pvpServerName: 'Gold', pvpServerEmoji: '', pvpServerColor: 0, pvpKingStorage });
+    try {
+        for (let turn = 0; turn < 50 && !cleared.length; turn++) await new Promise(resolve => setImmediate(resolve));
+    } finally { task.stop(); }
+    assert.deepEqual([sent, cleared], [['<@challenger>'], [1]]);
 });
 
 test('without a king, rows past the notification window are cleared and recent rows wait for a king', async () => {

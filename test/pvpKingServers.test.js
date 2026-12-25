@@ -286,6 +286,41 @@ test('large history replies retain every reign within Discord content limits on 
     }
 });
 
+test('history above 500 crowns shows the newest reigns and the current King on each server', async t => {
+    const f = fixture(t);
+    for (const server of ['gold', 'silver']) {
+        const store = f.stores[server];
+        store.state = store.hydrateState({ history: Array.from({ length: 502 }, (_, index) => ({
+            id: index + 1, king_id: `king-${index + 1}`, king_name: `${server} King ${index + 1}`,
+            total_wins_after: 1, streak_after: 1, created_at: '2026-06-01 00:00:00'
+        })) });
+        const i = f.interaction(server);
+        await load('pvp_history', f.config).execute(i);
+        const content = i.responses.map(payload => payload.content).join('');
+        assert.ok(content.includes(`${server} King 502 is the current PvP King`));
+        assert.deepEqual([...content.matchAll(/ King (\d+)  👑  —  Streak/gu)].map(match => Number(match[1])),
+            [492, 493, 494, 495, 496, 497, 498, 499, 500, 501]);
+        assert.match(content, /View all `502` PvP King entries/u);
+    }
+});
+
+test('history shows when a reign began that is longer than the crowns loaded at first', async t => {
+    const f = fixture(t);
+    for (const server of ['gold', 'silver']) {
+        const store = f.stores[server];
+        // One King defends the crown 900 times, and two others follow.
+        store.state = store.hydrateState({ history: Array.from({ length: 903 }, (_, index) => ({
+            id: index + 1, king_id: `king-${Math.max(0, index - 900)}`, king_name: `King ${Math.max(0, index - 900)}`, total_wins_after: 1, streak_after: 1,
+            created_at: new Date(Date.UTC(2026, 0, 1) + index * 3_600_000).toISOString().slice(0, 19).replace('T', ' ')
+        })) });
+        const i = f.interaction(server);
+        await load('pvp_history', f.config).execute(i);
+        const content = i.responses.map(payload => payload.content).join('');
+        assert.ok(content.includes(`<t:${new Date('2026-01-01 00:00:00').getTime() / 1000}:F>  **—  👑  King 0  👑`), content.slice(0, 600));
+        assert.match(content, /King 2 is the current PvP King/u);
+    }
+});
+
 test('challenge acceptance saves before announcing and ignores simultaneous or stale requests on each server', async t => {
     const f = fixture(t); await seed(f);
     const command = load('pvp_challenge', f.config);
@@ -319,6 +354,93 @@ test('challenge acceptance saves before announcing and ignores simultaneous or s
         assert.equal(save.mock.calls.length, 1, 'an old request cannot extend the cooldown after a restart');
         assert.equal(f.sent.get(channelId).length, 1);
         assert.deepEqual(await store.getCooldown('challenger'), stored);
+    }
+});
+
+test('an answer to a challenger who left the server removes the loading button', async t => {
+    const f = fixture(t); await seed(f);
+    const command = load('pvp_challenge', f.config);
+    for (const server of ['gold', 'silver']) {
+        const answer = f.interaction(server, `${server}-king`);
+        answer.customId = `pvp_accept_${server}-king_challenger`;
+        const { fetch } = answer.guild.members;
+        answer.guild.members.fetch = async id => {
+            if (id === 'challenger') throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+            return fetch(id);
+        };
+        await command.handleButton(answer);
+        answer.guild.members.fetch = fetch;
+        assert.match(answer.responses.at(-1).content, /Challenger not found/u);
+        assert.deepEqual(answer.responses.at(-1).components, []);
+        assert.equal(await f.stores[server].getCooldown('challenger'), null);
+    }
+});
+
+test('an accepted challenge pings only the challenger, whatever nickname the King uses', async t => {
+    const f = fixture(t); await seed(f);
+    for (const server of ['gold', 'silver']) {
+        f.members.get(`${server}-king`).displayName = '@everyone';
+        const answer = f.interaction(server, `${server}-king`);
+        answer.customId = `pvp_accept_${server}-king_challenger`;
+        await load('pvp_challenge', f.config).handleButton(answer);
+        const [announcement] = f.sent.get(answer.channelId);
+        assert.match(announcement.content, /\(@everyone\) accepted a challenge/u);
+        assert.deepEqual(announcement.allowedMentions, { users: ['challenger'] });
+    }
+});
+
+test('a message that Discord refuses leaves no loading button behind, and a refused log hides no answer', async t => {
+    const f = fixture(t); await seed(f);
+    t.mock.method(console, 'warn', () => {});
+    const command = load('pvp_challenge', f.config);
+    const refuse = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013, status: 403 }); };
+    const lastControls = i => i.responses.findLast(payload => 'components' in payload).components;
+    for (const server of ['gold', 'silver']) {
+        const king = `${server}-king`;
+        const click = (user, customId) => Object.assign(f.interaction(server, user), { customId });
+        const { channel } = f.interaction(server), log = f.config.client.channels.cache.get('log');
+        const [send, sendLog] = [channel.send, log.send];
+
+        channel.send = refuse;
+        for (const refused of [click('challenger', `pvp_confirm_yes_${king}_challenger`), click(king, `pvp_decline_${king}_challenger`)]) {
+            await assert.rejects(command.handleButton(refused), /Missing Permissions/u);
+            assert.deepEqual(lastControls(refused), [], refused.customId);
+        }
+        channel.send = send;
+        log.send = refuse;
+        const declined = click(king, `pvp_decline_${king}_challenger`);
+        await command.handleButton(declined);
+        assert.match(declined.responses.at(-1).content, /Challenge Declined/u);
+        const gone = click(king, `pvp_accept_${king}_challenger`), { fetch } = gone.guild.members;
+        gone.guild.members.fetch = async id => (id === 'challenger' ? refuse() : fetch(id));
+        await command.handleButton(gone);
+        gone.guild.members.fetch = fetch;
+        assert.match(gone.responses.at(-1).content, /Challenger not found/u);
+        assert.deepEqual(gone.responses.at(-1).components, []);
+        const accepted = click(king, `pvp_accept_${king}_challenger`);
+        await command.handleButton(accepted);
+        assert.match(accepted.responses.at(-1).content, /Challenge Accepted/u);
+        log.send = sendLog;
+    }
+});
+
+test('an answer that an outage delays and Discord then refuses leaves no loading button behind', async t => {
+    const f = fixture(t); await seed(f);
+    for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, () => {});
+    const command = load('pvp_challenge', f.config);
+    for (const server of ['gold', 'silver']) {
+        const king = `${server}-king`, edits = [];
+        const click = Object.assign(f.interaction(server, king), { customId: `pvp_decline_${king}_challenger` });
+        click.message.id = `request-${server}`;
+        click.channel.messages.edit = async (id, payload) => { edits.push([id, payload]); };
+        click.channel.send = async () => { throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); };
+        await command.handleButton(click);
+        const { jobs } = command.commands.get(click.channelId);
+        clearTimeout(jobs.task.timer);
+        assert.deepEqual(edits, [], 'the answer is still open');
+        click.channel.send = async () => { throw Object.assign(new Error('Missing Permissions'), { code: 50013, status: 403 }); };
+        await jobs.finishAll();
+        assert.deepEqual(edits, [[`request-${server}`, { components: [] }]]);
     }
 });
 
@@ -412,7 +534,7 @@ test('stale leaderboard and event clicks stay on valid pages and expired updates
     t.mock.method(console, 'warn', () => {});
     for (const server of ['gold', 'silver']) {
         const rows = Array.from({ length: 11 }, (_, index) => ({ user_id: String(index), king_name: `King ${index}`,
-            total_wins: 11 - index, longest_streak: 1, first_crowned: Date.now(), crowned_at: Date.now() }));
+            total_wins: 11 - index, longest_streak: 1, first_crowned: new Date(), crowned_at: new Date() }));
         t.mock.method(f.stores[server], 'listStats', async () => rows);
         t.mock.method(f.stores[server], 'countStats', async () => rows.length);
         t.mock.method(f.stores[server], 'getHistoryInfo', async () => ({ totalKingEntries: 11 }));
@@ -433,6 +555,56 @@ test('stale leaderboard and event clicks stay on valid pages and expired updates
             click.update = async () => { throw Object.assign(new Error('Expired'), { code: 10062 }); };
             await assert.doesNotReject(collect(click));
         }
+    }
+});
+
+test('the leaderboard shows and sorts crown dates from the offline copy on each server', async t => {
+    const f = fixture(t);
+    const kings = payload => [...payload.embeds[0].toJSON().description.matchAll(/\*\*(Newest|Middle|Oldest)\*\*/gu)].map(match => match[1]);
+    for (const server of ['gold', 'silver']) {
+        const store = f.stores[server];
+        store.state = store.hydrateState({ stats: [['Newest', 3], ['Oldest', 1], ['Middle', 2]].map(([name, day]) => ({
+            user_id: name, king_name: name, total_wins: 1, longest_streak: 1,
+            first_crowned: `2026-06-0${day} 10:00:00`, crowned_at: `2026-06-0${day} 10:00:00`
+        })) });
+        const i = f.interaction(server);
+        await load('pvp_leaderboard', f.config).execute(i);
+        assert.deepEqual(kings(i.responses[0]), ['Oldest', 'Middle', 'Newest']);
+        assert.ok(i.responses[0].embeds[0].toJSON().description.includes(`<t:${Date.UTC(2026, 5, 1, 10) / 1000}:d>`));
+        const select = f.interaction(server);
+        Object.assign(select, { isStringSelectMenu: () => true, isButton: () => false, values: ['crowned_at_asc'] });
+        await i.collectors[0].listeners('collect')[0](select);
+        assert.deepEqual(kings(select.responses.at(-1)), ['Newest', 'Middle', 'Oldest']);
+    }
+});
+
+test('one unreadable crown date does not hide the leaderboard', async t => {
+    const f = fixture(t);
+    const king = (id, crowned) => ({ user_id: id, king_name: id, total_wins: 1, longest_streak: 1, first_crowned: crowned, crowned_at: crowned });
+    for (const server of ['gold', 'silver']) {
+        // MySQL returns an invalid Date for a zero date.
+        t.mock.method(f.stores[server], 'listStats', async () => [king('Broken', new Date(NaN)), king('Text', 'yesterday'), king('Fine', new Date(Date.UTC(2026, 5, 1)))]);
+        const i = f.interaction(server);
+        await load('pvp_leaderboard', f.config).execute(i);
+        const { description } = i.responses[0].embeds[0].toJSON();
+        assert.ok(description.includes(`<t:${Date.UTC(2026, 5, 1) / 1000}:d>`));
+        assert.doesNotMatch(description, /NaN/u);
+    }
+});
+
+test('the leaderboard disables its controls after 24 hours, when its reply can no longer be edited', async t => {
+    const f = fixture(t);
+    await seed(f);
+    for (const server of ['gold', 'silver']) {
+        const i = f.interaction(server);
+        await load('pvp_leaderboard', f.config).execute(i);
+        const edits = [];
+        i.message.edit = async payload => { edits.push(payload); };
+        i.editReply = async () => { throw Object.assign(new Error('Invalid Webhook Token'), { code: 50027 }); };
+        i.collectors[0].emit('end', new Collection());
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(edits.length, 1);
+        assert.ok(edits[0].components.flatMap(row => row.toJSON().components).every(component => component.disabled));
     }
 });
 

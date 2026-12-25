@@ -31,7 +31,7 @@ function fixture() {
 
     // The answers of the bot stay in the channel, as they do across a restart.
     const addChannel = (id, { withRule = true, readable = true } = {}) => {
-        const messages = [], channel = { id, guild, client, guildId: 'guild', isTextBased: () => true, isThread: () => false, fetches: 0, failures: [], messages: { cache: new Collection() },
+        const messages = [], channel = { id, guild, client, guildId: 'guild', isTextBased: () => true, isThread: () => false, isVoiceBased: () => false, fetches: 0, failures: [], messages: { cache: new Collection() },
             permissionsFor: () => ({ has: () => readable }), get lastMessageId() { return messages.at(-1)?.id ?? null; }, send: async () => assert.fail('no notice is expected') };
         channel.messages.fetch = async ({ limit }) => {
             channel.fetches++;

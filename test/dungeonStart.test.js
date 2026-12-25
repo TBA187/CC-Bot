@@ -70,8 +70,11 @@ test('a Dungeon run whose first response is rejected is not kept', async () => {
         const f = fixture({ ping_dungeon_role: choice });
         const expired = async () => { throw Object.assign(new Error('Unknown interaction'), { code: 10062 }); };
         Object.assign(f.interaction, { reply: expired, deferReply: expired });
+        let saves = 0;
+        f.command.saveRuns = async () => { saves += 1; };
         await assert.rejects(f.command.execute(f.interaction), { code: 10062 });
         assert.equal(f.command.activeRuns.size, 0);
+        assert.equal(saves, 0, 'the storage requires the message ID, which this run never received');
         assert.deepEqual(f.calls, []);
     }
 });

@@ -5,6 +5,35 @@ const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { stopIfOnCooldown } = require('./utils/pvpHelper.js');
 const { splitMessageParts } = require('./utils/pvpMessages.js');
 
+// Consecutive crowns of one King become one reign with its first date and its last streak and wins.
+function toReigns(rows) {
+    const reigns = [];
+    let i = 0;
+    while (i < rows.length) {
+        const currentUserId = rows[i].king_id;
+        let firstRow = rows[i];
+        let lastRowIndex = i;
+
+        for (let j = i + 1; j < rows.length; j++) {
+            if (rows[j].king_id === currentUserId) lastRowIndex = j;
+            else break;
+        }
+
+        const lastRow = rows[lastRowIndex];
+
+        reigns.push({
+            king_id: lastRow.king_id,
+            king_name: lastRow.king_name,
+            created_at: firstRow.created_at,
+            total_wins_after: lastRow.total_wins_after,
+            streak_after: lastRow.streak_after,
+        });
+
+        i = lastRowIndex + 1;
+    }
+    return reigns;
+}
+
 class PvpHistory {
 
     constructor(config) {
@@ -39,44 +68,22 @@ class PvpHistory {
             // Count Total PvP Kings
             const totalKings = await this.db.countStats();
 
-            // Fetch latest 500 entries from history
-            const rowsDesc = await this.db.historyAscending(500);
+            // The oldest reign can have begun before the loaded crowns, so one more than shown is needed.
+            let displayRows;
+            for (let limit = 500; ; limit *= 2) {
+                const rows = await this.db.historyAscending(limit);
+                displayRows = toReigns(rows);
+                if (rows.length < limit || displayRows.length > amount + 1) break;
+            }
 
             // Count all PvP King entries
             const totalKingEntries = await this.db.countHistory();
 
-            if (!rowsDesc.length) {
+            if (!displayRows.length) {
                 return interaction.editReply(`### ⚠️ No PvP King history found for ${this.pvpServerName} ${this.pvpServerEmoji}`);
             }
 
-            // Remove consecutive duplicates and take last streak/wins in block
-            const displayRows = [];
-            let i = 0;
-            while (i < rowsDesc.length) {
-                const currentUserId = rowsDesc[i].king_id;
-                let firstRow = rowsDesc[i];
-                let lastRowIndex = i;
-
-                // Find last consecutive row for this user
-                for (let j = i + 1; j < rowsDesc.length; j++) {
-                    if (rowsDesc[j].king_id === currentUserId) lastRowIndex = j;
-                    else break;
-                }
-
-                const lastRow = rowsDesc[lastRowIndex];
-
-                displayRows.push({
-                    king_id: lastRow.king_id,
-                    king_name: lastRow.king_name,
-                    created_at: firstRow.created_at,
-                    total_wins_after: lastRow.total_wins_after,
-                    streak_after: lastRow.streak_after,
-                });
-
-                i = lastRowIndex + 1;
-            }
-
-            // Fetch 'amount' history entries to show
+            // One reign more than requested, because the last one is the current King and is shown on its own.
             const historyRows = displayRows.slice(-(amount + 1));
             const currentKing = historyRows.pop(); // remove newest entry (current king)
 

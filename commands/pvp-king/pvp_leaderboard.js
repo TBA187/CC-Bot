@@ -10,6 +10,7 @@ const {
     StringSelectMenuBuilder
 } = require('discord.js');
 const { privateFeedback } = require('../../utils/interactionFeedback.js');
+const { utcEventDate } = require('./utils/pvpEvent.js');
 
 class PvpLeaderboard {
     constructor(config) {
@@ -29,8 +30,15 @@ class PvpLeaderboard {
         await interaction.deferReply();
 
         try {
+            // MySQL returns Date objects, and the offline copy stores UTC text. A date that cannot be read counts as the oldest.
+            const crownDate = value => {
+                try { return utcEventDate(value); }
+                catch { return new Date(0); }
+            };
             // Fetch ALL records
-            const rows = await this.db.listStats();
+            const rows = (await this.db.listStats()).map(row => ({
+                ...row, first_crowned: crownDate(row.first_crowned), crowned_at: crownDate(row.crowned_at)
+            }));
 
             if (rows.length === 0) {
                 return interaction.editReply(`### 📜 The Hall of Fame in ${this.pvpServerName} is currently empty!`);
@@ -199,8 +207,9 @@ class PvpLeaderboard {
                 }
             });
 
+            // The interaction can only be edited for 15 minutes, so the bot edits its own message.
             collector.on('end', () => {
-                interaction.editReply({
+                message.edit({
                     components: generateComponents(currentPage, true)
                 }).catch(() => { });
             });

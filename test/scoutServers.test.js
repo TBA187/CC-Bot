@@ -408,6 +408,15 @@ test('add-report sessions post to their bound server channel and ingestor', asyn
     assert.match(lastEdit(submit).content, /Thank you/u);
 });
 
+test('the add-report form accepts ratings of up to four digits only', async () => {
+    const f = fixture('silver');
+    const modal = f.command.viewFor('silver').addReportModal(USER_ID, 'SameOpponent').toJSON();
+    assert.equal(modal.components.map(item => item.component).find(item => item?.custom_id === 'rating').max_length, 4);
+    const submit = interaction({ customId: modal.custom_id, fields: { rating: '99999', team: 'Slowbro: Scald', notes: '' } });
+    await f.command.handleModal(submit);
+    assert.match(lastEdit(submit), /numbers only/u); assert.deepEqual(f.sent, []);
+});
+
 test('tampering with the server suffix cannot reuse another archive modal session', async () => {
     const f = fixture('silver');
     const modal = f.command.viewFor('silver').addReportModal(USER_ID, 'SameOpponent').toJSON();

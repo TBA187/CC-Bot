@@ -291,6 +291,18 @@ for (const accept of [true, false]) test(`author edit ${accept ? 'acceptance' : 
     assert.equal(f.state.audits.length, 1);
 });
 
+test('an accepted edit keeps a short follow-up in its report, while a chat message of its own is no scout', async () => {
+    const details = { classification: 'ignored', opponent_ign: null, ign_normalized: null, review_status: 'pending', team_text: null };
+    for (const [id, expected] of [[CHILD, 'not_required'], [ROOT, 'not_scout']]) {
+        const f = fixture([raw(), { ...raw(id), ...details, message_content: 'Zapdos roost' }]);
+        const before = { messageId: id, classification: 'ignored', reviewStatus: 'not_required', content: 'Zapdos roost', attachments: [], ocrResults: [] };
+        f.state.edit = { status: 'pending', before_json: JSON.stringify(before),
+            after_json: JSON.stringify({ ...before, content: 'Zapdos roost hurricane', reviewStatus: 'pending' }) };
+        const saved = await f.store.resolveEditReview(id, OFFICER, true);
+        assert.deepEqual([saved.message_content, saved.review_status], ['Zapdos roost hurricane', expected]);
+    }
+});
+
 test('accepting a typo preserves the posted date and screenshot URLs and logs only real differences', async () => {
     const { scoutVersion } = require('../features/pvp-scouting/PvpScoutStore');
     const { auditPayload } = require('../features/pvp-scouting/ScoutAuditLogger');

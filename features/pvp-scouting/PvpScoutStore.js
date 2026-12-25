@@ -679,9 +679,9 @@ class PvpScoutStore {
             const before = decode(edit.before_json, {});
             if (accept) {
                 const next = decode(edit.after_json, {});
-                const status = next.classification === 'ignored' || !next.ign
-                    ? (next.classification === 'ignored' ? 'not_scout' : 'pending')
-                    : 'confirmed';
+                // Shorthand such as "Zapdos roost" is no report of its own, but it stays part of the report it follows.
+                const ignored = String(current.root_message_id || id) === id ? 'not_scout' : 'not_required';
+                const status = next.classification === 'ignored' ? ignored : next.ign ? 'confirmed' : 'pending';
                 const reason = status === 'pending'
                     ? (next.reviewReason || 'Officer accepted the edit, but the opponent IGN still needs review.') : null;
                 await connection.query(`

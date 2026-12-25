@@ -1609,7 +1609,7 @@ class Scout {
             modal.addLabelComponents(new LabelBuilder().setLabel('IGN (In-Game Name)').setTextInputComponent(name));
         }
         const rating = new TextInputBuilder().setCustomId('rating').setStyle(TextInputStyle.Short)
-            .setRequired(false).setMaxLength(5).setPlaceholder('Opponent’s PvP rating');
+            .setRequired(false).setMaxLength(4).setPlaceholder('Opponent’s PvP rating');
         const team = new TextInputBuilder().setCustomId('team').setStyle(TextInputStyle.Paragraph)
             .setRequired(true).setMaxLength(4000)
             .setPlaceholder('Landorus, Sash: Explosion\nTorkoal: Stealth Rock\nVictini: V-create');
@@ -1673,7 +1673,7 @@ class Scout {
             await interaction.editReply('Enter a valid in-game name and the opponent’s Pokémon team.');
             return true;
         }
-        if (ratingText && !/^\d{1,5}$/.test(ratingText)) {
+        if (ratingText && !/^\d{1,4}$/.test(ratingText)) {
             await interaction.editReply('PvP Rating must contain numbers only. Please open the form and try again.');
             return true;
         }

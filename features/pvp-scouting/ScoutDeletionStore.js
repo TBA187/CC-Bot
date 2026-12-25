@@ -43,7 +43,8 @@ class ScoutDeletionStore {
         const reportId = String(row.root_message_id || row.message_id);
         const isRoot = reportId === String(row.message_id);
         const root = isRoot ? row : await this.store.getMessage(reportId);
-        if (!visible(root)) return null;
+        // Messages deleted after their report's first message still belong to it while officers decide on that one.
+        if (!visible(root) && (isRoot || !root?.is_deleted || (await this.get(reportId))?.status !== 'pending')) return null;
         if (!isRoot && !['scout', 'review'].includes(row.classification)
             && !String(row.team_text || '').trim() && !hasImageEvidence(row.attachments)) return null;
         await this.store.db.query(`
@@ -51,6 +52,15 @@ class ScoutDeletionStore {
             VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(3))
         `, [String(row.message_id), this.store.channelId, reportId, row.review_status, row.review_status]);
         return { row, root };
+    }
+
+    // Deleted messages that wait for an officer's decision.
+    async undecidedIds() {
+        if (!this.enabled) return new Set();
+        await this.store.ensureSchema();
+        const [rows] = await this.store.db.query(
+            "SELECT message_id FROM pvp_scout_deletions WHERE channel_id = ? AND status = 'pending'", [this.store.channelId]);
+        return new Set(rows.map(row => String(row.message_id)));
     }
 
     async pendingAlerts() {

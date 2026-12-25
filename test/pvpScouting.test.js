@@ -106,6 +106,39 @@ test('keeps filler replies and he/for outside a genuine scout', () => {
     }
 });
 
+test('a report whose name came in a later message stays one report when its messages are grouped again', () => {
+    const row = (id, seconds, content, patch) => ({ message_id: id, root_message_id: '1000', author_id: 'scouter',
+        created_at: new Date(Date.parse('2026-11-12T10:00:00Z') + seconds * 1000), classification: 'scout', review_status: 'not_required',
+        message_content: content, team_text: content.split('\n').filter(line => line.includes(':')).join('\n'),
+        opponent_ign: 'Blackus', ign_normalized: 'blackus', is_deleted: false, ...patch });
+    const later = row('1001', 40, 'Blackus\nVolcarona: Quiver Dance\nHeatran: Magma Storm');
+    const rootOf = first => buildGroupLinks([row('1000', 0, first), later]).messageRoots.get('1001');
+    assert.equal(rootOf('Garchomp: Earthquake\nZapdos: Roost'), '1000');
+    // A first message that names the opponent too makes the later one another report.
+    assert.equal(rootOf('Blackus\nGarchomp: Earthquake\nZapdos: Roost'), '1001');
+});
+
+test('the other messages of a deleted report wait with it for the officers’ decision', async () => {
+    const { PvpScoutIngestor } = require('../features/pvp-scouting/PvpScoutIngestor.js');
+    const row = (id, seconds, content, patch) => ({ message_id: id, root_message_id: '1000', author_id: 'scouter',
+        created_at: new Date(Date.parse('2026-11-12T10:00:00Z') + seconds * 1000), classification: 'scout', review_status: 'not_required',
+        message_content: content, team_text: `- ${content}`, ign_normalized: null, is_deleted: false, ...patch });
+    const regroup = async (undecided, last) => {
+        const rows = [row('1000', 0, 'Gliscor: Toxic', { is_deleted: true, ign_normalized: 'blackus' }), row('1001', 20, 'Garchomp: Earthquake'), last];
+        const links = [];
+        const ingestor = new PvpScoutIngestor({ ocr: {}, channelId: '9', store: { listMessagesAfter: async cursor => cursor ? [] : rows,
+            setRootLinks: async value => links.push(...value), promoteRootIgn: async () => {} } });
+        ingestor.deletions.store.undecidedIds = async () => new Set(undecided);
+        await ingestor.rebuildGroups();
+        return links.map(link => [link.messageId, link.rootMessageId]);
+    };
+    const nameless = row('1002', 40, 'Zapdos: Roost');
+    assert.deepEqual(await regroup(['1000'], nameless), []);
+    assert.deepEqual(await regroup([], nameless), [['1001', '1001'], ['1002', '1001']]);
+    // Messages that name the opponent themselves are a report of their own and stay in /scout.
+    assert.deepEqual(await regroup(['1000'], { ...nameless, ign_normalized: 'blackus' }), [['1001', '1001'], ['1002', '1001']]);
+});
+
 test('live grouping and paged rebuild use the same continuation rules', async () => {
     const {PvpScoutIngestor} = require('../features/pvp-scouting/PvpScoutIngestor.js');
     const rows = [

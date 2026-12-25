@@ -274,7 +274,7 @@ class ScoutDeletionReview {
         return withScoutLoading(interaction, async () => {
             const keep = action !== 'remove';
             let { changed, context } = await this.store.decide(messageId, interaction.user.id, keep);
-            if (changed && keep) await this.regroup();
+            if (changed) await this.regroup();
             if (action === 'repost' && context.deletion.status === 'kept') {
                 try {
                     await this.repost(context);

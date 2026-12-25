@@ -20,6 +20,7 @@ const { matchSpeciesHeading } = require('../features/pvp-scouting/PokemonTeamPar
 const { authorDisplay } = require('../features/pvp-scouting/ScoutAuthorDisplay.js');
 const { refreshImageAttachments } = require('../features/pvp-scouting/ScoutImageUrls.js');
 const { mergeOriginalReport, partitionReportSources } = require('../features/pvp-scouting/ScoutReportSources.js');
+const { fullModalText } = require('../features/pvp-scouting/ScoutReportManager.js');
 const { sourceManagerFor } = require('../features/pvp-scouting/ScoutSourceManager.js');
 const { isButtonLoading } = require('../utils/interactionLoading.js');
 const { scoutPayload, similarNameList, similarNameWarning, withScoutLoading } = require('../features/pvp-scouting/ScoutPresentation.js');
@@ -29,6 +30,8 @@ const { ScoutArchiveView, reportServer } = require('../features/pvp-scouting/Sco
 
 const PREFIX = 'pvp-scout-review:';
 const PAGE_SIZE = 1;
+// Discord's limit for one text field of a form.
+const MAX_FORM_TEXT = 4000;
 
 function clipped(value, max = 3500) {
     const text = String(value || '').trim();
@@ -40,6 +43,17 @@ function formattedReviewReason(value) {
     const escape = text => String(text).replace(/([\\`*_~])/gu, '\\$1');
     return clipped(value, 800).replace(/(^|\n)(-?\s*(?:Plain text IGN|Screenshot (?:OCR|IGN)|Existing IGN):\s*)([^\n]+)/giu,
         (_match, lineStart, label, name) => `${lineStart}${label}**${escape(name.trim())}**`);
+}
+
+// The team and notes that the correction form shows for a report.
+function correctionTexts(row) {
+    const originalSources = row ? partitionReportSources(row, row.linkedSources).originalSources : [];
+    const correctionSources = originalSources.some(source => String(source.message_id) === String(row?.message_id))
+        ? originalSources : row ? [row] : [];
+    const { teamText, notes } = mergeOriginalReport(correctionSources, row?.opponent_ign);
+    const hasRecognizableTeam = teamText.split('\n').some(line =>
+        matchSpeciesHeading(line.replace(/^\s*(?:[-•]|\d+[.)])\s*/u, ''))?.species);
+    return { team: hasRecognizableTeam ? teamText : '', notes };
 }
 
 function csvCell(value) {
@@ -529,21 +543,13 @@ class ScoutReview {
             const rating = new TextInputBuilder().setCustomId('rating').setLabel('PvP rating (optional)').setStyle(TextInputStyle.Short)
                 .setRequired(false).setMaxLength(5);
             if (row?.rating !== null && row?.rating !== undefined) rating.setValue(String(row.rating));
-            const originalSources = row ? partitionReportSources(row, row.linkedSources).originalSources : [];
-            const correctionSources = originalSources.some(source => String(source.message_id) === String(row?.message_id))
-                ? originalSources : row ? [row] : [];
-            const originalReport = mergeOriginalReport(correctionSources, row?.opponent_ign);
-            const combinedTeam = originalReport.teamText;
-            const hasRecognizableTeam = combinedTeam.split('\n').some(line =>
-                matchSpeciesHeading(line.replace(/^\s*(?:[-•]|\d+[.)])\s*/u, ''))?.species);
-            const teamValue = hasRecognizableTeam ? combinedTeam.slice(0, 1000) : '';
-            const notesValue = originalReport.notes.slice(0, 1000);
+            const shown = correctionTexts(row);
             const team = new TextInputBuilder().setCustomId('team').setLabel('Team or readable screenshot details').setStyle(TextInputStyle.Paragraph)
-                .setRequired(false).setMaxLength(1000);
-            if (teamValue) team.setValue(teamValue);
+                .setRequired(false).setMaxLength(MAX_FORM_TEXT);
+            if (shown.team) team.setValue(shown.team.slice(0, MAX_FORM_TEXT));
             const notes = new TextInputBuilder().setCustomId('notes').setLabel('Additional notes').setStyle(TextInputStyle.Paragraph)
-                .setRequired(false).setMaxLength(1000);
-            if (notesValue) notes.setValue(notesValue);
+                .setRequired(false).setMaxLength(MAX_FORM_TEXT);
+            if (shown.notes) notes.setValue(shown.notes.slice(0, MAX_FORM_TEXT));
             modal.addComponents(
                 new ActionRowBuilder().addComponents(ign),
                 new ActionRowBuilder().addComponents(rating),
@@ -604,12 +610,13 @@ class ScoutReview {
                 throw error;
             }
             const knownNames = normalizeIgn(ign) === normalizeIgn(existing.opponent_ign) ? null : await this.knownNames(existing);
+            const shown = correctionTexts(this.reviewRows.get(String(messageId)));
             const saved = await this.store.correctReview(messageId, interaction.user.id, {
                 ign,
                 ignNormalized: normalizeIgn(ign),
                 rating: ratingText ? rating : null,
-                teamText: interaction.fields.getTextInputValue('team').trim() || null,
-                notes: interaction.fields.getTextInputValue('notes').trim() || null
+                teamText: fullModalText(interaction, 'team', shown.team) || null,
+                notes: fullModalText(interaction, 'notes', shown.notes) || null
             }, { requirePending: true, expectedContentHash: this.reviewRows.get(String(messageId))?.content_hash });
             return `✅ Corrected scout report **${canonicalIgn(saved.opponent_ign)}** (\`${messageId}\`).\n`
                 + correctionSummary(existing, saved)

@@ -210,6 +210,31 @@ test('a delayed review screenshot refresh cannot restore a previous archive filt
     }
 });
 
+test('the correction form shows the whole text and keeps what is too long for it', async () => {
+    const f = fixture(), command = new ScoutReview(f.config), { store } = f.contexts[1], { row } = store;
+    const saved = [];
+    store.correctReview = async (_id, _actor, correction) => { saved.push(correction); return row; };
+    const correct = async (notes, change = value => value) => {
+        row.notes = notes;
+        await command.scoped.get('cross').queuePayload(0, 'owner');
+        const open = interaction(`pvp-scout-review:edit:owner:${row.message_id}:0:cross`);
+        open.showModal = async modal => { open.modal = modal.toJSON(); };
+        await command.handleButton(open);
+        const values = Object.fromEntries(open.modal.components.map(({ components: [field] }) => [field.custom_id, field.value || '']));
+        const submit = interaction(`pvp-scout-review:modal:owner:${row.message_id}:0:cross`);
+        submit.fields = { getTextInputValue: name => name === 'ign' ? 'Opponent' : name === 'notes' ? change(values.notes) : values[name] };
+        submit.message = { id: 'panel', components: [] };
+        await command.handleModal(submit);
+        return [values.notes, saved.at(-1).notes];
+    };
+    const long = number => Array.from({ length: number }, (_, index) => `Detail ${index} of this battle.`).join('\n');
+    assert.deepEqual(await correct(long(60)), [long(60), long(60)]);
+    const [shown, kept] = await correct(long(200));
+    assert.deepEqual([shown, kept], [long(200).slice(0, 4000), long(200)]);
+    assert.equal((await correct(long(200), () => 'Short note'))[1], 'Short note');
+    assert.equal(saved.at(-1).teamText, '- Charizard: Roost');
+});
+
 test('review panels and corrections point out similar known names from the report\'s own archive', async () => {
     const setup = () => {
         const f = fixture();

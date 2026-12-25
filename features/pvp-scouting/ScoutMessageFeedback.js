@@ -197,7 +197,9 @@ class ScoutMessageFeedback {
         const row = await this.store.getMessage(message.id);
         if (!row || String(row.channel_id) !== this.channelId) return;
         const age = Date.now() - new Date(row.created_at).getTime();
-        if (!Number.isFinite(age) || age < -5 * 60 * 1000 || age > NEW_FEEDBACK_WINDOW_MS) return;
+        if (!Number.isFinite(age) || age < -5 * 60 * 1000) return;
+        // An older message gets no new reaction, but one it already has follows an edit.
+        if (age > NEW_FEEDBACK_WINDOW_MS) return this.refreshReport(message.id);
         const key = this.jobKey({ root_message_id: row.root_message_id || row.message_id, author_id: row.author_id });
         return this.enqueue(key, async () => {
             const context = await this.reportContext(message.id);
@@ -280,6 +282,12 @@ class ScoutMessageFeedback {
             await this.clearRunFeedback(context.run.slice(0, -1));
             await this.synchronize(latest.message_id, message, true);
             if (this.stopped() || this.closing) return;
+            // A later message can complete the report, as a reply with the missing name does.
+            for (const state of await this.store.messageFeedbackForReport(context.rootId, this.channelId)) {
+                if (String(state.message_id) !== String(latest.message_id)) {
+                    void this.enqueue(state.message_id, () => this.synchronize(state.message_id));
+                }
+            }
             await this.store.clearMessageFeedbackJob(current);
         } catch (error) {
             // Keep the saved job until both Discord feedback and its state have been saved.

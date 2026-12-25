@@ -27,6 +27,8 @@ const MAX_CATCHUP_RETRY_MS = 60 * 60_000;
 const FOLLOW_UP_WINDOW_MS = 15 * 60 * 1000;
 const IMMEDIATE_FOLLOW_UP_WINDOW_MS = 2 * 60 * 1000;
 const NAME_HEADER_WINDOW_MS = 5 * 60 * 1000;
+// The largest rating that the archive's database column can hold.
+const MAX_SAVED_RATING = 65535;
 
 function submittedScoutEmbed(message, botId) {
     if (!botId || String(message.author?.id) !== String(botId)) return null;
@@ -205,7 +207,8 @@ function savedContinuation(row, root) {
     if (rowRating != null && rootRating != null && Number(rowRating) !== Number(rootRating)) return false;
     const stated = normalizeIgn(candidateFromText(row.message_content)?.ign);
     if (stated && root.ign_normalized && stated !== normalizeIgn(root.ign_normalized)) return false;
-    if (!row.reply_to_id && stated && teamSpecies(row).size) return false;
+    // Repeating the opponent alongside a team starts another report. A first message without a name repeats nothing.
+    if (!row.reply_to_id && stated && teamSpecies(row).size && candidateFromText(root.message_content)?.ign) return false;
     // Existing officer-reviewed image pairs can be crops of one battle.
     const reviewed = ['confirmed', 'corrected'].includes(row.review_status);
     if (!row.reply_to_id && hasImageEvidence(row.attachments) && hasImageEvidence(root.attachments) && !reviewed) return false;
@@ -567,7 +570,8 @@ class PvpScoutIngestor {
                     sourceUrl: discordSourceUrl(message), replyToId: null,
                     attachments, ocrResults: [], classification: needsOfficerReview ? 'review' : 'scout',
                     ign, ignNormalized: normalizeIgn(ign),
-                    ignConfidence: 1, ignSource: 'member_submission', rating: ratingText ? Number(ratingText) : null,
+                    ignConfidence: 1, ignSource: 'member_submission',
+                    rating: ratingText && Number(ratingText) <= MAX_SAVED_RATING ? Number(ratingText) : null,
                     teamText, notes: field('Additional Notes'),
                     reviewStatus: needsOfficerReview ? 'pending' : 'confirmed',
                     reviewReason: needsOfficerReview ? 'Manual report team text looks like off-topic spam.' : null,
@@ -1108,6 +1112,11 @@ class PvpScoutIngestor {
         const promotions = [];
         const headers = [];
         const links = new Map();
+        // The other messages of a deleted report wait with it for the officers' decision, unless they form a report that
+        // names its opponent.
+        const undecided = await this.deletions.store.undecidedIds?.() || new Set();
+        const waiting = new Set();
+        const settled = link => !waiting.has(link.messageId) || state.roots.get(link.rootMessageId)?.ign_normalized;
         // Recompute with the live rules, preserving manual overrides. Update
         // only changed links; never reset the entire archive between pages.
         while (true) {
@@ -1122,6 +1131,7 @@ class PvpScoutIngestor {
                 for (const row of [...result.moved, ...chunk]) {
                     const id = String(row.message_id), expected = result.messageRoots.get(id);
                     if (!expected) continue;
+                    if (undecided.has(String(row.root_message_id))) waiting.add(id);
                     const link = grouped.get(id);
                     if (String(row.root_message_id || '') !== expected || link?.teamDetails) {
                         links.set(id, link || { messageId: id, rootMessageId: expected });
@@ -1134,12 +1144,12 @@ class PvpScoutIngestor {
             // A supplement that continues on the next page can still move into its own report.
             const open = new Set((state.supplement?.rows || []).map(row => String(row.message_id)));
             const ready = [...links.values()].filter(link => !open.has(link.messageId));
-            await this.store.setRootLinks(ready, this.channelId);
+            await this.store.setRootLinks(ready.filter(settled), this.channelId);
             for (const link of ready) links.delete(link.messageId);
             cursor = rows.at(-1).message_id;
             if (rows.length < 500) break;
         }
-        await this.store.setRootLinks([...links.values()], this.channelId);
+        await this.store.setRootLinks([...links.values()].filter(settled), this.channelId);
         for (const header of headers) await this.store.promoteNameHeader(header.rootMessageId, header.ign, header.note);
         for (const promotion of promotions) await this.store.promoteRootIgn(promotion.rootMessageId, promotion.sourceMessageId);
         return count;

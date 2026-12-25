@@ -37,6 +37,10 @@ function fixture(rows = [raw()], { failSend = false } = {}) {
         if (q.startsWith('SELECT * FROM pvp_scout_deletions WHERE channel_id')) {
             return [[...state.deletions.values()].filter(item => item.status === 'pending' && !item.alert_message_id).map(item => ({ ...item }))];
         }
+        if (q.startsWith('SELECT message_id FROM pvp_scout_deletions')) {
+            return [[...state.deletions.values()].filter(item => item.channel_id === params[0] && item.status === 'pending')
+                .map(item => ({ message_id: item.message_id }))];
+        }
         if (q.startsWith('UPDATE pvp_scout_deletions SET alert_channel_id')) {
             Object.assign(state.deletions.get(params[4]), { alert_channel_id: params[0], alert_message_id: params[1],
                 deleted_by_id: params[2] ?? state.deletions.get(params[4]).deleted_by_id, images_json: params[3] });
@@ -223,6 +227,20 @@ test('the audit log names a moderator only for a new or grown entry; otherwise t
     try { assert.equal(await f.review.deleter(message, row), null); } finally { console.warn = warn; }
 });
 
+test('messages deleted after the first message of their report are recorded while officers decide on it', async () => {
+    const LATE = '1570000000000000021';
+    const followUp = { root_message_id: ROOT, opponent_ign: null, ign_normalized: null, message_content: 'Zapdos: Roost', team_text: '- Zapdos: Roost' };
+    const f = fixture([raw({ message_id: ROOT, root_message_id: ROOT }), raw(followUp), raw({ ...followUp, message_id: LATE })]);
+    await f.review.capture(ROOT); await f.store.markDeleted(ROOT);
+    assert.equal((await f.review.capture(ID)).root.message_id, ROOT);
+    assert.deepEqual(await f.review.store.undecidedIds(), new Set([ROOT, ID]));
+    assert.equal(f.state.deletions.get(ID).report_id, ROOT);
+    // Once the report is removed, its other messages are not part of a report shown in /scout.
+    await f.review.store.decide(ROOT, OFFICER, false);
+    assert.equal(await f.review.capture(LATE), null);
+    assert.deepEqual(await f.review.store.undecidedIds(), new Set([ID]));
+});
+
 test('Keep restores the report once, and keeping a report that awaited review confirms it', async () => {
     for (const [status, expected, reviewer] of [['not_required', 'not_required', null], ['corrected', 'corrected', null], ['pending', 'confirmed', OFFICER]]) {
         const f = fixture([raw({ review_status: status })]);
@@ -244,13 +262,13 @@ test('Keep restores the report once, and keeping a report that awaited review co
     }
 });
 
-test('Remove leaves the report out of /scout and closes the alert', async () => {
+test('Remove leaves the report out of /scout, regroups its other messages and closes the alert', async () => {
     const f = fixture();
     await f.review.capture(ID); await f.store.markDeleted(ID); await f.review.announce(ID);
     const interaction = buttonInteraction(`scout-deleted:remove:silver:${ID}`);
     await handleScoutDeletionInteraction(interaction, config(f));
     assert.deepEqual([f.state.rows.get(ID).is_deleted, f.state.rows.get(ID).review_status, f.state.deletions.get(ID).status, f.state.regroups],
-        [1, 'not_scout', 'removed', 0]);
+        [1, 'not_scout', 'removed', 1]);
     const panel = interaction.calls.edits.at(-1);
     assert.equal(panel.embeds[0].toJSON().title, '❌ Deleted Scout Report Removed');
     assert.deepEqual(labels(panel), []);

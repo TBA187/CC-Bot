@@ -7,6 +7,16 @@ const { matchSpeciesHeading, mergePreviewTeam, recognizedTerms, setTermLanguages
     = require('../features/pvp-scouting/PokemonTeamParser.js');
 const { extractScoutData, nameOnlyHeader } = require('../features/pvp-scouting/PvpScoutParser.js');
 
+test('a long row of repeated form words is read quickly, and one of them still names the form', () => {
+    for (const word of ['mega', 'm', 'normal']) {
+        const started = performance.now();
+        extractScoutData({ content: `${word} `.repeat(1999 / (word.length + 1)), attachments: [] });
+        assert.ok(performance.now() - started < 5_000, word);
+    }
+    assert.equal(matchSpeciesHeading('mega gengar').species, 'Gengar-Mega');
+    assert.equal(matchSpeciesHeading('normal diancie').species, 'Diancie');
+});
+
 test('repeated misspellings keep their own tolerance and never share a result object', () => {
     // Two wrong letters are repaired in a team preview only.
     const twoEdits = 'Gqrchimp';

@@ -208,6 +208,38 @@ test('an officer decision after the bot reply was deleted by hand still replaces
     assert.equal(f.windows.get(ID).status, 'resolved');
 });
 
+test('the reaction follows an edit made more than a day later, while an old message without one gets none', async () => {
+    const created_at = new Date(Date.now() - 25 * 60 * 60_000);
+    const unclear = { review_status: 'pending', review_reason: 'Opponent IGN was not found.' }, clear = { review_status: 'not_required', review_reason: null };
+    const edited = async (before, after) => {
+        const f = fixture(before);
+        await f.feedback.refreshReport(ID, f.message, true);
+        Object.assign(f.rows.get(ID), after, { created_at });
+        await f.feedback.observeMessage(f.message);
+        return f;
+    };
+    const fixed = await edited(unclear, clear);
+    assert.deepEqual([fixed.states.get(ID).reaction, fixed.deleted], ['👍', ['100']]);
+    const broken = await edited(clear, unclear);
+    assert.deepEqual([broken.states.get(ID).reaction, broken.sent.length, broken.windows.get(ID).status], ['👎', 1, 'waiting']);
+    const old = fixture({ created_at });
+    await old.feedback.observeMessage(old.message);
+    assert.deepEqual([old.states.size, old.reacted.length, old.jobs.size], [0, 0, 0]);
+});
+
+test('a late reply that completes a report also updates the reaction on the first message', async () => {
+    const f = fixture({ created_at: new Date(Date.now() - 20 * 60_000), review_status: 'pending', review_reason: 'Opponent IGN was not found.' });
+    await f.feedback.refreshReport(ID, f.message, true);
+    assert.equal(f.states.get(ID).reaction, '👎');
+    const replyId = String(BigInt(ID) + 1n);
+    Object.assign(f.rows.get(ID), { review_status: 'not_required', review_reason: null });
+    f.rows.set(replyId, scout({ message_id: replyId, root_message_id: ID, reply_to_id: ID }));
+    const job = await f.store.scheduleMessageFeedback(ID, 'member', replyId, Date.now());
+    await f.feedback.finishJob(job, f.source(replyId));
+    await f.feedback.drain();
+    assert.deepEqual([f.states.get(ID).reaction, f.states.get(replyId).reaction, f.deleted], ['👍', '👍', ['100']]);
+});
+
 test('messages joined into one run keep a single reaction, on the last message that has one', async () => {
     const TEAM = '1554691886654955682', OTHER = '1554691886654955683';
     const posted = Date.now() - 3 * 86400000;
@@ -872,6 +904,14 @@ test('bot feedback is excluded from ingestion while valid /scout submissions rem
     message.embeds.push({ title: 'PvP Scout Report — Blacku', description: '- Gliscor: Toxic',
         author: { url: 'https://discord.com/users/12345', name: 'Member' } });
     assert.equal(canArchiveMessage(message, BOT), true);
+});
+
+test('a submitted rating that the archive cannot hold is left out instead of blocking the archive', async () => {
+    const ingestor = new PvpScoutIngestor({ client: { user: { id: BOT } }, store: {}, channelId: CHANNEL, ocr: {} });
+    const saved = async value => (await ingestor.buildRecord({ id: ID, channelId: CHANNEL, author: { id: BOT, bot: true }, embeds: [{
+        title: 'PvP Scout Report — Blacku', description: 'Gliscor: Toxic', fields: [{ name: 'PvP Rating', value }],
+        author: { url: 'https://discord.com/users/12345', name: 'Member' } }] })).rating;
+    assert.deepEqual([await saved('341'), await saved('65535'), await saved('65536')], [341, 65535, null]);
 });
 
 test('Add Scout Report submissions keep officer alerts without reacting to the bot’s submitted embed', async () => {

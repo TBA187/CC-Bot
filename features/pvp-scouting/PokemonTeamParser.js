@@ -248,7 +248,6 @@ for (const [alias, species] of Object.entries({
     hyd: 'Hydreigon',
     wea: 'Weavile',
     usulana: 'Ursaluna',
-    azu: 'Azumarill',
     azum: 'Azumarill',
     cres: 'Cresselia',
     pelli: 'Pelipper',
@@ -462,7 +461,8 @@ function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowB
     }
     // "Mega garde", "M. Garde" and "M - Scizor" name the Mega form.
     const megaPrefix = input.match(/^(?:mega\s*[-.]?|m\s*[-.]|m(?=\s))\s*(?=\p{L})/iu);
-    if (megaPrefix) {
+    // A repeated prefix names no Pokémon. Reading on after each one would take minutes for a long row of them.
+    if (megaPrefix && !/^(?:mega|m)(?![\p{L}\p{N}])/iu.test(input.slice(megaPrefix[0].length))) {
         const rest = input.slice(megaPrefix[0].length);
         const base = matchSpeciesHeading(rest, { preview, allowBroadAlias: true });
         const megaSpecies = base?.species && `${base.species}-Mega`;
@@ -482,7 +482,8 @@ function matchSpeciesHeading(value, { allowTypo = false, preview = false, allowB
         }
     }
     // "Basic Diancie" names Diancie without its Mega form.
-    if (/^(?:basic|normal|regular|non-?mega)$/iu.test(words[0]?.[0] || '') && words[1]) {
+    const plainForm = /^(?:basic|normal|regular|non-?mega)$/iu;
+    if (plainForm.test(words[0]?.[0] || '') && words[1] && !plainForm.test(words[1][0])) {
         const base = matchSpeciesHeading(input.slice(words[1].index), { preview, allowBroadAlias: true });
         if (base?.species && !base.species.includes('-Mega')) return { ...base, end: words[1].index + base.end };
     }
@@ -677,7 +678,7 @@ const TERM_ALIASES = { en: { rockhelmet: 'Rocky Helmet', rockyhelm: 'Rocky Helme
     hfurry: 'Hyperspace Fury', hyperfurry: 'Hyperspace Fury', fyperfurry: 'Hyperspace Fury', hyperfury: 'Hyperspace Fury',
     darkplus: 'Dark Pulse', psyhic: 'Psychic', pshyhic: 'Psychic', pshycic: 'Psychic', drako: 'Draco Meteor',
     procet: 'Protect', taun: 'Taunt', stearock: 'Stealth Rock', steakrock: 'Stealth Rock', stelthrock: 'Stealth Rock',
-    stelthrocks: 'Stealth Rock', srock: 'Stealth Rock', strock: 'Stealth Rock', earq: 'Earthquake',
+    stelthrocks: 'Stealth Rock', earq: 'Earthquake',
     eartquick: 'Earthquake', earthqt: 'Earthquake', utun: 'U-turn', bulet: 'Bullet Punch', dische: 'Discharge',
     nuuzzle: 'Nuzzle', dazleinggleam: 'Dazzling Gleam', flamethorwrer: 'Flamethrower', flamethrowerer: 'Flamethrower',
     solar: 'Solar Beam', endevoar: 'Endeavor', seimisstoss: 'Seismic Toss', semictoss: 'Seismic Toss', boom: 'Explosion',

@@ -5,7 +5,43 @@ const assert = require('node:assert/strict');
 const { inspect } = require('node:util');
 const { Collection, ChannelType, DiscordAPIError, HTTPError, MessageFlags } = require('discord.js');
 const Giveaways = require('../commands/giveaways');
-const { resolveRequiredRoleIds, resolveGiveawayPings, giveawayAutocomplete } = require('../events/giveaways');
+const { resolveRequiredRoleIds, resolveGiveawayPings, giveawayAutocomplete, handleGiveawayButton } = require('../events/giveaways');
+
+test('a long prize with emojis never ends in half a character in the giveaway picker', async () => {
+    const records = Array.from({ length: 4 }, (_, index) => ({ giveaway_id: `long-${index}`, status: 'active', winners_total: 1,
+        host_text: 'H'.repeat(index), prize: '🎉'.repeat(120), ends_at: '2026-12-31T00:00:00.000Z' }));
+    const choices = await giveawayAutocomplete({ options: { getFocused: () => '' } },
+        { giveawayStore: { listGiveaways: async () => records } }, { status: 'active' });
+    assert.equal(choices.length, 4);
+    for (const { name } of choices) {
+        assert.ok(name.length <= 100 && name.length >= 98);
+        assert.ok(name.isWellFormed());
+    }
+});
+
+test('a member who lost the required role can leave a giveaway but not join it again', async () => {
+    const giveaway = { giveaway_id: 'roles', guild_id: 'guild', channel_id: 'channel', message_id: null, prize: 'Prize', winners_total: 1,
+        status: 'active', ends_at: new Date(Date.now() + 3_600_000).toISOString(), required_role_ids: ['123456789012345678'] };
+    let entry = { giveaway_id: 'roles', user_id: 'member', joined_at: '2026-12-24T00:00:00.000Z', left_at: null };
+    const store = {
+        getByMessageId: async () => ['roles', giveaway], getGiveaway: async () => ({ ...giveaway }),
+        getEntry: async () => (entry ? { ...entry } : null), saveEntry: async (_id, _user, saved) => { entry = saved; }
+    };
+    const click = async () => {
+        const answers = [];
+        const member = { id: 'member', displayName: 'Member', roles: { cache: { some: () => false } }, user: { id: 'member' } };
+        const interaction = { customId: 'cc_giveaway:join_leave', message: { id: 'message' }, member, user: { id: 'member' }, client: {},
+            guild: { id: 'guild', members: { cache: new Map([['member', member]]), fetch: async () => member } },
+            deferReply: async () => { }, editReply: async answer => answers.push(answer), followUp: async answer => answers.push(answer) };
+        await handleGiveawayButton(interaction, { giveawayStore: store });
+        return answers;
+    };
+    await click();
+    assert.ok(entry.left_at, 'the entry ends, so the member cannot win any more');
+    const [answer] = await click();
+    assert.match(answer, /You need one of these roles to enter/);
+    assert.ok(entry.left_at);
+});
 const { createInteractionHandler } = require('../app/interactionRouter.js');
 
 const guildId = '1148499020038295582';

@@ -471,7 +471,9 @@ function isBurstNoise(text, skipMarker = '') {
 const LINE_BREAK_RE = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u;
 
 function originalSubtext(text) {
-    const [protectedText, tokens] = protectDiscordTokens(neutralizeBroadcastMentions(text));
+    // A combined reply shows less than this, and escaping the Markdown of a very long message can take seconds.
+    const shown = String(text ?? '').slice(0, MERGED_ORIGINALS_LIMIT + 1);
+    const [protectedText, tokens] = protectDiscordTokens(neutralizeBroadcastMentions(shown));
     const lines = [];
     for (const line of escapeMarkdownSafe(protectedText).split(LINE_BREAK_RE)) {
         const restored = restoreDiscordTokens(line, tokens).split(LINE_BREAK_RE).join(' ').trim();
@@ -511,7 +513,9 @@ function equivalentEdit(beforeText, afterText, glossaryPattern = null) {
         beforeProtected = protectGlossaryTerms(beforeProtected, beforeTokens, glossaryPattern);
         afterProtected = protectGlossaryTerms(afterProtected, afterTokens, glossaryPattern);
     }
+    const hasWords = text => /[\p{L}\p{N}]/u.test(text);
     return JSON.stringify(beforeTokens) === JSON.stringify(afterTokens)
+        && hasWords(beforeProtected) === hasWords(afterProtected)
         && sameEffectiveText(beforeProtected, afterProtected);
 }
 
@@ -723,6 +727,9 @@ class TranslationService {
         this.waiting = new Map();
         this.pendingWaitingEdits = new Map();
         this.pendingWaitingDeletes = new Set();
+        // Messages per channel whose text was taken for a translation, kept until no handler runs in the channel. A change
+        // to one of them waits for the channel lock, and then corrects the posted translation.
+        this.translating = new Map();
         this.rawBurst = new Map();
         this.held = new Map();
         this.heldMessages = new Map();
@@ -802,10 +809,19 @@ class TranslationService {
             const [protectedText] = protectDiscordTokens(extractMessageText(item), { credentialIndicesOut: credentialIndices });
             if (credentialIndices.size || containsCredentials(protectedText, { ignorePlaceholders: true })) continue;
             const line = protectedText.replace(ANY_PLACEHOLDER_TEXT_RE, ' ').split(/\s+/u).filter(Boolean).join(' ');
-            if (line) lines.push(line);
+            // Flags are kept in memory only, so a restart loses those of the messages before it.
+            if (!line || this.detectCrossMessageCredentialTypes(item).length || this.completesCredentialPair(item, prior)) continue;
+            lines.push(line);
         }
         if (!lines.length) return null;
         return [...lines.reverse().join('\n')].slice(-DEEPL_CONTEXT_MAX_CHARS).join('');
+    }
+
+    // Whether a message holds the password for a login in the author's previous message, also with others in between.
+    completesCredentialPair(message, prior) {
+        const previous = prior.find(item => isSameId(item.author.id, message.author.id) && compareIds(item.id, message.id) < 0);
+        return previous !== undefined && this.withinCredentialWindow(previous, message, this.recentCredentialPairSeconds)
+            && Boolean(detectCredentialPair(extractMessageText(previous), extractMessageText(message)));
     }
 
     get skipMarker() {
@@ -1019,6 +1035,7 @@ class TranslationService {
 
     messageIsPendingInChannel(channelId, messageId) {
         const key = String(channelId);
+        if (this.translating.get(key)?.has(String(messageId))) return true;
         if ((this.rawBurst.get(key) ?? []).some(item => isSameId(item.message.id, messageId))) return true;
         if ((this.held.get(key) ?? []).some(item => isSameId(item.messageId, messageId))) return true;
         return (this.waiting.get(key) ?? []).some(msg => isSameId(msg.id, messageId));
@@ -1358,7 +1375,7 @@ class TranslationService {
         const embed = await this.buildGroupEmbed(sources);
         let sent;
         try {
-            sent = await replyTo.reply({ embeds: [embed], allowedMentions: safeAllowedMentions() });
+            sent = await replyTo.reply({ embeds: [embed], allowedMentions: safeAllowedMentions(), failIfNotExists: false });
         } catch (error) {
             if (isGoneOrForbidden(error)) return;
             this.console.warn(`[TRANSLATION] Failed to send translation reply in ${replyTo.channel?.id}:`, error);
@@ -1378,7 +1395,8 @@ class TranslationService {
     async flushHeld(channelId) {
         const key = String(channelId);
         const sources = this.held.get(key) ?? [];
-        const messages = this.heldMessages.get(key) ?? [];
+        // The deletion of a message waits for the channel lock, and then removes its text from the reply.
+        const messages = (this.heldMessages.get(key) ?? []).filter(message => !this.pendingWaitingDeletes.has(String(message.id)));
         this.held.delete(key);
         this.heldMessages.delete(key);
         this.heldFirstMs.delete(key);
@@ -2311,7 +2329,14 @@ class TranslationService {
                 }
 
                 const currentId = String(current.id);
-                if (this.pendingWaitingDeletes.has(currentId)) return;
+                if (this.pendingWaitingDeletes.has(currentId)) {
+                    if (!this.nextWaitingIsSameAuthor(current)) {
+                        // The author's previous messages were left to this one.
+                        await this.translateRawBurst(channelId);
+                        await this.flushHeld(channelId);
+                    }
+                    return;
+                }
                 const editedWaiting = this.pendingWaitingEdits.get(currentId);
                 if (editedWaiting !== undefined) {
                     this.pendingWaitingEdits.delete(currentId);
@@ -2388,6 +2413,11 @@ class TranslationService {
                     const burst = this.rawBurst.get(channelId) ?? [];
                     burst.push(new PendingBurstMessage(current, rawText, arrived));
                     this.rawBurst.set(channelId, burst);
+                    // The checks above can wait for an answer, and the message can change meanwhile.
+                    const lateEdit = this.pendingWaitingEdits.get(currentId);
+                    this.pendingWaitingEdits.delete(currentId);
+                    if (this.pendingWaitingDeletes.has(currentId)) this.discardRawBurstMessage(channelId, currentId);
+                    else if (lateEdit !== undefined) await this.handleMessageEdit(current, lateEdit);
                 }
 
                 if (await this.waitForFollowup(channelId, current, arrived)) return;
@@ -2413,6 +2443,7 @@ class TranslationService {
             if (index >= 0) waiting.splice(index, 1);
             if (!waiting.length && this.waiting.get(channelId) === waiting) {
                 this.waiting.delete(channelId);
+                this.translating.delete(channelId);
                 this.rawBurst.delete(channelId);
                 this.held.delete(channelId);
                 this.heldMessages.delete(channelId);
@@ -2424,6 +2455,13 @@ class TranslationService {
     async translateRawBurst(channelKey) {
         const batch = this.rawBurst.get(channelKey) ?? [];
         this.rawBurst.delete(channelKey);
+        if (!batch.length) return;
+        const translating = this.translating.get(channelKey) ?? new Set();
+        for (const item of batch) translating.add(String(item.message.id));
+        this.translating.set(channelKey, translating);
+        for (const item of batch.filter(({ edited }) => edited)) {
+            if (await this.editEndsTranslation(item.message, item.rawText)) batch.splice(batch.indexOf(item), 1);
+        }
         if (!batch.length) return;
         const lastItem = batch[batch.length - 1];
         const message = lastItem.message;
@@ -2519,6 +2557,19 @@ class TranslationService {
         this.heldMessages.set(channelKey, heldMessageList);
     }
 
+    // Returns whether an edited message is not translated any more, and flags it if it shares a credential. A bare word
+    // can be a password only because of the messages before it, as for a new message.
+    async editEndsTranslation(message, text) {
+        const [noisy, reason] = isBurstNoise(text, this.skipMarker);
+        let kinds = [];
+        if (reason === 'credentials') {
+            kinds = detectCredentialTypes(text);
+            if (!kinds.length) kinds = ['password'];
+        } else if (!noisy) kinds = await this.resolveCrossMessageCredentialTypes(message, text);
+        if (kinds.length) this.recordFlaggedCredentialMessage(message.id, message.channel.id, kinds);
+        return noisy || kinds.length > 0;
+    }
+
     async handleMessageEdit(before, after) {
         if (this.closing || !after) return;
         const afterText = extractMessageText(after);
@@ -2564,31 +2615,21 @@ class TranslationService {
                 } else {
                     item.message = after;
                     item.rawText = afterText;
+                    item.edited = true;
                 }
                 return;
             }
         }
 
         if (!this.replyMap.has(afterId)
+            && !this.translating.get(channelId)?.has(afterId)
             && !(this.held.get(channelId) ?? []).some(source => isSameId(source.messageId, after.id))
             && (this.waiting.get(channelId) ?? []).some(msg => isSameId(msg.id, after.id))) {
             this.pendingWaitingEdits.set(afterId, after);
             return;
         }
 
-        let tracked = this.replyMap.get(afterId);
-        if (tracked === undefined && !this.messageIsPendingInChannel(channelId, after.id)) return;
-        if (tracked !== undefined) {
-            const source = this.sourceOf(tracked, after.id);
-            if (source === null || this.monotonic() - source.createdMs > this.editSyncMs) {
-                this.replyMap.delete(afterId);
-                return;
-            }
-            if (equivalentEdit(source.content, afterText, this.glossary)) {
-                source.content = afterText;
-                return;
-            }
-        }
+        if (!this.replyMap.has(afterId) && !this.messageIsPendingInChannel(channelId, after.id)) return;
         if (!after.guild || !this.isTranslationChannel(channel)) return;
 
         await this.withChannelLock(channelId, async () => {
@@ -2599,13 +2640,7 @@ class TranslationService {
                     heldSource.content = afterText;
                     return;
                 }
-                const [noisy, noiseReason] = isBurstNoise(afterText, this.skipMarker);
-                if (noisy) {
-                    if (noiseReason === 'credentials') {
-                        const kinds = detectCredentialTypes(afterText);
-                        this.recordFlaggedCredentialMessage(after.id, channelId,
-                            kinds.length ? kinds : ['password']);
-                    }
+                if (await this.editEndsTranslation(after, afterText)) {
                     const index = heldSources.indexOf(heldSource);
                     if (index >= 0) heldSources.splice(index, 1);
                     this.heldMessages.set(channelId,
@@ -2632,7 +2667,7 @@ class TranslationService {
                 return;
             }
 
-            tracked = this.replyMap.get(afterId);
+            const tracked = this.replyMap.get(afterId);
             const source = tracked !== undefined ? this.sourceOf(tracked, after.id) : null;
             if (tracked === undefined || source === null) return;
             if (this.monotonic() - source.createdMs > this.editSyncMs) {
@@ -2643,17 +2678,11 @@ class TranslationService {
                 source.content = afterText;
                 return;
             }
+            if (await this.editEndsTranslation(after, afterText)) {
+                await this.removeSource(channel, tracked, source);
+                return;
+            }
             if (isCombinedGroup(tracked)) {
-                const [noisy, noiseReason] = isBurstNoise(afterText, this.skipMarker);
-                if (noisy) {
-                    if (noiseReason === 'credentials') {
-                        const kinds = detectCredentialTypes(afterText);
-                        this.recordFlaggedCredentialMessage(after.id, channelId,
-                            kinds.length ? kinds : ['password']);
-                    }
-                    await this.removeSource(channel, tracked, source);
-                    return;
-                }
                 const candidateSources = tracked.sources.map(item => new TrackedSourceMessage(
                     item.messageId,
                     item === source ? afterText : item.content,
@@ -2682,13 +2711,7 @@ class TranslationService {
                 return;
             }
 
-            const skipResult = shouldSkipTranslation(afterText, { minAlphaChars: this.minAlphaChars, skipMarker: this.skipMarker });
-            if (skipResult.skip) {
-                if (skipResult.reason === 'credentials') {
-                    const kinds = detectCredentialTypes(afterText);
-                    this.recordFlaggedCredentialMessage(after.id, channelId,
-                        kinds.length ? kinds : ['password']);
-                }
+            if (shouldSkipTranslation(afterText, { minAlphaChars: this.minAlphaChars, skipMarker: this.skipMarker }).skip) {
                 await this.removeSource(channel, tracked, source);
                 return;
             }
@@ -2772,6 +2795,7 @@ class TranslationService {
             }
             if (messageId !== undefined && messageId !== null
                 && !this.replyMap.has(String(messageId))
+                && !this.translating.get(channelKey)?.has(String(messageId))
                 && !(this.held.get(channelKey) ?? []).some(source => isSameId(source.messageId, messageId))
                 && (this.waiting.get(channelKey) ?? []).some(msg => isSameId(msg.id, messageId))) {
                 this.pendingWaitingEdits.delete(String(messageId));
@@ -2840,6 +2864,7 @@ class TranslationService {
             this.pendingWaitingEdits.delete(String(msg.id));
             this.pendingWaitingDeletes.delete(String(msg.id));
         }
+        this.translating.delete(key);
         this.held.delete(key);
         this.heldMessages.delete(key);
         this.heldFirstMs.delete(key);

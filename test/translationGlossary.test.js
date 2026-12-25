@@ -72,6 +72,13 @@ test('typo tolerance protects long game terms with a swap or a repeated letter',
     }
 });
 
+test('typo tolerance checks a word that is far longer than every game term without delay', () => {
+    const word = Array.from({ length: 10_000 }, (_, index) => 'abcdefghijklmnoprstuvwz'[(index * 7 + (index >> 3)) % 23]).join('');
+    const tokens = [], started = performance.now();
+    assert.equal(protectGlossaryTerms(word, tokens, buildGlossaryPattern(), { typos: true }), word);
+    assert.ok(performance.now() - started < 1_000);
+});
+
 test('a matcher accepts a precompiled pattern', () => {
     const matcher = buildGlossaryPattern();
     assert.ok(matcher instanceof GlossaryMatcher);

@@ -95,6 +95,8 @@ function message(id, channel, authorId, content, roleIds = []) {
         createdAt: new Date(),
         replies,
         reply: async payload => {
+            // Discord refuses a reply to a deleted message, unless the reply can do without it.
+            if (msg.deleted && payload.failIfNotExists !== false) throw Object.assign(new Error('Unknown message'), { status: 400, code: 50035 });
             replies.push(payload);
             const sent = { id: `${id}-reply`, edit: async () => sent, delete: async () => sent };
             channel.messages.cache.set(sent.id, sent);
@@ -304,6 +306,153 @@ test('an edit or delete while a message waits in its burst applies before anythi
     await service.handleMessageDelete(accidental);
     await deleting;
     assert.deepEqual(accidental.replies, []);
+});
+
+// Too long to be translated together with another message.
+const LONG = 'Please start when ready. '.repeat(45).trim();
+
+// Edits a message, or deletes it with null, at a moment of its translation. Returns the translations that stay visible
+// and the texts that the translation service received.
+async function changeMessage(t, texts, to, { position = 0, during, question = null }) {
+    const { store, provider, service, channel } = setup(t);
+    // All messages have to join the burst before it is translated, also on a busy computer.
+    service.burstGraceSeconds = during === 'burst' ? 0.5 : 0.05;
+    await store.upsertRule({ targetType: 'channel', targetId: channel.id, targetLanguage: 'es' });
+    if (question) await service.handleMessage(message(600, channel, 200, question));
+    const messages = texts.map((text, index) => message(700 + index, channel, 100, text));
+    provider.calls.length = 0;
+    let answer;
+    const answered = new Promise(resolve => { answer = resolve; });
+    const waiting = new Promise(resolve => {
+        const slow = request => async (...args) => {
+            resolve();
+            await answered;
+            return request(...args);
+        };
+        if (during === 'reply') messages.at(-1).reply = slow(messages.at(-1).reply);
+        else provider.translate = slow(provider.translate.bind(provider));
+    });
+    const edits = [];
+    channel.messages.edit = async (id, payload) => { edits.push([id, payload]); };
+
+    const handled = messages.map(msg => service.handleMessage(msg));
+    if (during === 'burst') while ((service.rawBurst.get(channel.id) ?? []).length < messages.length) await sleep(1);
+    else if (during === 'afterwards') {
+        answer();
+        await Promise.all(handled);
+    } else await waiting;
+    const old = messages[position];
+    if (to === null) {
+        old.deleted = true;
+        channel.messages.cache.delete(old.id);
+        handled.push(service.handleMessageDelete(old));
+    } else {
+        messages.push(message(old.id, channel, 100, to));
+        handled.push(service.handleMessageEdit(old, messages.at(-1)));
+    }
+    await sleep(10);
+    answer();
+    await Promise.all(handled);
+    assert.equal(service.messageIsPendingInChannel(channel.id, old.id), false);
+    const shown = new Map(messages.flatMap(msg => msg.replies.map(reply => [`${msg.id}-reply`, reply])));
+    for (const [id, payload] of edits) shown.set(id, payload);
+    for (const id of channel.deleted) shown.delete(id);
+    return { shown: [...shown.values()].map(payload => payload.embeds[0].toJSON().description), sent: provider.calls.map(([text]) => text) };
+}
+
+test('a change while the bot waits for an answer reaches the posted translation', async t => {
+    const [first, second, changed] = ['Please start when ready', 'I am waiting in the channel', 'Please wait for the payment'];
+    for (const { texts, position, to, during, expected } of [
+        { texts: [first], position: 0, to: changed, during: 'request', expected: [`[ES] ${changed}`] },
+        { texts: [first], position: 0, to: changed, during: 'reply', expected: [`[ES] ${changed}`] },
+        { texts: [first, second], position: 0, to: changed, during: 'request',
+            expected: [`-# ${changed}\n-# ${second}\n\n[ES] ${changed}\n[ES] ${second}`] },
+        { texts: [LONG, second], position: 1, to: changed, during: 'earlier request', expected: [`[ES] ${LONG}`, `[ES] ${changed}`] },
+        { texts: [first], position: 0, to: null, during: 'request', expected: [] },
+        { texts: [first, second], position: 0, to: null, during: 'request', expected: [`[ES] ${second}`] },
+        { texts: [first, second], position: 1, to: null, during: 'request', expected: [`[ES] ${first}`] },
+        { texts: [LONG, second], position: 1, to: null, during: 'earlier request', expected: [`[ES] ${LONG}`] }
+    ]) {
+        await t.test(`${to ? 'edit' : 'deletion'} of message ${position + 1} of ${texts.length} during the ${during}`, async t => {
+            t.mock.method(console, 'warn', () => assert.fail('a deletion is no reason for an alert'));
+            assert.deepEqual((await changeMessage(t, texts, to, { position, during })).shown, expected);
+        });
+    }
+});
+
+test('an edit into a password never reaches a translation service', async t => {
+    // A bare word is a password because of the question before it, for an edit just as for a new message.
+    const secret = 'Hunter2xyz99';
+    for (const during of ['burst', 'earlier request', 'request', 'reply', 'afterwards']) {
+        const before = during === 'earlier request' ? LONG : 'I am waiting in the channel';
+        for (const texts of during === 'earlier request' ? [[before, 'One second please my friend']] : [['One second please my friend'], [before, 'One second please my friend']]) {
+            await t.test(`edit during the ${during}, ${texts.length} message(s)`, async t => {
+                const { shown, sent } = await changeMessage(t, texts, secret, { position: texts.length - 1, during, question: 'What is your password?' });
+                assert.deepEqual(sent.filter(text => text.includes(secret)), []);
+                assert.deepEqual(shown, texts.length === 2 ? [`[ES] ${before}`] : []);
+            });
+        }
+    }
+});
+
+test('an edit that leaves no words removes the translation', async t => {
+    for (const to of ['😂😂', '...', '']) {
+        assert.deepEqual((await changeMessage(t, ['Please start when ready'], to, { during: 'afterwards' })).shown, [], JSON.stringify(to));
+    }
+});
+
+test('a deleted message does not take the translation before it along', async t => {
+    const { store, provider, service, channel } = setup(t);
+    await store.upsertRule({ targetType: 'channel', targetId: channel.id, targetLanguage: 'es' });
+    let answer;
+    const answered = new Promise(resolve => { answer = resolve; }), translate = provider.translate.bind(provider);
+    const waiting = new Promise(resolve => {
+        provider.translate = async (...args) => {
+            resolve();
+            await answered;
+            return translate(...args);
+        };
+    });
+    const first = message(700, channel, 100, 'Please start when ready');
+    const handled = [service.handleMessage(first)];
+    await waiting;
+    // The second message arrives during the request and is deleted again.
+    const second = message(701, channel, 100, 'Oops, wrong channel');
+    handled.push(service.handleMessage(second));
+    await sleep(5);
+    await service.handleMessageDelete(second);
+    answer();
+    await Promise.all(handled);
+    assert.equal(description(first), '[ES] Please start when ready');
+    assert.deepEqual(second.replies, []);
+});
+
+test('an edit that is undone during its translation restores the first one', async t => {
+    const { store, provider, service, channel } = setup(t);
+    await store.upsertRule({ targetType: 'channel', targetId: channel.id, targetLanguage: 'es' });
+    const [text, changed] = ['Please start when ready', 'Please wait for the payment'];
+    const original = message(700, channel, 100, text), edits = [];
+    channel.messages.edit = async (_id, payload) => { edits.push(payload.embeds[0].toJSON().description); };
+    await service.handleMessage(original);
+    let answer;
+    const answered = new Promise(resolve => { answer = resolve; }), translate = provider.translate.bind(provider);
+    const waiting = new Promise(resolve => {
+        provider.translate = async (requested, ...args) => {
+            if (requested === changed) {
+                resolve();
+                await answered;
+            }
+            return translate(requested, ...args);
+        };
+    });
+    const edited = message(700, channel, 100, changed), restored = message(700, channel, 100, text);
+    const handled = [service.handleMessageEdit(original, edited)];
+    await waiting;
+    handled.push(service.handleMessageEdit(edited, restored));
+    await sleep(10);
+    answer();
+    await Promise.all(handled);
+    assert.equal(edits.at(-1), `[ES] ${text}`);
 });
 
 test('Less Chatter skips chat replies in any language before the rate limit for every rule type', async t => {
@@ -568,6 +717,32 @@ test('DeepL context uses recent human messages and can be turned off', async t =
     assert.equal(service.deeplContext(current), 'I am waiting at the gym');
     service.settings.deeplContextMessages = 9;
     assert.equal(service.deeplContext(current), 'Can you come to Vermilion?\nI am waiting at the gym');
+});
+
+test('DeepL context leaves out a secret that only its conversation reveals, also after a restart', async t => {
+    const { service, channel } = setup(t);
+    message(1, channel, 200, 'What is your password?');
+    message(2, channel, 100, 'Hunter2xyz99');
+    message(3, channel, 100, 'I am waiting at the gym');
+    // A restarted bot remembers no flagged messages, and the catch-up loads the latest ones into the cache.
+    assert.equal(service.flaggedCredentialMessages.size, 0);
+    assert.equal(service.deeplContext(message(4, channel, 200, 'On my way')), 'What is your password?\nI am waiting at the gym');
+
+    // A login and its password also belong together when someone else writes in between.
+    const other = setup(t);
+    message(1, other.channel, 100, 'usersanem123');
+    message(2, other.channel, 200, 'hello there');
+    message(3, other.channel, 100, 'y83hd90223');
+    assert.doesNotMatch(other.service.deeplContext(message(4, other.channel, 200, 'On my way')), /y83hd90223/u);
+});
+
+test('DeepL context skips messages that consist of server emojis before the longer credential check', t => {
+    const { service, channel } = setup(t);
+    message(1, channel, 100, 'I am waiting at the gym');
+    for (let id = 2; id < 50; id++) message(id, channel, 100, '<:poke:112233445566778899>');
+    const check = t.mock.method(service, 'detectCrossMessageCredentialTypes');
+    assert.equal(service.deeplContext(message(50, channel, 200, 'On my way')), 'I am waiting at the gym');
+    assert.equal(check.mock.callCount(), 1);
 });
 
 test('DeepL rules send recent messages as context', async t => {

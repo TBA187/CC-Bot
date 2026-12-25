@@ -221,18 +221,6 @@ function randomSessionId() {
     return randomBytes(6).toString('base64url');
 }
 
-// Read a value that a concurrently shipped feature module may expose in camelCase or snake_case.
-function readField(source, camelKey, snakeKey) {
-    if (!source || typeof source !== 'object') return null;
-    return source[camelKey] !== undefined ? source[camelKey] : source[snakeKey];
-}
-
-function resultLanguage(result, kind) {
-    return kind === 'source'
-        ? readField(result, 'sourceLanguage', 'source_language')
-        : readField(result, 'targetLanguage', 'target_language');
-}
-
 function orderedLanguageCodes() {
     const popular = new Set(POPULAR_LANGUAGE_CODES);
     return [...POPULAR_LANGUAGE_CODES, ...Object.keys(LANGUAGES).filter(code => !popular.has(code))];
@@ -1124,7 +1112,7 @@ class TranslateCommand {
             const sensitiveKinds = detectSensitiveTypes(rawContent) || [];
             const notice = sensitiveKinds.length
                 ? await service.formatSensitiveNotice(sensitiveKinds, {
-                    languages: [resultLanguage(result, 'source'), resultLanguage(result, 'target')],
+                    languages: [result.sourceLanguage, result.targetLanguage],
                     wholeMessageSkipped: false
                 })
                 : null;
@@ -1303,7 +1291,7 @@ class TranslateCommand {
         const sensitiveKinds = detectSensitiveTypes(session.rawContent) || [];
         const notice = sensitiveKinds.length
             ? await session.service.formatSensitiveNotice(sensitiveKinds, {
-                languages: [resultLanguage(result, 'source'), resultLanguage(result, 'target')],
+                languages: [result.sourceLanguage, result.targetLanguage],
                 wholeMessageSkipped: false
             })
             : null;
@@ -1433,11 +1421,7 @@ class TranslateCommand {
         const { service } = this.serviceAndStore();
         if (!service) return null;
         const context = await service.resolveChannelContext(session.channel, { includePaused: true });
-        for (const rule of [...(readField(context, 'userRules', 'user_rules') ?? []),
-            ...(readField(context, 'roleRules', 'role_rules') ?? [])]) {
-            return rule.rule_key;
-        }
-        return null;
+        return [...context.userRules, ...context.roleRules][0]?.rule_key ?? null;
     }
 
     showRule(session, ruleKey) {
@@ -1694,11 +1678,11 @@ class TranslateCommand {
         const channel = session.channel;
         const guild = channel?.guild ?? null;
         const context = service ? await service.resolveChannelContext(channel, { includePaused: true }) : {};
-        const channelRule = readField(context, 'channelRule', 'channel_rule');
+        const { channelRule, userRules = [], roleRules = [] } = context;
         const hereKeys = [
             ...(channelRule ? [channelRule.rule_key] : []),
-            ...(readField(context, 'userRules', 'user_rules') ?? []).map(rule => rule.rule_key),
-            ...(readField(context, 'roleRules', 'role_rules') ?? []).map(rule => rule.rule_key)
+            ...userRules.map(rule => rule.rule_key),
+            ...roleRules.map(rule => rule.rule_key)
         ];
         const hereRules = session.rules.filter(rule => hereKeys.includes(rule.rule_key));
         const activeHere = hereRules.filter(rule => !rule.paused).length;

@@ -6,9 +6,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { Collection, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { createGiveawayStore, endGiveaway, startGiveawayLoop } = require('../events/giveaways');
 const Giveaways = require('../commands/giveaways');
+
+// Every entrant is still in the server.
+const guilds = { cache: { get: () => ({ roles: { cache: new Collection() },
+    members: { fetch: async ({ user }) => ({ id: user, roles: { cache: new Collection() } }) } }) } };
 
 // Pending-delivery logging is deduplicated per giveaway for the whole process, so log tests use their own IDs.
 function fixture(t, { winners = 2, entries = 6, giveawayId = 'delivery-recovery' } = {}) {
@@ -39,7 +43,7 @@ function fixture(t, { winners = 2, entries = 6, giveawayId = 'delivery-recovery'
         delivered.set(payload.nonce || message.id, message);
         return message;
     } };
-    const client = { user: { id: 'bot' }, channels: { cache: { get: () => channel }, fetch: async () => channel } };
+    const client = { user: { id: 'bot' }, guilds, channels: { cache: { get: () => channel }, fetch: async () => channel } };
     const finish = (activeStore = store, options = {}) => endGiveaway(client, { giveawayStore: activeStore }, initial,
         { drawType: 'end', ...options });
     const restart = async () => {

@@ -1,11 +1,11 @@
 // Manage private message previews, owner-bound editing sessions, and confirmed publication.
 'use strict';
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { hasAllowedRole, currentMember } = require('./permissions.js');
 const { SavedSessions } = require('./savedSessions.js');
 const { addSplitField, sendEmbedMessages } = require('../../utils/embedSplit.js');
 const { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, CheckboxBuilder, EmbedBuilder, FileUploadBuilder, LabelBuilder, MessageFlags, ModalBuilder, RadioGroupBuilder, StringSelectMenuBuilder, TextDisplayBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
-const { DraftValidationError, EmbedDraft, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, MAX_MESSAGE_CONTENT, MAX_TITLE, MAX_AUTHOR_NAME, MAX_FOOTER_TEXT, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_JSON_BYTES, DEFAULT_UPLOAD_LIMIT_BYTES, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, draftFromMessage, loadEmbeddedMessageFiles, validateEmbedDraft, buildMediaFiles, buildMessageAttachmentFiles, relatedAttachmentIdsFromMessage, reconcileEditAttachments, visibleEmbedEditOptions, readAttachmentBytes, exportMessageJson, importMessageJson, formatEmbedChanges, populatedEmbedProperties, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, isImageAttachment } = require('./draft.js');
+const { DraftValidationError, EmbedDraft, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, ownEmbeds, shortenPreview, MAX_MESSAGE_CONTENT, MAX_TITLE, MAX_AUTHOR_NAME, MAX_FOOTER_TEXT, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_JSON_BYTES, DEFAULT_UPLOAD_LIMIT_BYTES, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, draftFromMessage, loadEmbeddedMessageFiles, validateEmbedDraft, buildMediaFiles, buildMessageAttachmentFiles, relatedAttachmentIdsFromMessage, reconcileEditAttachments, visibleEmbedEditOptions, readAttachmentBytes, exportMessageJson, importMessageJson, formatEmbedChanges, populatedEmbedProperties, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, isImageAttachment } = require('./draft.js');
 const PREFIX = 'send_message:';
 const MODAL_PREFIX = `${PREFIX}modal:`;
 const EMPTY_VALUE = 'Not set';
@@ -57,7 +57,7 @@ class EmbedBuilderSession {
         this.draft = draft;
         this.originalDraft = target.message ? draftFromMessage(target.message) : new EmbedDraft();
         this.originalMediaAttachmentIds = target.message ? relatedAttachmentIdsFromMessage(target.message, this.originalDraft) : new Set();
-        this.additionalEmbeds = target.message ? Array.from(target.message.embeds || []).slice(1) : [];
+        this.additionalEmbeds = target.message ? ownEmbeds(target.message).slice(1) : [];
         this.actions = new Map();
         this.modalContexts = new Map();
         this.activeIds = new Set();
@@ -102,7 +102,7 @@ class EmbedBuilderSession {
     appendPreview(lines, emptyMessage) {
         lines.push('### Message/Embed Preview:');
         if (this.draft.messageContent)
-            lines.push(this.draft.messageContent);
+            lines.push(shortenPreview(this.draft.messageContent, MAX_MESSAGE_CONTENT - Array.from(lines.join('\n')).length - 1));
         if (!this.draft.hasEmbedProperties() && !this.additionalEmbeds.length && !this.draft.messageContent && !this.draft.messageAttachments.length)
             lines.push(emptyMessage || '-# - No changes made yet.. Use the **buttons** below to create an embed message.');
     }
@@ -281,13 +281,18 @@ class EmbedBuilderSession {
                 const denied = this.publicationError(interaction, message);
                 if (denied) return this.rejectReservedAction(interaction, denied);
                 this.target.message = message;
-                result = await message.edit({ content: this.draft.messageContent || null, embeds, ...attachments,
+                // Without own embeds, Discord takes care of the previews of the links in the text.
+                result = await message.edit({ content: this.draft.messageContent || null,
+                    ...(embeds.length || ownEmbeds(message).length ? { embeds } : {}), ...attachments,
                     ...(embeds.length ? visibleEmbedEditOptions(message) : {}), allowedMentions: MENTIONS });
             }
             else {
                 const denied = this.publicationError(interaction);
                 if (denied) return this.rejectReservedAction(interaction, denied);
-                result = await this.target.channel.send({ content: this.draft.messageContent || null, embeds, files, allowedMentions: MENTIONS });
+                const payload = { content: this.draft.messageContent || null, embeds };
+                // If only Discord's answer was lost, another click on Send returns the message that is already posted.
+                const nonce = createHash('sha256').update(JSON.stringify([this.sessionId, payload, files.map(file => file.name)])).digest('hex').slice(0, 24);
+                result = await this.target.channel.send({ ...payload, files, allowedMentions: MENTIONS, nonce, enforceNonce: true });
             }
         }
         catch (error) {

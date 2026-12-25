@@ -85,9 +85,8 @@ const _TYPO_WORD_RE = new RegExp(`(?<![\\p{L}\\p{N}_-])\\p{L}{${_TYPO_MIN_LETTER
 const _STRETCH_RE = /(.)\1{2,}/gu;
 const _LETTERS_ONLY_RE = /^\p{L}+$/u;
 
-// Spellings one swap or one repeated letter away from a word, after cutting stretched letters.
-function _typoSpellings(word) {
-    const base = [..._caseFold(word).replace(_STRETCH_RE, '$1$1')];
+// Spellings one swap or one repeated letter away from a word, given as its letters after cutting stretched ones.
+function _typoSpellings(base) {
     const spellings = new Set([base.join('')]);
     for (let index = 1; index < base.length; index += 1) {
         if (base[index] === base[index - 1]) spellings.add([...base.slice(0, index), ...base.slice(index + 1)].join(''));
@@ -105,10 +104,13 @@ class GlossaryMatcher {
         this.alwaysPattern = alwaysPattern;
         this.combinedPattern = combinedPattern;
         this.typoTerms = typoTerms;
+        this.longestTypoTerm = Math.max(0, ...[...typoTerms].map(term => [...term].length));
     }
 
     matchesTypo(word) {
-        return this.typoTerms.size > 0 && [..._typoSpellings(word)].some(spelling => this.typoTerms.has(spelling));
+        const base = [..._caseFold(word).replace(_STRETCH_RE, '$1$1')];
+        // A spelling is at most one letter shorter than the word.
+        return base.length <= this.longestTypoTerm + 1 && [..._typoSpellings(base)].some(spelling => this.typoTerms.has(spelling));
     }
 
     hasPokemonContext(text) {

@@ -924,7 +924,12 @@ class InviteTracker {
             return stayed >= 0 && stayed <= 600;
         });
         if (churn.length >= 10 && departed.length * 100 >= 60 * churn.length) {
-            this.incident(`d${utcDateKey(now).replaceAll('-', '')}`, 'churn', churn,
+            // An undecided case takes up new joins, also after midnight, so the same joins are not reported twice.
+            const churnIds = new Set(churn.map(record => record.id));
+            const active = Object.values(this.data.incidents).reverse().find(caseRecord => caseRecord.kind === 'churn'
+                && incidentRequiresReview(this.data, caseRecord) && caseRecord.records.some(id => churnIds.has(id)));
+            const cases = [...new Set([...(active ? active.records : []), ...churnIds])].map(key => this.data.sessions[key]);
+            this.incident(active ? active.id : `d${utcDateKey(now).replaceAll('-', '')}`, 'churn', cases,
                 [`Rapid departures: ${departed.length} of ${churn.length} joins in the last day left within 10 minutes.`], 40);
         }
         const referrals = new Map();
@@ -1294,6 +1299,8 @@ class InviteTracker {
                 this.retryAlertAt.set(incidentId, this.monotonic() + 60_000);
                 this.console.log('[CC LOG] Suspicious invite alert delivery failed; the case remains queued.', error);
             }
+            // Alerts are paced. Joins that arrived meanwhile are checked first, while it is still clear which link each one used.
+            if (this.queue.length) return;
         }
     }
 
@@ -1335,7 +1342,7 @@ class InviteTracker {
                     }
                     return board.publication_id;
                 });
-                if (await this.updateBoard(boardId, channel, { force: true })) return structuredClone(this.data.leaderboards[boardId]);
+                if (await this.updateBoardForCommand(boardId, channel)) return structuredClone(this.data.leaderboards[boardId]);
             }
             throw new InviteError('The leaderboard message disappeared during publication. Run `/invites perm` again.');
         });
@@ -1388,7 +1395,7 @@ class InviteTracker {
                 }
                 throw error;
             }
-            if (!await this.updateBoard(boardId, channel, { force: true })) {
+            if (!await this.updateBoardForCommand(boardId, channel)) {
                 throw new InviteError('The message of that live leaderboard was deleted, so the board was unregistered. '
                     + 'Run `/invites perm` to publish a new one.');
             }
@@ -1708,6 +1715,18 @@ class InviteTracker {
                 }
             }
         });
+    }
+
+    // The board stays registered when Discord refuses its message, so the reply says what is missing and what happens next.
+    async updateBoardForCommand(boardId, channel) {
+        try {
+            return await this.updateBoard(boardId, channel, { force: true });
+        } catch (error) {
+            if (!isForbidden(error)) throw error;
+            throw new InviteError(`The bot is not allowed to post the live leaderboard in <#${channel.id}>. Allow it View Channel, `
+                + 'Send Messages, Embed Links and Read Message History there. The leaderboard stays registered and appears within '
+                + 'a few minutes after that. To cancel it, unregister it in `/invites config`.', { cause: error });
+        }
     }
 
     async updateBoard(boardId, channel, { force = false } = {}) {

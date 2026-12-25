@@ -10,8 +10,11 @@ const {
     startGiveawayLoop, giveawayEndedWithinRerollWindow, giveawayAutocomplete, handleGiveawayButton
 } = require('../events/giveaways');
 const Giveaways = require('../commands/giveaways');
-const { MessageFlags } = require('discord.js');
+const { Collection, MessageFlags } = require('discord.js');
 
+// Every entrant is still in the server.
+const guilds = { cache: { get: () => ({ roles: { cache: new Collection() },
+    members: { fetch: async ({ user }) => ({ id: user, roles: { cache: new Collection() } }) } }) } };
 const copy = value => JSON.parse(JSON.stringify(value));
 const outage = () => Object.assign(new Error('test database disconnected'), { code: 'ECONNRESET' });
 const iso = delta => new Date(Date.now() + delta).toISOString();
@@ -218,7 +221,7 @@ function fixture(t, changes = {}, { jsonOnly = false, db = null } = {}) {
         messages.set(payload.nonce || message.id, message);
         return message;
     } };
-    const client = { channels: { cache: { get: () => channel }, fetch: async () => channel } };
+    const client = { guilds, channels: { cache: { get: () => channel }, fetch: async () => channel } };
     const finish = (activeStore = store, options = {}) => endGiveaway(client, { giveawayStore: activeStore }, g,
         { drawType: 'end', ...options });
     const entry = (id, changes = {}) => {

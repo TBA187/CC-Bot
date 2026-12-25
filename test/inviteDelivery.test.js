@@ -606,6 +606,20 @@ test('a review alert mentions only the owner', async () => {
     assert.equal(tracker.data.incidents.case1.message_id, '555');
 });
 
+test('joins that arrive while alerts are sent are checked before the next alert', async () => {
+    const { tracker, guild, channel } = delivery();
+    for (const id of ['1', '2']) {
+        const record = addReferral(tracker, guild, 120 + Number(id), { spammer: true });
+        tracker.incident(`case${id}`, 'member', [record], ['Evidence for staff review.'], 60);
+    }
+    // Even while joins never stop, each round sends one alert.
+    for (const sent of [1, 2]) {
+        tracker.enqueue('join', { id: '500' });
+        await tracker.sendAlerts();
+        assert.equal(channel.send.calls.length, sent);
+    }
+});
+
 test('a review alert has a persistent Review button for its case', async () => {
     const { tracker, channel, incident } = delivery();
     incident();

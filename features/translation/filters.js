@@ -1055,7 +1055,6 @@ function _classifyCandidateForAnchor(kind, cleaned, options = {}) {
     const connectorCount = options.connectorCount ?? 0;
     const sawCopula = options.sawCopula ?? false;
     if (!cleaned || cleaned.includes('\x00') || cleaned.endsWith('?')) return null;
-    const strongPw = kind === 'password' || (kind === 'pass' && sawCopula);
     if (kind === 'api') {
         return _isApiSecretValue(cleaned) ? 'password' : null;
     }
@@ -1971,7 +1970,7 @@ function detectCredentialTypes(text) {
 
 function containsCredentials(text, options = {}) {
     const ignorePlaceholders = options.ignorePlaceholders ?? false;
-    if (ignorePlaceholders && _ANY_PLACEHOLDER_RE.test(String(text ?? ''))) {
+    if (ignorePlaceholders && _hasMatch(_ANY_PLACEHOLDER_RE, String(text ?? ''))) {
         // Placeholders are scrubbed when verifying a post-masking safety buffer.
         const sanitized = _stripMaskedForCredentialCheck(text, { ignorePlaceholders: true });
         return findCredentialSpans(sanitized).length > 0;

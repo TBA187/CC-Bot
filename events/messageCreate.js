@@ -1,8 +1,10 @@
 // Handle the write and welcome prefix commands and log published messages.
 
-const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
+const { EmbedBuilder, AttachmentBuilder, PermissionFlagsBits } = require('discord.js');
 const path = require('path');
 const { addSplitField, sendEmbedMessages } = require('../utils/embedSplit.js');
+
+const MESSAGE_LIMIT = 2000;
 
 function formatMessageContentForLog(content) {
     const text = String(content || '').trim().replace(/```/g, '``\u200B`') || '*No text content (Image only)*';
@@ -49,7 +51,7 @@ module.exports = {
                 newMessage = newMessage.slice(3).trim(); // Remove "-h "
             }
 
-            const attachment = message.attachments.first();
+            const files = [...message.attachments.values()].map(attachment => attachment.url);
             let finalContent = newMessage || '';
 
             if (!isStaff) {
@@ -59,8 +61,20 @@ module.exports = {
 
             const payload = {
                 content: finalContent.trim() || null,
-                files: attachment ? [attachment.url] : []
+                files
             };
+            // Counted by code points, so no text is refused that Discord might accept.
+            const excess = [...(payload.content ?? '')].length - MESSAGE_LIMIT;
+            if (excess > 0) {
+                return message.reply({
+                    content: `### ❌  This message is **${excess}** character${excess === 1 ? '' : 's'} too long. Please shorten it and try again.`
+                });
+            }
+            // The bot's own permissions can allow pings of @everyone and any role, which members must not gain.
+            if (!isStaff && !message.channel.permissionsFor(message.member)?.has(PermissionFlagsBits.MentionEveryone)) {
+                const roles = message.mentions.roles.filter(role => role.mentionable).map(role => role.id);
+                payload.allowedMentions = { parse: ['users'], roles };
+            }
 
             try {
                 const sentMessage = await message.channel.send(payload);

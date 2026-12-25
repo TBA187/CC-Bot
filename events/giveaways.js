@@ -18,10 +18,11 @@ const { brandingImageURL } = require('../config.json');
 const { IMAGE_EXTENSIONS, downloadDiscordFile, messageFileLink } = require('../features/message-builder/draft.js');
 const { abortable } = require('../utils/abortable.js');
 const { DiscordEditPacer } = require('../utils/discordEditPacer.js');
+const { fitsOneMessage } = require('../utils/embedSplit.js');
 const { FailureStreak } = require('../utils/failureStreak.js');
 const { privateFeedback } = require('../utils/interactionFeedback.js');
 const { readJsonObject, writeJsonIfChanged } = require('../utils/jsonFile.js');
-const { isTransientDiscordError, networkErrorCode } = require('../utils/networkErrors.js');
+const { availableGuild, isTransientDiscordError, networkErrorCode } = require('../utils/networkErrors.js');
 const { parseRelativeDuration, addRelativeDuration } = require('../utils/durations.js');
 const { runPart } = require('../utils/retryingTask.js');
 
@@ -42,6 +43,8 @@ const MAX_WINNERS = 500;
 const GIVEAWAY_REROLL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const GIVEAWAY_REROLL_EXPIRED_MESSAGE = 'The 7-day reroll window for that giveaway has expired.';
 const GIVEAWAY_LIST_PAGE_SIZE = 10;
+// Prizes are shown in full if a page of the list fits into one embed, and otherwise cut to one of these lengths.
+const GIVEAWAY_LIST_PRIZE_LENGTHS = [Infinity, 100, 50, 20];
 const PARTICIPANTS_PAGE_SIZE = 30;
 const RESTRICTED_ROLE_NAME_LIMIT = 10;
 const RESTRICTED_ROLE_NAMES_LENGTH = 1500;
@@ -71,6 +74,7 @@ const GIVEAWAY_RECOVERY_SWEEP_MS = 60 * 60 * 1000;
 // Announcements and paced edits can delay the message update of a change by this long.
 const GIVEAWAY_UPDATE_MARGIN_MS = 10 * 60 * 1000;
 const GIVEAWAY_MIN_RETRY_MS = 60 * 1000;
+const GIVEAWAY_CLOCK_RETRY_MS = 2 * 1000;
 const GIVEAWAY_END_LEASE_SECONDS = 300;
 const GIVEAWAY_ANNOUNCEMENT_HISTORY_LIMIT = 5000;
 const GIVEAWAY_ANNOUNCEMENT_HISTORY_TIMEOUT_MS = 20000;
@@ -148,6 +152,8 @@ const GIVEAWAY_DELIVERY_ALERTS = new Map();
 // The scheduler retries due giveaways every minute; an unexpected failure alerts once until it succeeds.
 const GIVEAWAY_SCHEDULER_FAILURES = new FailureStreak();
 const GIVEAWAY_REFRESHES = new Map();
+// Waits before a redraw is repeated that a temporary problem defeated. Otherwise an ended giveaway could keep its button.
+const GIVEAWAY_REDRAW_DELAYS_MS = [15_000, 60_000, 300_000, 900_000];
 // Giveaway ID -> thumbnail saved by /giveaway edit whose file the giveaway message does not hold yet.
 const GIVEAWAY_THUMBNAIL_UPLOADS = new Map();
 const GIVEAWAY_EDIT_PACER = new DiscordEditPacer({ routeDelayMs: GIVEAWAY_EDIT_DELAY_MS,
@@ -300,6 +306,46 @@ function chooseWinners(entries, winnerCount, excludedUserIds = new Set()) {
         selected.push(...sample(previousWinners, Math.min(needed - selected.length, previousWinners.length)));
     }
     return selected;
+}
+
+// Discord answers who an entrant is now, because the member cache can miss a departure or a role change.
+async function canStillWin(guild, userId, requiredRoleIds) {
+    try {
+        return userHasRequiredRole(await guild.members.fetch({ user: userId, force: true }), requiredRoleIds);
+    } catch (err) {
+        if ([RESTJSONErrorCodes.UnknownMember, RESTJSONErrorCodes.UnknownUser].includes(err?.code)) return false;
+        throw err;
+    }
+}
+
+// Draws until there are enough winners who are still in the server with a required role, or no entrant is left.
+async function drawWinners(client, giveaway, entries, winnerCount, excludedUserIds) {
+    const winners = [], skippedUserIds = [];
+    let open = activeEntries(entries);
+    if (!open.length) return { winners, skippedUserIds };
+    try {
+        const guild = availableGuild(client, String(giveaway.guild_id));
+        // Nobody can have a role that was deleted, so it is not required any more.
+        const requiredRoleIds = giveawayRequiredRoleIds(giveaway).filter(roleId => guild.roles.cache.has(roleId));
+        while (winners.length < winnerCount && open.length) {
+            const drawn = chooseWinners(open, winnerCount - winners.length, excludedUserIds);
+            const canWin = await Promise.all(drawn.map(entry => canStillWin(guild, String(entry.user_id), requiredRoleIds)));
+            for (const [index, entry] of drawn.entries()) {
+                if (canWin[index]) winners.push(entry);
+                else skippedUserIds.push(String(entry.user_id));
+            }
+            open = open.filter(entry => !drawn.includes(entry));
+        }
+    } catch (err) {
+        if (isUnexpectedDeliveryError(err)) throw err;
+        // The scheduler repeats the draw. A member who can no longer win must not be drawn meanwhile.
+        throw new GiveawayFinalizationDeferred(`Discord did not confirm who can still win (${deliveryFailureReason(err)}). Please try again shortly.`);
+    }
+    if (skippedUserIds.length) {
+        console.log(`[CC LOG] The draw of giveaway ${giveaway.giveaway_id} skipped ${skippedUserIds.length} entrant(s) who left the server`
+            + ` or have no required role: ${skippedUserIds.slice(0, 20).join(', ')}${skippedUserIds.length > 20 ? ', …' : ''}`);
+    }
+    return { winners, skippedUserIds };
 }
 
 function sample(items, count) {
@@ -1828,7 +1874,7 @@ async function updateInterruptedGiveawayMessages(client, config, { since }) {
     }
 }
 
-function refreshGiveawayMessage(client, config, giveaway, { disabled = null } = {}) {
+function refreshGiveawayMessage(client, config, giveaway, { disabled = null, attempt = 0 } = {}) {
     if (!giveaway?.giveaway_id) return Promise.resolve();
 
     const giveawayId = String(giveaway.giveaway_id);
@@ -1847,6 +1893,19 @@ function refreshGiveawayMessage(client, config, giveaway, { disabled = null } = 
             while (pending.dirty) {
                 pending.dirty = false;
                 await refreshGiveawayMessageNow(client, config, giveawayId, { disabled: pending.disabled });
+            }
+        } catch (error) {
+            if (!isTransientDiscordError(error)) throw error;
+            const delay = GIVEAWAY_REDRAW_DELAYS_MS[attempt];
+            const cause = networkErrorCode(error) || error.status || error.name;
+            // Staff are alerted only when the bot gives up.
+            (delay ? console.log : console.warn)(`[CC LOG] The message of giveaway ${giveawayId} could not be updated (${cause}).`,
+                delay ? `Trying again in ${delay / 1000} seconds.` : 'Its next change updates it.');
+            if (delay) {
+                setTimeout(() => void refreshGiveawayMessage(client, config, { giveaway_id: giveawayId },
+                    { disabled: pending.disabled, attempt: attempt + 1 }).catch(failure => {
+                    console.error(`[CC LOG] The message of giveaway ${giveawayId} could not be updated:`, failure);
+                }), delay).unref?.();
             }
         } finally {
             GIVEAWAY_REFRESHES.delete(giveawayId);
@@ -1867,6 +1926,7 @@ async function refreshGiveawayMessageNow(client, config, giveawayId, { disabled 
         message = await channel.messages.fetch(giveaway.message_id);
     } catch (err) {
         if (err?.code === 10008) discardGiveawayThumbnailUpload(giveawayId);
+        if (isTransientDiscordError(err)) throw err;
         return;
     }
 
@@ -1909,6 +1969,8 @@ async function refreshGiveawayMessageNow(client, config, giveawayId, { disabled 
             // A rejected upload would fail every later redraw; network and server errors keep it for the next one.
             settleGiveawayThumbnailUpload(giveawayId, upload, 'rejected');
             console.warn(`[CC LOG] Discord rejected the new thumbnail of giveaway ${giveawayId} (${deliveryFailureReason(err)}). The message keeps its current thumbnail.`);
+        } else if (isTransientDiscordError(err)) {
+            throw err;
         }
     }
 }
@@ -1984,9 +2046,9 @@ async function renewGiveawayClaim(store, giveawayId, claim, onWriteStart) {
 }
 
 async function publishGiveawayEnd(client, config, giveaway, winnerIds, { requireMysql, endClaim, onWriteStart,
-    drawId = giveaway.end_draw_id }) {
+    drawId = giveaway.end_draw_id, skippedCount = 0 }) {
     await renewGiveawayClaim(config.giveawayStore, giveaway.giveaway_id, endClaim, onWriteStart);
-    const delivery = await announceGiveawayDraw(client, giveaway, winnerIds, { drawType: 'end', drawId,
+    const delivery = await announceGiveawayDraw(client, giveaway, winnerIds, { drawType: 'end', drawId, skippedCount,
         beforeSend: () => renewGiveawayClaim(config.giveawayStore, giveaway.giveaway_id, endClaim, onWriteStart),
         receipts: giveaway.end_notification_receipts, saveReceipt: async (index, message) => {
             await renewGiveawayClaim(config.giveawayStore, giveaway.giveaway_id, endClaim, onWriteStart);
@@ -2027,7 +2089,7 @@ async function publishGiveawayEnd(client, config, giveaway, winnerIds, { require
 
 async function publishGiveawayReroll(client, config, giveaway, draw, { requireMysql, endClaim, onWriteStart }) {
     const delivery = await announceGiveawayDraw(client, giveaway, draw.winner_user_ids || [], { drawType: 'reroll',
-        drawId: draw.draw_id,
+        drawId: draw.draw_id, skippedCount: draw.skipped_count,
         beforeSend: () => renewGiveawayClaim(config.giveawayStore, giveaway.giveaway_id, endClaim, onWriteStart),
         receipts: giveaway.reroll_announcement.receipts, saveReceipt: async (index, message) => {
             await renewGiveawayClaim(config.giveawayStore, giveaway.giveaway_id, endClaim, onWriteStart);
@@ -2099,7 +2161,7 @@ async function endGiveawayLocked(client, config, giveaway, { actor = null, drawT
             const winnerIds = (previousEndDraw.winner_user_ids || []).map(String);
             const endedAt = previousEndDraw.drawn_at || utcNowIso();
             if (endAnnouncementPending(current)) return [await publishGiveawayEnd(client, config, current, winnerIds,
-                { requireMysql, endClaim, onWriteStart, drawId: previousEndDraw.draw_id }), winnerIds];
+                { requireMysql, endClaim, onWriteStart, drawId: previousEndDraw.draw_id, skippedCount: previousEndDraw.skipped_count }), winnerIds];
             await renewGiveawayClaim(config.giveawayStore, giveawayId, endClaim, onWriteStart);
             onWriteStart?.();
             const recoveredEnd = { status: GIVEAWAY_ENDED, ended_at: endedAt, winner_user_ids: winnerIds,
@@ -2109,7 +2171,7 @@ async function endGiveawayLocked(client, config, giveaway, { actor = null, drawT
             const recovered = savedRecovery || { ...current, ...recoveredEnd };
             if (recovered.status !== GIVEAWAY_ENDED) throw new GiveawayFinalizationDeferred('The recovered giveaway end was not saved.');
             return [await publishGiveawayEnd(client, config, recovered, winnerIds,
-                { requireMysql, endClaim, onWriteStart }), winnerIds];
+                { requireMysql, endClaim, onWriteStart, skippedCount: previousEndDraw.skipped_count }), winnerIds];
         }
         if (current.status === GIVEAWAY_ENDED) throw new GiveawayFinalizationDeferred('The saved end draw could not be found.');
     } else if (drawType === 'reroll' && current.status !== GIVEAWAY_ENDED) {
@@ -2136,7 +2198,7 @@ async function endGiveawayLocked(client, config, giveaway, { actor = null, drawT
         for (const userId of current.winner_user_ids || []) excluded.add(String(userId));
     }
 
-    const winners = chooseWinners(entries, count, excluded);
+    const { winners, skippedUserIds } = await drawWinners(client, current, entries, count, excluded);
     let winnerIds = winners.map(entry => String(entry.user_id));
     let now = utcNowIso();
     const drawId = makeDrawId(giveawayId, drawType);
@@ -2147,7 +2209,8 @@ async function endGiveawayLocked(client, config, giveaway, { actor = null, drawT
         drawn_by_id: drawType === 'end' && current.end_requested_at ? current.end_requested_by_id : actor?.id ?? null,
         drawn_by_name: drawType === 'end' && current.end_requested_at ? current.end_requested_by_name : actor?.displayName ?? actor?.username ?? null,
         drawn_at: now,
-        eligible_count: activeEntries(entries).length,
+        eligible_count: activeEntries(entries).length - skippedUserIds.length,
+        skipped_count: skippedUserIds.length,
         winner_user_ids: winnerIds
     };
     let rerollAnnouncement = null;
@@ -2185,15 +2248,15 @@ async function endGiveawayLocked(client, config, giveaway, { actor = null, drawT
     if (drawType === 'end') {
         if (updated.status !== GIVEAWAY_ENDED) throw new GiveawayFinalizationDeferred('The giveaway end was not saved.');
         return [await publishGiveawayEnd(client, config, updated, winnerIds,
-            { requireMysql, endClaim, onWriteStart }), winnerIds];
+            { requireMysql, endClaim, onWriteStart, skippedCount: (savedDraw || draw).skipped_count }), winnerIds];
     }
     const final = await publishGiveawayReroll(client, config, updated, savedDraw || draw,
         { requireMysql, endClaim, onWriteStart });
     return [final, winnerIds, savedDraw || draw];
 }
 
-function winnerAnnouncementParts(giveaway, winnerIds, { drawType }) {
-    const summary = drawAnnouncementContent(giveaway, winnerIds, { drawType });
+function winnerAnnouncementParts(giveaway, winnerIds, { drawType, skippedCount = 0 }) {
+    const summary = drawAnnouncementContent(giveaway, winnerIds, { drawType, skippedCount });
     if (winnerIds.length <= WINNER_INLINE_LIMIT) {
         return [{ content: summary, allowedMentions: { parse: [], users: winnerIds.map(String), roles: [], repliedUser: false } }];
     }
@@ -2360,7 +2423,7 @@ async function findGiveawayAnnouncements(client, channel, candidates, drawnAt, {
         reason: `the message history lookup reached its ${GIVEAWAY_ANNOUNCEMENT_HISTORY_LIMIT}-message limit` };
 }
 
-async function announceGiveawayDraw(client, giveaway, winnerIds, { drawType, drawId = null, receipts = {},
+async function announceGiveawayDraw(client, giveaway, winnerIds, { drawType, drawId = null, skippedCount = 0, receipts = {},
     saveReceipt = null, beforeSend = null }) {
     const pending = reason => {
         noteGiveawayDeliveryPending(giveaway.giveaway_id, reason);
@@ -2377,7 +2440,7 @@ async function announceGiveawayDraw(client, giveaway, winnerIds, { drawType, dra
     const drawnAt = drawType === 'end' ? giveaway.ended_at : giveaway.last_rerolled_at;
     const afterMessageId = drawType === 'end' ? null : previousAnnouncementMessageId(giveaway);
     const source = await fetchGiveawayMessage(channel, giveaway);
-    const parts = winnerAnnouncementParts(giveaway, winnerIds, { drawType });
+    const parts = winnerAnnouncementParts(giveaway, winnerIds, { drawType, skippedCount });
     const candidates = new Map(parts.map((part, index) => [index, part.content]).filter(([index]) => !receipts?.[index]));
     const history = candidates.size && client.user?.id && channel.messages?.fetch
         ? await findGiveawayAnnouncements(client, channel, candidates, drawnAt, { afterMessageId })
@@ -2408,13 +2471,15 @@ async function fetchGiveawayMessage(channel, giveaway) {
     return channel.messages.fetch(giveaway.message_id).catch(() => null);
 }
 
-function drawAnnouncementContent(giveaway, winnerIds, { drawType }) {
+function drawAnnouncementContent(giveaway, winnerIds, { drawType, skippedCount }) {
     const title = drawType === 'reroll' ? 'Giveaway rerolled!' : 'Giveaway ended!';
     const emoji = drawType === 'reroll' ? '🔁' : '🎉';
     const prize = String(giveaway.prize || 'the prize');
     const heading = `${emoji}  ${linkTextToGiveaway(giveaway, title)}`;
     if (!winnerIds.length) {
-        return `### ${heading}\n- Nobody joined this giveaway.`;
+        const reason = !skippedCount ? 'Nobody joined this giveaway.' : giveawayRequiredRoleIds(giveaway).length
+            ? 'Nobody who joined is still in the server with the required role.' : 'Nobody who joined is still in the server.';
+        return `### ${heading}\n- ${reason}`;
     }
     if (winnerIds.length > WINNER_INLINE_LIMIT) {
         return `### ${heading}\n- **${winnerIds.length} winners** won **${prize}**!`;
@@ -2513,11 +2578,6 @@ async function handleJoinLeave(interaction, config) {
             return { type: 'ended' };
         }
 
-        const requiredRoleIds = giveawayRequiredRoleIds(giveaway);
-        if (requiredRoleIds.length && !userHasRequiredRole(member, requiredRoleIds)) {
-            return { type: 'missing_role', requiredRoleIds };
-        }
-
         const now = utcNowIso();
         let entry = await config.giveawayStore.getEntry(giveawayId, member.id);
         let joined;
@@ -2525,6 +2585,10 @@ async function handleJoinLeave(interaction, config) {
             entry.left_at = now;
             joined = false;
         } else {
+            const requiredRoleIds = giveawayRequiredRoleIds(giveaway);
+            if (requiredRoleIds.length && !userHasRequiredRole(member, requiredRoleIds)) {
+                return { type: 'missing_role', requiredRoleIds };
+            }
             entry = {
                 giveaway_id: giveawayId,
                 user_id: member.id,
@@ -2730,7 +2794,7 @@ function buildParticipantEmbeds(giveaway, entries, guild = null) {
     if (!pages.length) pages.push([]);
     return pages.map((pageEntries, pageIndex) => {
         const embed = applyGiveawayFooter(new EmbedBuilder()
-            .setTitle(`Participants - ${giveawayDisplayLabel(giveaway, { guild })}`.slice(0, 256))
+            .setTitle(cutText(`Participants - ${giveawayDisplayLabel(giveaway, { guild })}`, 256))
             .setColor(colorInt(giveaway.color_hex || DEFAULT_GIVEAWAY_COLOR))
             .setDescription(participantPageDescription(pageEntries, pageIndex, entries.length, winners))
             .setTimestamp(new Date()));
@@ -2762,7 +2826,7 @@ function buildGiveawayListEmbeds(giveaways, status, guild = null) {
     const pages = chunked(giveaways, GIVEAWAY_LIST_PAGE_SIZE);
     if (!pages.length) pages.push([]);
 
-    return pages.map((pageGiveaways, pageIndex) => {
+    const buildPage = (pageGiveaways, pageIndex, prizeLength) => {
         const embed = applyGiveawayFooter(new EmbedBuilder()
             .setTitle(`Giveaways - ${statusLabel}`)
             .setColor(colorInt(DEFAULT_GIVEAWAY_COLOR))
@@ -2778,20 +2842,33 @@ function buildGiveawayListEmbeds(giveaways, status, guild = null) {
 
         pageGiveaways.forEach((giveaway, offset) => {
             const displayIndex = giveaways.length - (pageIndex * GIVEAWAY_LIST_PAGE_SIZE + offset);
+            const prize = String(giveaway.prize || 'Unknown');
+            const shown = { ...giveaway, prize: prize.length > prizeLength ? `${cutText(prize, prizeLength).trimEnd()}…` : prize };
             embed.addFields({
-                name: giveawayListFieldTitle(giveaway, { index: displayIndex, guild }),
-                value: giveawayListFieldValue(giveaway),
+                name: giveawayListFieldTitle(shown, { index: displayIndex, guild }),
+                value: giveawayListFieldValue(shown),
                 inline: false
             });
         });
+        return embed;
+    };
+    return pages.map((pageGiveaways, pageIndex) => {
+        let embed;
+        for (const prizeLength of GIVEAWAY_LIST_PRIZE_LENGTHS) {
+            embed = buildPage(pageGiveaways, pageIndex, prizeLength);
+            if (fitsOneMessage(embed)) break;
+        }
         return embed;
     });
 }
 
 function giveawayListFieldTitle(giveaway, { index = null, guild = null } = {}) {
     const status = String(giveaway.status || 'unknown').replace(/^./, char => char.toUpperCase());
-    return `${giveawayDisplayLabel(giveaway, { index, guild })} - ${status}`.slice(0, 256);
+    return cutText(`${giveawayDisplayLabel(giveaway, { index, guild })} - ${status}`, 256);
 }
+
+// An emoji can consist of two characters, which are only cut together.
+function cutText(text, length) { return text.slice(0, length).replace(/[\uD800-\uDBFF]$/u, ''); }
 
 function giveawayListFieldValue(giveaway) {
     const endsAt = giveaway.status === GIVEAWAY_ENDED ? giveaway.ended_at : giveaway.ends_at;
@@ -2807,7 +2884,7 @@ function giveawayListFieldValue(giveaway) {
     ];
     const link = messageLink(giveaway);
     if (link) lines.push(`**Giveaway:** [Jump to Giveaway](${link})`);
-    return lines.join('\n').slice(0, 1024);
+    return cutText(lines.join('\n'), 1024);
 }
 
 function giveawayDisplayLabel(giveaway, { index = null, guild = null } = {}) {
@@ -2935,7 +3012,7 @@ async function giveawayAutocomplete(interaction, config, { status, recentEndedOn
     const total = filtered.length;
     const choices = [];
     for (const [offset, record] of filtered.entries()) {
-        const label = giveawayDisplayLabel(record, { index: total - offset, guild: interaction.guild }).slice(0, 100);
+        const label = cutText(giveawayDisplayLabel(record, { index: total - offset, guild: interaction.guild }), 100);
         if (focused && !label.toLowerCase().includes(focused) && !String(record.giveaway_id).toLowerCase().includes(focused)) {
             continue;
         }
@@ -3131,10 +3208,9 @@ function startGiveawayLoop(client, config) {
             const nextDueAt = await config.giveawayStore.nextDueAt();
             if (nextDueAt) {
                 const untilDueMs = parseDate(nextDueAt).getTime() - Date.now();
-                delayMs = Math.min(
-                    untilDueMs <= 0 ? GIVEAWAY_MIN_RETRY_MS : untilDueMs,
-                    GIVEAWAY_RECOVERY_SWEEP_MS
-                );
+                // MySQL decides by its own clock what is due. If that clock is slightly behind, the giveaway is due in a moment.
+                const retryMs = dueGiveaways.length ? GIVEAWAY_MIN_RETRY_MS : GIVEAWAY_CLOCK_RETRY_MS;
+                delayMs = Math.min(untilDueMs <= 0 ? retryMs : untilDueMs, GIVEAWAY_RECOVERY_SWEEP_MS);
             }
             GIVEAWAY_SCHEDULER_FAILURES.succeed('scheduler', '[CC LOG] Giveaway scheduler recovered');
         } catch (err) {

@@ -17,6 +17,10 @@ const DEFAULT_PROVIDER_ORDER = ['azure', 'apps_script', 'mymemory', 'deepl'];
 const DEFAULT_PROVIDER_MODE = 'auto';
 const DEEPL_USAGE_CACHE_SECONDS = 300;
 const MAX_REMEMBERED_DETECTIONS = 500;
+// While a provider does not answer, every message would wait for its time limit first. After this many unanswered
+// requests in a row, the provider is left out for a minute.
+const UNANSWERED_REQUEST_LIMIT = 2;
+const UNANSWERED_PAUSE_MS = 60_000;
 // Google Apps Script and MyMemory report no detected language of their own, so with the free language check
 // they translate from the language Azure detected, like the providers that detect it themselves.
 const NO_DETECTION_PROVIDERS = new Set(['apps_script', 'mymemory']);
@@ -660,6 +664,9 @@ class GoogleAppsScriptProvider {
         if (!data.ok) {
             const message = String(data.error || 'Apps Script error');
             const lowered = message.toLowerCase();
+            if (lowered.includes('in a short time')) {
+                throw new ProviderQuotaExceeded(message, { retryAfterSeconds: 180 });
+            }
             if (lowered.includes('too many times') || lowered.includes('quota') || lowered.includes('limit')) {
                 throw new ProviderQuotaExceeded(message, { period: 'day' });
             }
@@ -793,6 +800,8 @@ class TranslationRouter {
         this.abortController = abortController;
         this.detectFirst = Boolean(detectFirst);
         this.detections = new Map();
+        this.unanswered = new Map();
+        this.silentUntil = new Map();
         this.providers = providers instanceof Map ? providers : new Map(Object.entries(providers));
         const normalizedOrder = [];
         for (const rawName of providerOrder || []) {
@@ -946,7 +955,7 @@ class TranslationRouter {
         }
         let detection;
         try {
-            detection = await provider.detect(text);
+            detection = await this.answerOf('azure', provider.detect(text));
         } catch (error) {
             console.log(`[CC LOG] Azure language detection failed, so the text is translated directly: ${error?.message ?? error}`);
             return null;
@@ -957,9 +966,32 @@ class TranslationRouter {
         return detection;
     }
 
+    isSilent(name) {
+        return Date.now() < (this.silentUntil.get(name) ?? 0);
+    }
+
+    // Waits for a provider and notes when it keeps letting requests run into their time limit.
+    async answerOf(name, request) {
+        const unanswered = this.unanswered.get(name) ?? 0;
+        this.unanswered.delete(name);
+        try {
+            return await request;
+        } catch (error) {
+            if (error?.name === 'TimeoutError') {
+                this.unanswered.set(name, unanswered + 1);
+                if (unanswered + 1 >= UNANSWERED_REQUEST_LIMIT) {
+                    this.unanswered.delete(name);
+                    this.silentUntil.set(name, Date.now() + UNANSWERED_PAUSE_MS);
+                    console.log(`[CC LOG] Translation provider ${name} does not answer and is left out for a minute.`);
+                }
+            }
+            throw error;
+        }
+    }
+
     async providerCanRun(name, { target, source, charLength: textLength }) {
         const provider = this.providers.get(name);
-        if (!provider || !provider.configured) return false;
+        if (!provider || !provider.configured || this.isSilent(name)) return false;
         if (!providerLanguageCode(name, target)) return false;
         if (source && !providerLanguageCode(name, source, { isSource: true })) return false;
         const snapshot = await this.store.getUsageSnapshot(name, { now: new Date() });
@@ -1134,6 +1166,10 @@ class TranslationRouter {
                 errors.push(`${name}: cooling down until ${snapshot.cooldown_until}`);
                 continue;
             }
+            if (this.isSilent(name)) {
+                errors.push(`${name}: did not answer in time`);
+                continue;
+            }
 
             const [allowed, reason] = this.withinBudget(name, textLength, snapshot);
             if (!allowed) {
@@ -1162,7 +1198,7 @@ class TranslationRouter {
                 }
                 if (name === 'mymemory' && fallbackSource) callOptions.fallbackSourceLanguage = fallbackSource;
                 if (name === 'deepl' && context) callOptions.context = context;
-                const output = await provider.translate(text, callOptions);
+                const output = await this.answerOf(name, provider.translate(text, callOptions));
                 if (Array.isArray(output) && output.length === 3) {
                     [translated, detected, detectionScore] = output;
                 } else {

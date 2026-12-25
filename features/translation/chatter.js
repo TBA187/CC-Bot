@@ -4,19 +4,20 @@
 const CHATTER_GROUPS = require('./chatter_words.json');
 const { _LATIN_STOPWORDS, _caseFold, _foldKey } = require('./languages.js');
 
-// Laughter and keyboard mashes in many scripts, matched against one lower-cased word.
+// Laughter and keyboard mashes in many scripts, matched against one lower-cased word. A repeated group must not start
+// with an optional letter that the end of the group also accepts, because a long word could then take minutes to check.
 const _LAUGHTER_RE = new RegExp(
     '^(?:'
     + '(?:ha|he|hi|ho|ja|je|ka|rs){2,}[hahejikars]*|k{3,}|l+o+l+|l+m+f*a+o+|r+o+f+l+|x+d+|w{3,}'
-    + '|(?:[aeiou]?h[aeiou]+){2,}h*' // haha, hehe, ahaha
-    + '|(?:[aeiou]?j[aeiou]+){2,}j*' // jaja, jeje (Spanish)
-    + '|(?:[aeiou]?x[aeiou]+){2,}' // xaxa (Greek), xixi (Indonesian, Chinese)
+    + '|[aeiou]?(?:h[aeiou]+){2,}h*' // haha, hehe, ahaha
+    + '|[aeiou]?(?:j[aeiou]+){2,}j*' // jaja, jeje (Spanish)
+    + '|[aeiou]?(?:x[aeiou]+){2,}' // xaxa (Greek), xixi (Indonesian, Chinese)
     + '|(?:k[aeiou]+){3,}k*|k{2,}' // kekeke, kkkk (Portuguese, Vietnamese)
     + '|(?:rs)+' // rsrs (Portuguese)
     + '|a?w*(?:wk|kw)+[wk]*' // wkwk (Indonesian)
     + '|(?:js|sj){2,}[js]*|(?:sk|ks){2,}[sk]*' // jsjs (Spanish), sksk (Turkish)
     + '|l+o+l+(?:o+l+)*z*|l+e+l+|l+u+l+|k+e+k+w*|(?:x+d+)+|w{2,}'
-    + '|(?:а?ха+)+х*|(?:х[аеи]+){2,}|ах(?:ах)+а?|ы{2,}' // хаха, ахах (Russian, Ukrainian)
+    + '|а?(?:ха+)+х*|(?:х[аеи]+){2,}|ах(?:ах)+а?|ы{2,}' // хаха, ахах (Russian, Ukrainian)
     + '|(?:χα+){2,}' // χαχα (Greek)
     + '|ه{2,}|خ{3,}' // ههههه (Arabic)
     + '|[ㅋㅎㅠㅜ]+' // ㅋㅋ, ㅎㅎ (Korean)
@@ -148,6 +149,8 @@ function customVocabulary(entries) {
 function _correctedKey(key, vocabularies) {
     const letters = [...key];
     if (letters.length < _TYPO_MIN_LETTERS || !_LETTERS_ONLY_RE.test(key) || _KNOWN_WORDS.has(key)) return key;
+    // A swap keeps the length, so a word that is longer than every chat word cannot become one.
+    if (vocabularies.every(vocabulary => letters.length > vocabulary.longestJoined)) return key;
     if (vocabularies.some(vocabulary => vocabulary.words.has(key))) return key;
     for (let index = 0; index < letters.length - 1; index += 1) {
         if (letters[index] === letters[index + 1]) continue;

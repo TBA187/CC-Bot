@@ -438,8 +438,21 @@ function attachmentIdsReferencedByEmbeds(embeds, attachments) {
         [attachment.url || '', attachmentProxy(attachment), 'attachment://' + attachmentName(attachment)].some(url => urls.has(url))
     ).map(attachmentId));
 }
+// The embeds of a message without the previews that Discord adds to its links.
+function ownEmbeds(message) {
+    return asArray(message.embeds).filter(embed => {
+        const { type = 'rich', provider, video } = embedPayload(embed);
+        return type === 'rich' && !provider && !video;
+    });
+}
+// Fits a message into a private preview, whose other lines count toward Discord's limit as well.
+function shortenPreview(text, room) {
+    if (characters(text) <= room) return text;
+    const note = '\n-# The preview ends here. The message itself keeps its full text.';
+    return `${Array.from(text).slice(0, Math.max(0, room - note.length - 1)).join('')}…${note}`;
+}
 function draftFromMessage(message, { now = Date.now() } = {}) {
-    const attachments = asArray(message.attachments), embeds = asArray(message.embeds);
+    const attachments = asArray(message.attachments), embeds = ownEmbeds(message);
     const draft = new EmbedDraft({ messageContent: message.content || '' });
     if (!embeds.length) {
         draft.messageAttachments = attachments.map(attachment => new MessageAttachmentDraft(attachment, false)); return draft;
@@ -569,7 +582,7 @@ const buildMessageAttachmentFiles = draft => attachmentFiles(draft, false);
 function reconcileEditAttachments(message, { originalMediaAttachmentIds, draft, newFiles }) {
     const current = referencedAttachmentIds(draft), originals = new Set([...originalMediaAttachmentIds].map(String));
     const attachments = asArray(message.attachments);
-    const additional = attachmentIdsReferencedByEmbeds(asArray(message.embeds).slice(1), attachments);
+    const additional = attachmentIdsReferencedByEmbeds(ownEmbeds(message).slice(1), attachments);
     return {
         attachments: attachments.filter(attachment => !originals.has(attachmentId(attachment)) || current.has(attachmentId(attachment)) || additional.has(attachmentId(attachment))),
         files: [...newFiles]
@@ -866,7 +879,7 @@ module.exports = {
     FOOTER_TEXT, LOGO_PATH, LOGO_FILENAME, LOGO_ATTACHMENT_URL, LOGO_URL, COLOR_NAMES, PROPERTY_LABELS,
     DraftValidationError, ImportedAttachment, EmbeddedMessageFile, EmbedFieldDraft, EmbedMediaDraft, MessageAttachmentDraft, EmbedDraft,
     messageFileLink, downloadDiscordFile, loadEmbeddedMessageFiles, expandLiteralLineBreaks, expandFieldSpacingEscapes, isHttpsUrl, parseEmbedTimestamp, formatEmbedTimestamp, normalizeEmbedColor,
-    logoAttachment, logoFile, isImageAttachment, applyCrowControlBrandingDefaults, draftFromMessage, validateEmbedDraft,
+    logoAttachment, logoFile, isImageAttachment, applyCrowControlBrandingDefaults, ownEmbeds, shortenPreview, draftFromMessage, validateEmbedDraft,
     mediaAttachmentIds, referencedAttachmentIds, relatedAttachmentIdsFromMessage, attachmentIdsReferencedByEmbeds,
     attachmentToFile, readAttachmentBytes, buildNewAttachmentFiles, buildMediaFiles, buildMessageAttachmentFiles,
     reconcileEditAttachments, brandedEditAttachments, exportMessageJson, importMessageJson,

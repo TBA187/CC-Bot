@@ -7,6 +7,7 @@ const path = require('node:path');
 const {
     GIVEAWAY_ACTIVE,
     GIVEAWAY_ENDED,
+    buildGiveawayListEmbeds,
     createGiveawayStore,
     endGiveaway,
     giveawayEndedWithinRerollWindow,
@@ -17,7 +18,7 @@ const {
     wakeGiveawayLoop
 } = require('../events/giveaways.js');
 const Giveaways = require('../commands/giveaways.js');
-const { ChannelType, DiscordAPIError, MessageFlags } = require('discord.js');
+const { ChannelType, DiscordAPIError, MessageFlags, embedLength } = require('discord.js');
 
 function tempDataFile() {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-giveaways-'));
@@ -43,6 +44,7 @@ function giveaway(overrides = {}) {
 
 function emptyClient() {
     return {
+        guilds: { cache: { get: () => ({ roles: { cache: new Map() }, members: { fetch: async ({ user }) => ({ id: user }) } }) } },
         channels: {
             cache: { get: () => null },
             fetch: async () => null
@@ -533,6 +535,27 @@ test('giveaway scheduler wakes at the next end and on explicit changes', async (
     }
 });
 
+test('a giveaway ends on time although the clock of MySQL is slightly behind', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 11, 24) });
+    const client = {};
+    t.after(() => client.giveawayLoop?.stop());
+    const endsAt = Date.now() + 10_000;
+    const sweeps = [];
+    const store = {
+        async syncPending() {},
+        // MySQL reaches the end 0.1 seconds after the bot does.
+        async listDueGiveaways() { sweeps.push(Date.now() - endsAt); return []; },
+        async nextDueAt() { return Date.now() - endsAt < 100 ? new Date(endsAt) : null; }
+    };
+    startGiveawayLoop(client, { giveawayStore: store });
+    for (let second = 0; second < 15; second += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+        t.mock.timers.tick(1000);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sweeps.map(late => Math.round(late / 1000)), [-10, 0, 2]);
+});
+
 test('the scheduler logs a deferred finalization once and clears it after another host delivers', async t => {
     const warnings = [], logs = [];
     t.mock.method(console, 'warn', message => warnings.push(message));
@@ -817,4 +840,22 @@ test('giveaway duration options list the accepted formats within the description
     assert.equal(duration('create').description, "Enter a relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).");
     assert.equal(duration('edit').description, "New duration: relative time ('24h', '1d 5h 30m', '2w', '1mo') or a UTC datetime (2026-07-01 18:30).");
     for (const name of ['create', 'edit']) assert.ok(duration(name).description.length <= 100);
+});
+
+test('a page of the giveaway list fits into one embed, also with the longest prizes', () => {
+    const list = prize => buildGiveawayListEmbeds(Array.from({ length: 12 }, (_, index) => giveaway({ giveaway_id: `g${index}`, prize,
+        guild_id: '1180559473501290688', channel_id: '1180559473501290688', message_id: '1180559473501290688', host_text: 'A host name of forty characters or so...' })), GIVEAWAY_ACTIVE);
+    for (const length of [10, 60, 130, 512]) {
+        const prize = 'P'.repeat(length), pages = list(prize).map(embed => embed.toJSON());
+        assert.deepEqual(pages.map(page => page.fields.length), [10, 2]);
+        for (const page of pages) assert.ok(embedLength(page) <= 6000, `${length}: ${embedLength(page)}`);
+        assert.equal(pages[0].fields[0].value.includes(prize), length <= 60, 'a prize is only shortened when the page would be too long');
+        assert.match(pages[0].fields[0].value, /\*\*Prize:\*\* P{10}/u);
+    }
+    // An emoji has two halves, and Discord knows no half ones.
+    for (const start of ['', 'P']) {
+        for (const page of list(start + '🎁'.repeat(250)).map(embed => embed.toJSON())) {
+            for (const field of page.fields) assert.ok(field.name.isWellFormed() && field.value.isWellFormed(), field.name);
+        }
+    }
 });

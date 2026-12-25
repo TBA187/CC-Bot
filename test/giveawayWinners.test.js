@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { ButtonStyle, EmbedBuilder, MessageFlags } = require('discord.js');
+const { ButtonStyle, Collection, EmbedBuilder, MessageFlags } = require('discord.js');
 const giveaways = require('../events/giveaways');
 const Giveaways = require('../commands/giveaways');
 
@@ -19,11 +19,13 @@ const winnerButton = draw => `cc_giveaway:winners:${draw.giveaway_id}:${crypto.c
 const ORIGINAL_MESSAGE_ID = '400000000000000000';
 const onOriginal = { message: { id: ORIGINAL_MESSAGE_ID } };
 
-function fixture({ count = 100, entries = count } = {}) {
+const discordError = (code, status) => Object.assign(new Error('Discord error'), { code, status });
+
+function fixture({ count = 100, entries = count, requiredRoles = [] } = {}) {
     const initial = {
         giveaway_id: giveaways.makeGiveawayId(), guild_id: '100000000000000000', channel_id: '200000000000000000',
         message_id: null, status: 'active', winners_total: count, prize: 'P'.repeat(512),
-        host_text: 'H'.repeat(256), winner_user_ids: [],
+        host_text: 'H'.repeat(256), winner_user_ids: [], required_role_ids: requiredRoles,
         starts_at: new Date(Date.now() - 3600000).toISOString(),
         ends_at: new Date(Date.now() - 60000).toISOString()
     };
@@ -51,8 +53,17 @@ function fixture({ count = 100, entries = count } = {}) {
         sent.push(payload);
         return { id: `announcement-${sent.length}` };
     } };
-    const client = { channels: { cache: { get: () => channel }, fetch: async () => channel } };
-    return { initial, store, draws, sent, client, channel, participants,
+    // Entrants are in the server with all of its roles, unless members holds their roles or the error of Discord.
+    const members = new Map();
+    const guild = { available: true, roles: { cache: new Collection(requiredRoles.map(id => [id, { id }])) }, members: { async fetch({ user, force }) {
+        assert.equal(force, true, 'the member cache can miss a departure');
+        const answer = members.get(user) ?? [...guild.roles.cache.keys()];
+        if (answer instanceof Error) throw answer;
+        return { id: user, roles: { cache: new Collection(answer.map(id => [id, { id }])) } };
+    } } };
+    const client = { guilds: { cache: new Map([[initial.guild_id, guild]]) },
+        channels: { cache: { get: () => channel }, fetch: async () => channel } };
+    return { initial, store, draws, sent, client, channel, participants, guild, members,
         end: options => giveaways.endGiveaway(client, { giveawayStore: store }, initial, { drawType: 'end', ...options }) };
 }
 
@@ -84,6 +95,80 @@ function assertPayloadLimits(payload) {
     }
     for (const control of controls(payload)) assert.ok(control.custom_id.length <= 100);
 }
+
+test('members who left the server or lost the required role do not win, and others win in their place', async t => {
+    const lines = t.mock.method(console, 'log', () => { });
+    const f = fixture({ count: 3, entries: 40, requiredRoles: ['role', 'other-role'] });
+    const ids = f.participants.map(entry => entry.user_id), canWin = [ids[4], ids[17], ids[39]];
+    const answers = [discordError(10007, 404), discordError(10013, 404), [], ['unrelated-role']];
+    ids.forEach((id, index) => { if (!canWin.includes(id)) f.members.set(id, answers[index % answers.length]); });
+    f.members.set(ids[17], ['other-role']);
+    const [, winners] = await f.end();
+    assert.deepEqual([...winners].sort(), canWin);
+    assert.deepEqual([f.draws[0].eligible_count + f.draws[0].skipped_count, f.sent[0].allowedMentions.users], [40, winners]);
+    const skipped = f.draws[0].skipped_count;
+    assert.ok(lines.mock.calls.some(({ arguments: [line] }) => line.includes(`skipped ${skipped} entrant(s) who left the server`)));
+});
+
+test('a reroll replaces a winner who left, and brings back only previous winners who can still win', async t => {
+    t.mock.method(console, 'log', () => { });
+    const f = fixture({ count: 2, entries: 3 });
+    const [, first] = await f.end();
+    const other = f.participants.map(entry => entry.user_id).find(id => !first.includes(id));
+    f.members.set(first[0], discordError(10007, 404));
+    const [, second] = await f.end({ drawType: 'reroll' });
+    assert.deepEqual([...second].sort(), [first[1], other].sort());
+    f.members.set(other, discordError(10007, 404));
+    assert.deepEqual((await f.end({ drawType: 'reroll' }))[1], [first[1]]);
+});
+
+test('a draw in which nobody can win any more says so, also when a restart announces it', async t => {
+    t.mock.method(console, 'log', () => { });
+    t.mock.method(console, 'warn', () => { });
+    for (const [entries, requiredRoles, expected] of [[0, [], 'Nobody joined this giveaway.'],
+        [2, [], 'Nobody who joined is still in the server.'], [2, ['role'], 'Nobody who joined is still in the server with the required role.']]) {
+        for (const restarts of [false, true]) {
+            const f = fixture({ count: 1, entries, requiredRoles });
+            for (const entry of f.participants) f.members.set(entry.user_id, discordError(10007, 404));
+            if (restarts) {
+                const { updateGiveaway } = f.store;
+                f.store.updateGiveaway = async () => { throw new Error('the process stops after the draw is saved'); };
+                await assert.rejects(f.end(), /process stops/);
+                f.store.updateGiveaway = updateGiveaway;
+                assert.equal(f.sent.length, 0);
+            }
+            assert.deepEqual((await f.end())[1], []);
+            assert.equal(f.draws.length, 1);
+            assert.ok(f.sent[0].content.endsWith(`\n- ${expected}`), f.sent[0].content);
+        }
+    }
+});
+
+test('a draw waits until Discord says who can still win', async () => {
+    const f = fixture({ count: 1, entries: 3 });
+    const [first] = f.participants;
+    for (const entry of f.participants) f.members.set(entry.user_id, discordError(0, 503));
+    await assert.rejects(f.end(), error => error instanceof giveaways.GiveawayFinalizationDeferred && /did not confirm who can still win/u.test(error.message));
+    // While Discord withholds the server, nobody seems to have a role.
+    f.members.clear();
+    f.guild.available = false;
+    await assert.rejects(f.end(), giveaways.GiveawayFinalizationDeferred);
+    assert.deepEqual([f.draws, f.sent], [[], []]);
+    f.guild.available = true;
+    for (const entry of f.participants.slice(1)) f.members.set(entry.user_id, discordError(10007, 404));
+    assert.deepEqual((await f.end())[1], [first.user_id]);
+});
+
+test('a required role that was deleted excludes nobody, while another required role still counts', async t => {
+    t.mock.method(console, 'log', () => { });
+    const f = fixture({ count: 2, entries: 2, requiredRoles: ['deleted', 'kept'] });
+    f.guild.roles.cache.delete('deleted');
+    f.members.set(f.participants[0].user_id, []);
+    assert.deepEqual((await f.end())[1], [f.participants[1].user_id]);
+    const all = fixture({ count: 2, entries: 2, requiredRoles: ['deleted'] });
+    all.guild.roles.cache.clear();
+    assert.equal((await all.end())[1].length, 2);
+});
 
 test('create, edit, and reroll allow up to 500 winners and reject more', () => {
     const command = new Giveaways({ giveawayStore: {} });

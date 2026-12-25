@@ -555,6 +555,21 @@ test('an Admin perm posts the live board and returns its link privately', async 
     assert.deepEqual(lastEdit(interaction).allowedMentions, { parse: [] });
 });
 
+test('perm names the missing permissions, and the board appears once they are there', async () => {
+    const f = boardSetup();
+    const { implementation } = f.channel.send;
+    f.channel.send.rejects(forbidden('Missing Permissions'));
+    const interaction = await runCommand(f.command, slash('perm', { role: ADMIN, channel: f.channel }));
+    const { content } = lastEdit(interaction);
+    for (const text of ['<#222>', 'Send Messages, Embed Links', '/invites config']) assert.ok(content.includes(text), text);
+    const [waiting] = f.tracker.liveLeaderboards();
+    await assert.rejects(f.tracker.updateLeaderboard(waiting.publication_id), /Send Messages, Embed Links/);
+    assert.equal(waiting.message_id, null);
+    f.channel.send.implementation = implementation;
+    await f.tracker.refreshLeaderboard();
+    assert.deepEqual(f.tracker.liveLeaderboards().map(board => board.message_id), ['555']);
+});
+
 test('perm in another channel posts another board', async () => {
     const f = boardSetup();
     await f.tracker.publishLeaderboard(f.channel, '777');

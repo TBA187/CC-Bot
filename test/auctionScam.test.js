@@ -15,7 +15,7 @@ test('a toll-free number in the title or description marks a scam, however its g
 
 test('prices, stat spreads, long IDs and other numbers are not phone numbers', () => {
     for (const text of ['Start 800k, min 500k, instant 1000k', 'prices 800, 500, 1000', '800/500/1000', 'IVs 31/31/31/31/31/31',
-        'Instant price 1.800.000', 'ID 18001234567890', '855 917 123', '1-855-917-12345', '2-455-917-1234']) {
+        'Instant price 1.800.000', 'ID 18001234567890', '855 917 123', '1-855-917-12345', '2-455-917-1234', 'Offers: 800.000 - 1200.000', '833.000 (2000 coins)']) {
         assert.equal(scamAuction({ title: 'Shiny Teddiursa', description: text }), false, text);
     }
     assert.equal(scamAuction(null), false);

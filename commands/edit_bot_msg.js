@@ -10,7 +10,7 @@ const {
     ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags
 } = require('discord.js');
 const { randomBytes } = require('node:crypto');
-const { brandedEditAttachments, visibleEmbedEditOptions, logoFile, LOGO_ATTACHMENT_URL } = require('../features/message-builder/draft.js');
+const { brandedEditAttachments, visibleEmbedEditOptions, shortenPreview, logoFile, LOGO_ATTACHMENT_URL, MAX_MESSAGE_CONTENT } = require('../features/message-builder/draft.js');
 const { hasAllowedRole, currentMember } = require('../features/message-builder/permissions.js');
 
 const ZERO_WIDTH_SPACE = '\u200B';
@@ -245,9 +245,10 @@ class EditBotMsg {
         );
         const previewLabel = isAppend ? 'APPEND to existing message:' : 'your edit below!\n## 👁️‍🗨️ New Message:\n';
         const expiresAt = Date.now() + CONFIRM_TIMEOUT;
+        const heading = '### ⚠️  <@' + interaction.user.id + '>, please confirm ' + previewLabel + '\n\n';
+        const ending = '\n\n' + (embedRaw ? '- 📦 *Contains Embed JSON*\n' : '') + previewExpiryLine(expiresAt);
         const preview = {
-            content: '### ⚠️  <@' + interaction.user.id + '>, please confirm ' + previewLabel + '\n\n' +
-                content + '\n\n' + (embedRaw ? '- 📦 *Contains Embed JSON*\n' : '') + previewExpiryLine(expiresAt),
+            content: heading + shortenPreview(content, MAX_MESSAGE_CONTENT - heading.length - ending.length) + ending,
             components: [buttons]
         };
         const cacheMap = this.editCache(interaction.client);

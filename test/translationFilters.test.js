@@ -2,6 +2,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
 const test = require('node:test');
 const {
     containsCredentials,
@@ -100,6 +102,15 @@ test('effective text comparison folds Greek sigma and sharp s but not dotless i'
     assert.equal(sameEffectiveText('Şifrem yanlış', 'ŞIFREM YANLIŞ'), false);
 });
 
+test('a masked password is recognised as masked every time it is checked', () => {
+    for (let round = 0; round < 3; round++) {
+        for (const text of ['Hello there, [[CC0]] is waiting for you', 'my password is [[CC1]]', 'pw [[CC2]]']) {
+            assert.equal(containsCredentials(text, { ignorePlaceholders: true }), false, `${text} (round ${round + 1})`);
+        }
+        assert.equal(containsCredentials('[[CC0]] my password is hunter2', { ignorePlaceholders: true }), true);
+    }
+});
+
 test('credential prompts and their replies are paired', () => {
     assert.equal(detectCredentialPrompt('What is your password?'), 'password');
     assert.equal(detectCredentialPrompt('Please send me your 2FA code'), '2fa_code');
@@ -149,6 +160,23 @@ test('message text comes from content or a forwarded snapshot, never from embeds
 test('broadcast mentions are neutralized and replies never ping', () => {
     assert.equal(neutralizeBroadcastMentions('@everyone help'), '@\u200beveryone help');
     assert.deepEqual(safeAllowedMentions(), { parse: [], repliedUser: false });
+});
+
+test('no chat message takes long to check', () => {
+    // A backtracking pattern can need minutes for a few letters, and the bot answers nothing meanwhile.
+    const code = `const { isLaughter } = require('./features/translation/chatter.js');
+        for (const unit of ['haa', 'ahaa', 'jaa', 'ajaa', 'xaa', 'axaa', 'хаа', 'ахаа', 'kaa', 'ha', 'rs', 'wk', 'js', 'sk', 'lol', 'xd']) {
+            if (isLaughter(unit.repeat(60) + 'zq')) throw new Error(unit);
+        }`;
+    execFileSync(process.execPath, ['-e', code], { cwd: path.join(__dirname, '..'), timeout: 20_000, stdio: 'pipe' });
+});
+
+test('typo tolerance checks a word that is far longer than every chat word without delay', () => {
+    const { lessChatterView } = require('../features/translation/filters.js');
+    const word = Array.from({ length: 10_000 }, (_, index) => 'abcdefghijklmnoprstuvwz'[(index * 7 + (index >> 3)) % 23]).join('');
+    const started = performance.now();
+    assert.equal(lessChatterView(word, { typos: true }).chatter, false);
+    assert.ok(performance.now() - started < 1_000);
 });
 
 test('typo tolerance accepts swapped letters only when set', () => {

@@ -277,6 +277,62 @@ test('a failed send leaves the draft retryable and never records success', async
     assert.equal(session.committed, true);
 });
 
+test('a long message fits into every private preview and is kept in full', () => {
+    const { session } = fixture({ title: 'Title' });
+    for (const [text, shortened] of [['x'.repeat(2000), true], ['🎉'.repeat(1990), true], ['y'.repeat(1000), false]]) {
+        session.draft.messageContent = text;
+        for (const content of [session.builderContent('### Message not saved\nNo success was recorded.'), session.jsonContent(),
+            session.colorContent(), session.fieldsContent()]) {
+            assert.ok(Array.from(content).length <= 2000, 'Discord counts the lines above the preview as well');
+            assert.equal(content.includes('The preview ends here'), shortened);
+            assert.equal(content.includes(text), !shortened);
+        }
+        assert.equal(session.draft.messageContent, text);
+    }
+});
+
+test('a repeated send is recognized until the message changes', async () => {
+    const nonces = [];
+    for (let run = 0; run < 2; run += 1) {
+        const { session, channel } = fixture({ messageContent: '@everyone Hello', title: 'Title' });
+        // Discord posts the message, but its answer is lost.
+        channel.send = async payload => {
+            assert.equal(payload.enforceNonce, true);
+            nonces.push(payload.nonce);
+            throw new Error('socket hang up');
+        };
+        await session.commit(fakeInteraction());
+        await session.commit(fakeInteraction());
+        session.draft.title = 'New title';
+        await session.commit(fakeInteraction());
+    }
+    assert.equal(nonces.length, 6);
+    assert.equal(nonces[0], nonces[1]);
+    assert.equal(new Set(nonces).size, 4);
+    assert.ok(nonces.every(nonce => nonce.length <= 25));
+});
+
+test('previews of links are not taken for embeds', async () => {
+    const { EmbedDraft, draftFromMessage } = require('../features/message-builder/draft.js');
+    const previews = [
+        { type: 'video', url: 'https://www.youtube.com/watch?v=a', title: 'Old video', provider: { name: 'YouTube' }, video: { url: 'https://www.youtube.com/embed/a' } },
+        { type: 'rich', url: 'https://example.test/post', description: 'Old post', provider: { name: 'Example' } },
+        { type: 'image', url: 'https://example.test/a.png', thumbnail: { url: 'https://example.test/a.png' } }
+    ];
+    for (const [embeds, kept] of [[previews, undefined], [[{ type: 'rich', title: 'Own' }, ...previews], ['Own']]]) {
+        const edits = [];
+        const channel = { id: '123', messages: { fetch: async () => message } };
+        const message = { id: 'original', author: { id: 'bot' }, content: 'Guide: https://example.test', embeds, attachments: new Collection(), channel,
+            async edit(payload) { edits.push(payload); return { ...message, url: 'https://discord.test/original' }; } };
+        for (const draft of [draftFromMessage(message), new EmbedDraft({ messageContent: 'Text only' })]) {
+            const { session } = fixture({}, { target: { message, channel } });
+            session.draft = draft;
+            await session.commit(fakeInteraction());
+        }
+        assert.deepEqual(edits.map(edit => edit.embeds?.map(embed => embed.data?.title ?? embed.title)), [kept, kept && []]);
+    }
+});
+
 test('simultaneous send clicks cannot send the message twice', async () => {
     let release;
     const gate = new Promise(resolve => { release = resolve; });

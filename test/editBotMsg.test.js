@@ -164,6 +164,19 @@ test('invalid JSON leaves the original message unchanged and keeps its existing 
     assert.equal(state.calls.at(-1)[1].content, '❌ Invalid embed JSON.');
 });
 
+test('a long text fits into the confirmation and is saved in full', async () => {
+    for (const [text, shortened] of [['x'.repeat(2000), true], ['y'.repeat(1000), false]]) {
+        const state = fixture();
+        const [confirmId] = await previewEdit(state, { content: text, embed: '{"title":"New"}' });
+        const shown = state.calls.at(-1)[1].content;
+        assert.ok(shown.length <= 2000);
+        assert.equal(shown.includes('The preview ends here'), shortened);
+        assert.match(shown.split('\n').at(-1), /Message preview expires/);
+        await state.command.handleButton({ ...state.interaction, customId: confirmId });
+        assert.equal(state.calls.find(([kind]) => kind === 'edit-message')[1].content, text);
+    }
+});
+
 test('parallel confirmation previews remain independent and only their owner can confirm', async () => {
     const state = fixture();
     const [firstId] = await previewEdit(state, { content: 'First' });

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
     DEFAULT_PROVIDER_ORDER,
+    GoogleAppsScriptProvider,
     ProviderRequestError,
     TranslationRouter,
     normalizeProviderMode,
@@ -208,6 +209,52 @@ test('cached phrases are returned without calling a provider', async () => {
     assert.equal(result.sourceLanguage, 'es');
     assert.equal(called, false);
     assert.ok(store.events.some(event => event.name === 'azure' && event.cacheHits === 1));
+});
+
+test('a provider that does not answer is left out for a minute', async t => {
+    // Azure accepts connections but never answers, so every message would wait for its time limits.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 24) });
+    const alerts = t.mock.method(console, 'warn', () => { });
+    const lines = t.mock.method(console, 'log', () => { });
+    const unanswered = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    const calls = { detect: 0, translate: 0 };
+    let detects = false;
+    const router = new TranslationRouter(memoryStore(), { providers: {
+        azure: configuredProvider({
+            detect: async () => { calls.detect += 1; if (!detects) throw unanswered; return ['en', 0.98]; },
+            translate: async () => { calls.translate += 1; throw unanswered; }
+        }),
+        deepl: configuredProvider({ translate: async text => [`[DL] ${text}`, 'en'] })
+    }, providerOrder: ['azure', 'deepl'], detectFirst: true });
+    const translate = async text => {
+        assert.equal((await router.translate(text, { targetLanguage: 'es' })).provider, 'deepl');
+        return [calls.detect, calls.translate];
+    };
+
+    assert.deepEqual(await translate('One'), [1, 1]);
+    assert.deepEqual(await translate('Two'), [1, 1]);
+    t.mock.timers.tick(61_000);
+    assert.deepEqual(await translate('Three'), [2, 2]);
+    assert.equal(lines.mock.calls.filter(call => String(call.arguments[0]).includes('does not answer')).length, 2);
+    assert.equal(alerts.mock.callCount(), 0);
+
+    // A single unanswered request between answers changes nothing.
+    t.mock.timers.tick(61_000);
+    detects = true;
+    assert.deepEqual(await translate('Four'), [3, 3]);
+    assert.deepEqual(await translate('Five'), [4, 4]);
+    router.close();
+});
+
+test('the short limit of Google Apps Script does not count as the daily quota', async () => {
+    const failure = async error => {
+        const provider = new GoogleAppsScriptProvider({ webappUrl: 'https://script.google.com/macros/s/abc/exec', secretToken: 'sec',
+            fetchImpl: async () => Response.json({ ok: false, error }) });
+        return provider.translate('Hello', { targetLanguage: 'es' }).then(() => null, reason => [reason.period, reason.retryAfterSeconds]);
+    };
+    assert.deepEqual(await failure('Service invoked too many times for one day: urlfetch.'), ['day', null]);
+    assert.deepEqual(await failure('Service invoked too many times in a short time: urlfetch. Try Utilities.sleep(1000) between calls.'),
+        ['transient', 180]);
 });
 
 test('the Azure language check skips same-language translations only when enabled', async () => {

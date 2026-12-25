@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Collection } = require('discord.js');
+const { Collection, PermissionFlagsBits } = require('discord.js');
 
 const messageCreate = require('../events/messageCreate.js');
 
@@ -13,9 +13,10 @@ function fixture(content, role = 'member-role', config = {}) {
         author: { id: 'author', username: 'Member', displayName: 'Guild Member', bot: false },
         member: { roles: { cache: new Collection([[role, { id: role }]]) } },
         attachments: new Collection(),
-        mentions: { members: new Collection() },
+        mentions: { members: new Collection(), roles: new Collection() },
         channel: {
             id: 'channel',
+            permissionsFor: () => ({ has: () => false }),
             send: async payload => {
                 calls.push(['send', payload]);
                 return sentMessage;
@@ -72,14 +73,50 @@ test('regular write commands retain member attribution and omit it for Leader, A
             state.message.attachments.set('first', { url: 'https://example.test/first.png' });
             state.message.attachments.set('second', { url: 'https://example.test/second.png' });
             await messageCreate.execute(state.message, state.config);
+            const member = role === 'member-role';
             assert.deepEqual(state.calls, [['send', {
-                content: 'Message\nwith two lines' + (role === 'member-role' ? '\n\n-# - Message created by <@author>' : ''),
-                files: ['https://example.test/first.png']
+                content: 'Message\nwith two lines' + (member ? '\n\n-# - Message created by <@author>' : ''),
+                files: ['https://example.test/first.png', 'https://example.test/second.png'],
+                ...(member && { allowedMentions: { parse: ['users'], roles: [] } })
             }]]);
         }
         const state = fixture(`${prefix}write`);
         await messageCreate.execute(state.message, state.config);
         assert.equal(state.calls[0][1].content, '-# - Message created by <@author>');
+    }
+});
+
+test('members cannot use the bot to ping @everyone or roles they may not mention themselves', async () => {
+    for (const role of ['member-role', 'leader-role', 'admin-role', 'officer-role']) {
+        const state = fixture('?write @everyone @here <@&open> <@&locked> <@friend>', role);
+        state.message.mentions.roles.set('open', { id: 'open', mentionable: true });
+        state.message.mentions.roles.set('locked', { id: 'locked', mentionable: false });
+        await messageCreate.execute(state.message, state.config);
+        assert.deepEqual(state.calls[0][1].allowedMentions,
+            role === 'member-role' ? { parse: ['users'], roles: ['open'] } : undefined, role);
+    }
+});
+
+test('a member who may mention everyone in the channel can do so through the bot', async () => {
+    const state = fixture('?write @everyone');
+    state.message.channel.permissionsFor = member => ({ has: permission => member === state.message.member && permission === PermissionFlagsBits.MentionEveryone });
+    await messageCreate.execute(state.message, state.config);
+    assert.equal(state.calls[0][0], 'send');
+    assert.equal('allowedMentions' in state.calls[0][1], false);
+});
+
+test('a text that Discord would refuse is answered with the number of characters to remove', async () => {
+    const line = '\n\n-# - Message created by <@author>';
+    for (const [role, limit] of [['member-role', 2000 - line.length], ['officer-role', 2000]]) {
+        // An emoji counts as one character.
+        const fits = fixture(`?write ${'🪶'.repeat(limit)}`, role);
+        await messageCreate.execute(fits.message, fits.config);
+        assert.equal(fits.calls[0][0], 'send', role);
+        const tooLong = fixture(`?write ${'a'.repeat(limit + 7)}`, role);
+        await messageCreate.execute(tooLong.message, tooLong.config);
+        assert.equal(tooLong.calls.length, 1, role);
+        assert.equal(tooLong.calls[0][0], 'reply');
+        assert.match(tooLong.calls[0][1].content, /\*\*7\*\* characters too long/u);
     }
 });
 
@@ -100,7 +137,8 @@ test('the existing hidden flag is staff-only and deletes the source only after p
             const state = fixture(`${prefix}write ${content}`);
             await messageCreate.execute(state.message, state.config);
             assert.deepEqual(state.calls, [['send', {
-                content: `${content}\n\n-# - Message created by <@author>`, files: []
+                content: `${content}\n\n-# - Message created by <@author>`, files: [],
+                allowedMentions: { parse: ['users'], roles: [] }
             }]]);
         }
     }
@@ -163,7 +201,7 @@ test('prefix commands ignore bots, direct messages and messages without a member
 });
 
 test('long write commands split audit log content across continuation fields without cutting code blocks', async () => {
-    const longBody = Array.from({ length: 60 }, (_, index) => `Line ${index}: announcement \`\`\`code\`\`\` entry.`).join('\n');
+    const longBody = Array.from({ length: 40 }, (_, index) => `Line ${index}: announcement \`\`\`code\`\`\` entry.`).join('\n');
     const state = fixture(`!write ${longBody}`, 'officer-role', { logChannelID: 'log-channel' });
 
     await messageCreate.execute(state.message, state.config);

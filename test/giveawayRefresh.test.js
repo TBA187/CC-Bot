@@ -114,6 +114,50 @@ test('a late Join/Leave refresh renders the saved end instead of its active snap
     assertEnded(f.edits[0].payload);
 });
 
+test('a redraw that a temporary problem defeats is repeated, so an ended giveaway loses its button', async t => {
+    const alerts = t.mock.method(console, 'warn', () => { });
+    const lines = t.mock.method(console, 'log', () => { });
+    const unavailable = Object.assign(new Error('Service Unavailable'), { status: 503 });
+    for (const failing of ['edit', 'fetch']) {
+        const f = fixture(t);
+        const target = failing === 'edit' ? f.message : f.channel.messages;
+        const works = target[failing];
+        let failures = 2;
+        target[failing] = async (...args) => {
+            if (failures > 0) { failures -= 1; throw unavailable; }
+            return works(...args);
+        };
+        f.end();
+        await f.drain(f.refresh(f.active, { disabled: true }));
+        assert.equal(f.edits.length, 0);
+        await f.advance(15_000);
+        await f.advance(5_000);
+        assert.equal(f.edits.length, 0);
+        await f.advance(60_000);
+        for (let step = 0; step < 5 && !f.edits.length; step += 1) await f.advance(5_000);
+        assertEnded(f.edits[0].payload);
+        await f.advance(3_600_000);
+        assert.equal(f.edits.length, 1, 'a redraw that worked is not repeated');
+    }
+    assert.equal(lines.mock.calls.filter(({ arguments: [, next] }) => String(next).startsWith('Trying again in')).length, 4);
+    assert.equal(alerts.mock.callCount(), 0);
+});
+
+test('a redraw is not repeated without end, and a refusal is not repeated at all', async t => {
+    t.mock.method(console, 'log', () => { });
+    const alerts = t.mock.method(console, 'warn', () => { });
+    const givenUp = () => alerts.mock.calls.filter(({ arguments: [, next] }) => next === 'Its next change updates it.').length;
+    for (const [status, expected] of [[503, 5], [403, 1]]) {
+        const f = fixture(t);
+        let tries = 0;
+        f.message.edit = async () => { tries += 1; throw Object.assign(new Error('refused'), { status }); };
+        await f.drain(f.refresh());
+        for (let step = 0; step < 60; step += 1) await f.advance(60_000);
+        assert.equal(tries, expected);
+        assert.equal(givenUp(), 1, 'staff are told once that the message stays outdated');
+    }
+});
+
 test('a refresh edits the text only when it changes, so an unchanged announcement keeps its mentions', async t => {
     const f = fixture(t);
     f.update({ ping_role_ids: ['123456789012345679'] });

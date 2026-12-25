@@ -420,6 +420,30 @@ test('risk detection is on by default, and turning it off releases score holds b
     assert.deepEqual(referralAssessment(state, state.members['123']), ['pending', 'review']);
 });
 
+test('a case about rapid departures continues after midnight, and a decided case is not opened again', () => {
+    const { tracker, record, state } = setup();
+    const midnight = Date.UTC(2026, 10, 18);
+    let userId = 200;
+    // Joins that each left after five minutes.
+    const departures = (count, minutes) => Array.from({ length: count }, () => {
+        const joined = midnight + minutes * 60_000;
+        return Object.assign(record(++userId), { joined_at: new Date(joined).toISOString(),
+            left_at: new Date(joined + 300_000).toISOString() });
+    });
+    const casesAt = minutes => {
+        tracker.evaluateRisk(settings, midnight + minutes * 60_000);
+        return Object.values(state.incidents).filter(({ kind }) => kind === 'churn')
+            .map(({ id, records }) => [id, records.length]);
+    };
+    const first = departures(10, -20);
+    assert.deepEqual(casesAt(-5), [['d20261117', 10]]);
+    const second = departures(1, 5);
+    assert.deepEqual(casesAt(15), [['d20261117', 11]]);
+    for (const item of [...first, ...second]) item.review = { decision: 'exclude' };
+    departures(10, 600);
+    assert.deepEqual(casesAt(620), [['d20261117', 11], ['d20261118', 21]]);
+});
+
 function patternFixture() {
     const now = new Date(Date.UTC(2026, 10, 17, 12)).getTime();
     const batchDay = now - 400 * 86_400_000;

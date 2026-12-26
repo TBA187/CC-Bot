@@ -770,8 +770,8 @@ class AuctionMonitor {
             this.nextRefreshAttemptAt = Infinity;
             return;
         }
-        // Direct runs check the least recently refreshed auctions first, as before; deleted posts
-        // without followers are only checked by the schedule, which watches for their end.
+        // Direct runs check the least recently refreshed auctions first. Auctions without followers whose announcement was
+        // deleted are only checked by the schedule, which watches for their end.
         const queue = infos.filter(info => onlyDue || !info.unattended)
             .map(info => ({ info, due: onlyDue ? this.refreshDue(info, now) : this.refreshedAt.get(info.id) ?? -Infinity }))
             .sort((a, b) => a.due === b.due ? 0 : a.due - b.due);

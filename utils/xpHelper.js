@@ -3,8 +3,7 @@ const xpSettings = require('../config/xpConfig');
 const { fetchSpecialTracks } = require('./xpDbHelper');
 
 /**
- * Shared logic to determine which XP tracks a user should be awarded XP for.
- * Calculates master blacklists, whitelists, global checks, and multiple role intersections.
+ * Returns the XP tracks a member earns XP for in a channel, after the blacklists, whitelists and track requirements.
  */
 async function getXPTracksForUser(member, channelId, db) {
     // 1) Check Master Blacklists first (Blacklist overrides everything)
@@ -34,7 +33,7 @@ async function getXPTracksForUser(member, channelId, db) {
         // Fetch tracks from database on-demand
         const tracks = await fetchSpecialTracks(db);
         
-        // Process tracks to determine type
+        // Whether a track lists roles, channels or both decides its type.
         const processedTracks = tracks.map(track => {
             let derivedType = 'invalid';
 
@@ -71,13 +70,11 @@ async function getXPTracksForUser(member, channelId, db) {
 
                 case 'channel_only':
                     matches = inChannel;
-                    // Use numeric track ID from database
                     dbTrackName = track.id.toString();
                     break;
 
                 case 'both_role_channel':
                     matches = hasRole && inChannel;
-                    // Use numeric track ID from database
                     dbTrackName = track.id.toString();
                     break;
             }
@@ -91,7 +88,7 @@ async function getXPTracksForUser(member, channelId, db) {
         }
     }
 
-    // 3. Check Global Track
+    // 4) Check Global Track
     if (xpSettings.globalEnabled) {
         // Award global XP if: no special XP tracks matched OR allowGlobalXpWhileSpecial is TRUE
         if (tracksToAward.length === 0 || xpSettings.allowGlobalXpWhileSpecial) {
@@ -103,8 +100,8 @@ async function getXPTracksForUser(member, channelId, db) {
 }
 
 /**
- * Specifically handles bonuses for Voice Activity (Streaming and Camera usage)
- * @param {object} voiceState - The Discord VoiceState (oldState)
+ * Returns the XP multiplier for streaming and camera use in a voice channel.
+ * @param {object} voiceState - The earlier VoiceState or a saved session; only `streaming` and `selfVideo` are read
  * @returns {number} Multiplier (e.g., 1.5 for 50%)
  */
 function calculateVoiceActivityMultiplier(voiceState) {
@@ -131,7 +128,7 @@ function calculateXpBoostMultiplier(member, channelId, actionType) {
 
     // Helper function to verify if the boost applies to the current action
     const xpAppliesTo = (boost) => {
-        // If appliesTo doesn't exist, assume it applies to everything to prevent breaking older data
+        // A boost without appliesTo applies to every action.
         if (!boost.appliesTo) return true;
         return boost.appliesTo[actionType] === true;
     };

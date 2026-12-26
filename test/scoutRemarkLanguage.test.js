@@ -1,4 +1,4 @@
-// Cover scout remarks shown in each bot's primary language.
+// Cover scout remarks shown in the bot's primary language.
 'use strict';
 
 const test = require('node:test');

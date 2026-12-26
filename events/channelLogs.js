@@ -2,11 +2,11 @@
 
 // Category moves and rapid overwrite changes can outpace the audit log cache.
 // TODO: Correlate category deletion and bulk permission events before attributing them.
-// BUG: When moving a Channel to another Category, it says "Unknow User", otherwise the rest works!
-// BUG: When Creating/Deleting many Role/Member Permission Overwrites fast in a Channel, the bot sometimes ...
-// ... logs duplicates of some of the Role/Memebr events for both Create/Delete! Bulk updating many Channel overwrites at the same time works perfect!
-// TO-DO: Handle when Deleting Category and it contain channels! Channels gets moved to top as UNCATEGORIZED!
-// When Category DELETED, bot logs this for Channel: "Category changed: *None* ➔ *None*" and UNKWON EXECUTOR!
+// BUG: Moving a channel to another category is logged with "Unknown User" as the member who moved it.
+// BUG: Quickly creating or deleting many role or member overwrites in a channel can log some of them twice.
+// Updating many overwrites at once is logged correctly.
+// TODO: Handle a deleted category that contains channels. Discord moves them to the top without a category, and
+// each is logged as "Category changed: *None* ➔ *None*" by an unknown member.
 
 const { AuditLogEvent, ChannelType, PermissionsBitField } = require('discord.js');
 const {
@@ -71,10 +71,10 @@ module.exports = {
         const entry = await fetchTargetAuditLog(channel.guild, AuditLogEvent.ChannelCreate, channel.id);
         const executor = extractExecutor(entry, null, channel.guild);
 
-        // IGNORE logging for newly created Private Channels (Optional Filter for Server Owner only)
-        // TO-DO: Store channelID in DB to prevent future logging for update/delete events
+        // The server owner's new private channels can be left out of the log (ignoreLogPrivateChannelCreate).
+        // TODO: Store the channel ID in the database, so that its updates and deletion are left out as well.
         if (config.ignoreLogPrivateChannelCreate === 1 && executor.id === config.ownerID) {
-            // Check if view permission for ONLY @everyone were set to false
+            // A new channel counts as private when @everyone is its only overwrite and cannot view it.
             const everyoneOverwrites = channel.permissionOverwrites.cache;
             const isPrivateAtCreation = everyoneOverwrites.size === 1 &&
                 everyoneOverwrites.has(channel.guild.id) &&
@@ -393,7 +393,7 @@ async function processBatchedUpdate(oldChannel, channelId, config) {
                     if (permChanges.length === 0) {
                         changes.push(`**Overwrites for ${targetTag} created:**\n- **⚠️\u2002No permissions were selected!**`);
                     } else {
-                        // Logic for a brand new permission overwrite that is quickly updated right after creation
+                        // Permissions set right after the overwrite was created arrive in the same batch.
                         changes.push(`**Overwrites for ${targetTag} created & configured:**\n${permChanges.join('\n')}`);
                     }
                 } else if (permChanges.length > 0) {

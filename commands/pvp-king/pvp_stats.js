@@ -1,6 +1,6 @@
 // Shows a member's crown, defense and streak statistics for the selected PvP server.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
-const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { getServerLogo, createPvpFooter } = require('./utils/pvpAssets.js');
 const { replyMissingMemberOption, stopIfOnCooldown } = require('./utils/pvpHelper.js');

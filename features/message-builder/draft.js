@@ -135,7 +135,8 @@ function offsetForLocalTime(parts, zone) {
     const local = utcMilliseconds(parts), before = zoneOffset(local - 86400000, zone);
     const offsets = new Set([before, zoneOffset(local, zone), zoneOffset(local + 86400000, zone)]);
     const valid = [...offsets].filter(offset => zoneOffset(local - offset * 60000, zone) === offset);
-    // ZoneInfo's default fold=0 uses the first occurrence and the pre-gap offset.
+    // A local time that occurs twice uses its first occurrence, and one that a clock change skips uses the offset
+    // from before the change.
     return valid.length ? Math.max(...valid) : before;
 }
 function timezoneSuffix(value) {
@@ -800,7 +801,7 @@ function importMessageJson(data) {
         throw new DraftValidationError('Invalid JSON at line ' + line + ', column ' + column + ': ' + reason + '.');
     }
     if (!isObject(payload)) throw new DraftValidationError('The JSON root must be an object.');
-    // Versioned custom-message exports share a schema independent of the exporter label.
+    // Every format name that ends in "-custom-message" stands for the same schema.
     const customExport = payload.format === MESSAGE_JSON_FORMAT ||
         (typeof payload.format === 'string' && payload.format.endsWith('-custom-message'));
     const result = customExport ? draftFromExport(payload) : draftFromDiscordJson(payload);

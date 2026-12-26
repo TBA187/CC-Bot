@@ -30,7 +30,7 @@ function fakeGuildSetup(store) {
         messages: {
             async delete(id) {
                 deleted.push(id);
-                // Simulate Discord emitting a gateway messageDelete echo for our own delete call.
+                // Simulate Discord emitting a gateway messageDelete echo for the bot's own delete call.
                 await Promise.resolve();
                 client.emit('messageDelete', { id, channel });
             }

@@ -27,7 +27,7 @@ module.exports = {
                 AuditLogEvent.IntegrationUpdate,
                 AuditLogEvent.IntegrationDelete
             ].includes(e.action) &&
-            // Check if it belongs to this channel, or fallback to catching the most recent one
+            // An entry without a channel, such as an integration, may belong to this one.
             (e.target?.channelId === channel.id || !e.target?.channelId) &&
             Date.now() - e.createdTimestamp < 15000
         );

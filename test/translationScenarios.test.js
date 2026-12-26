@@ -13,7 +13,7 @@ const { TranslationService } = require('../features/translation/service.js');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Mirrors the provider used by the matching PokéLink tests: every line is tagged with the target language.
+// Tags every translated line with the target language.
 class FakeProvider {
     constructor() {
         this.name = 'azure';

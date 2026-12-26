@@ -68,7 +68,7 @@ class ScoutCorrectionWindow {
         let window = await this.store.getCorrectionWindow(id);
         if (!window || window.status === 'resolved') return;
         if (window.due_at_ms == null) {
-            // Resume a crash between reserving the archive row and posting feedback.
+            // Continue after a crash between reserving the archive row and posting feedback.
             await this.recheck(id);
             await this.recover(id);
             return;

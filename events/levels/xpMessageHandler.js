@@ -29,7 +29,7 @@ module.exports = {
         // Check if TEXT message XP is globally disabled
         if (!xpSettings.sources.textMessages) return;
 
-        // Check if TEXT message XP is specifically disabled for Forum Posts or Threads (Public/Private) 
+        // Check if TEXT message XP is specifically disabled for Forum Posts or Threads (Public/Private)
         const channel = message.channel;
         if (channel.isThread()) {
             const isForumPost = channel.parent && channel.parent.type === ChannelType.GuildForum;
@@ -68,10 +68,10 @@ module.exports = {
             if (xpSettings.lengthBonusXp.calculationMethod === 'words') {
                 requiredLength = xpSettings.lengthBonusXp.wordsRequired;
                 if (xpSettings.lengthBonusXp.ignoreSpaces) {
-                    // Removes all whitespace before counting words
+                    // Split at any whitespace, so extra spaces do not count as words
                     userLength = content.trim().split(/\s+/).filter(word => word.length > 0).length;
                 } else {
-                    // Include all whitespaces
+                    // Every extra space counts as another word.
                     userLength = content.split(' ').length;
                 }
             } else {
@@ -102,7 +102,7 @@ module.exports = {
                 // Apply the Max Bonus cap to prevent essay-spam farming
                 totalBonusXp = Math.min(totalBonusXp, xpSettings.lengthBonusXp.maxBonus);
 
-                // Check if Bonus XP should stack with Global XP, or stand alone
+                // Check if Bonus XP should stack with the base message XP, or stand alone
                 if (xpSettings.lengthBonusXp.stackWithBaseXp) {
                     xpGained += totalBonusXp; // Stacked: Base + Bonus
                 } else {

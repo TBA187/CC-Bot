@@ -75,8 +75,8 @@ function suggestionLabel({ name, server, count, latest, oppositeServer, opposite
         : '';
     let label = base + opposite;
     if (label.length > 100 && opposite) {
-        // Keep the full IGN and newly added opposite-server details visible;
-        // drop the primary server's date only when Discord's label limit requires it.
+        // Keep the opposite server's details visible: the primary server's date is dropped first, and the IGN is
+        // shortened only when the label still exceeds Discord's limit.
         label = `${base.replace(date ? ` (${date})` : '', '')}${opposite}`;
         if (label.length > 100) {
             const prefix = `${server === 'silver' ? '🥈' : '🥇'} `;

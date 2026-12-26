@@ -1,4 +1,4 @@
-// Check private guild settings, server toggles and the existing notifications menu.
+// Check private guild settings, server toggles and the notifications menu.
 'use strict';
 
 const test = require('node:test');

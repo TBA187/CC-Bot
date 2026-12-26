@@ -10,7 +10,7 @@ module.exports = {
         return ignoredLogChannels && ignoredLogChannels.includes(channelId);
     },
 
-    // Helper to fetch and find the correct audit log entry
+    // Returns the newest audit log entry of this type for the target, if one is recent enough.
     fetchTargetAuditLog: async (guild, actionType, targetId, maxAgeMs = 15000) => {
         if (!guild) return null;
         try {
@@ -40,7 +40,7 @@ module.exports = {
         }
     },
 
-    // Helper to standardize getting the user who performed the action
+    // Returns who performed an audited action, with placeholder texts for unknown details.
     extractExecutor: (entry, fallbackId = null, guild = null) => {
         const user = entry?.executor;
         const member = (user && guild) ? guild.members.cache.get(user.id) : (fallbackId ? guild?.members.cache.get(fallbackId) : null);
@@ -56,7 +56,7 @@ module.exports = {
         };
     },
 
-    // Helper to turn ChannelType numbers into readable text
+    // Returns the readable name and emoji of a channel type.
     getChannelTypeInfo: (type) => {
         const types = {
             [ChannelType.GuildText]: { name: 'Text Channel', emoji: '💬' },

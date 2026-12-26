@@ -33,8 +33,8 @@ CREATE TABLE IF NOT EXISTS cc_invite_joins (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 const JOIN_RECORD_COLUMNS = new Set(['id', 'member_id', 'inviter_id', 'invite_code', 'attribution',
     'joined_at', 'left_at', 'score', 'review_history']);
-// Invite-use counts read from Discord about once a minute. The tracker records a fresh baseline after every restart
-// before it uses them, so a change to these keys alone does not need to reach storage.
+// Invite-use counts, read from Discord after joins and reconnects and otherwise every 15 minutes. The tracker records a
+// fresh baseline after every restart before it uses them, so a change to these keys alone does not need to reach storage.
 const SNAPSHOT_KEYS = new Set(['snapshot', 'snapshot_at']);
 const JOIN_BATCH_SIZE = 200;
 const UTC_TEXT = "'%Y-%m-%d %H:%i:%s.%f'";

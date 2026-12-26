@@ -348,8 +348,9 @@ class PvpScoutStore {
             === sourceFingerprint(record.content, record.attachments);
         const preserve = sameSource || previous?.staffOverrides?.locked || previous?.staffOverrides?.hidden ? 1 : 0;
         const preservedDecision = "(review_status IN ('confirmed','corrected','not_scout') OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(staff_overrides_json, '$.locked')), 'false') = 'true')";
-        // Hide a new parser failure before inserting it into the archive. Historical
-        // rows and protected officer edits retain their existing review behavior.
+        // The author's correction window is reserved before the insert, so a report that gets one is never pending without
+        // it. Bot and webhook posts, messages older than 24 hours that catch-up reads, and reports that an officer
+        // reviewed, locked or hid get no window.
         if (record.deferReview && record.reviewStatus === 'pending'
             && !previous?.reviewed_by_id && !previous?.staffOverrides?.locked && !previous?.staffOverrides?.hidden) {
             await this.reserveCorrectionWindow(record.messageId, this.channelId,

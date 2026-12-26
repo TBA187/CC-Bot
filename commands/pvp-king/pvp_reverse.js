@@ -50,9 +50,6 @@ class PvpReverse {
             console.log("------------------------------------------");
             console.log('"/pvp_reverse" command used!');
 
-            const { guild } = interaction;
-            const logChannel = getLogChannel(guild, this.logChannelID);
-
             // 1) Get the last Crowned PvP King
             let wrongKing = await this.db.latestHistory();
 
@@ -62,7 +59,7 @@ class PvpReverse {
 
             console.log('Wrong King: ', wrongKing);
 
-            // 2) Get the previous King BEFORE wrong crown
+            // 2) Get the previous King, from before the wrong crown
             let prevKing = await this.db.latestHistory(1);
             console.log('Previous King: ', prevKing);
 
@@ -92,7 +89,7 @@ class PvpReverse {
                 ? `<t:${Math.floor(new Date(wrongKing.created_at).getTime() / 1000)}:F>`
                 : '*Error loading time!*';
 
-            // Live countdown timer
+            // Discord shows endTime as a live countdown.
             const now = Math.floor(Date.now() / 1000);
             const countdownSeconds = 60; // 1 min
             const endTime = now + countdownSeconds;
@@ -191,6 +188,7 @@ class PvpReverse {
             // Discord lookup failures must not prevent the database reversal, so the lookup is repeated after it.
             let historyEntry = await job.step('history entry lookup', findEntry).catch(() => null);
 
+            // 5) Reverse the crown in the database
             try {
                 await job.step('reversal', async () => {
                     const expectedHistoryId = job.live ? wrongKing.id : await this.reversibleId(wrongKing);
@@ -221,7 +219,7 @@ class PvpReverse {
             }
             reversalSaved = true;
 
-            // 7) Update Discord roles
+            // 6) Update Discord roles
             await job.step('King roles', async () => {
                 const kingRole = guild.roles.cache.get(this.pvpKingRoleID);
                 if (!kingRole) throw new Error('PvP King role is unavailable.');
@@ -240,7 +238,7 @@ class PvpReverse {
                 }
             });
 
-            // Delete only the entry identified before the confirmed storage change.
+            // 7) Delete only the history entry identified before the confirmed storage change.
             await job.step('history entry', async () => {
                 historyEntry ??= await findEntry();
                 if (!historyEntry.messageId) {

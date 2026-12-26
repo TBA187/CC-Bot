@@ -309,8 +309,8 @@ class AuctionStore {
         } catch (error) {
             if (error.auctionStorage || error.code === 'AUCTION_STORE_CONFLICT') throw error;
             this.unavailable(error);
-            // A shallow copy is enough: stored records are frozen, metadata is replaced rather than
-            // changed in place, only syncedRevision is set on the state object, and write() serializes now.
+            // A shallow copy is enough: stored records are frozen, metadata is replaced rather than changed in place,
+            // only syncedRevision is set on the state object, and write() serializes the copy at once.
             const fallback = { ...this.journal, snapshot: { ...this.state } };
             this.write(fallback);
             this.journal = fallback;

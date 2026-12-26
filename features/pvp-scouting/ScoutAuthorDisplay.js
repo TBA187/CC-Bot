@@ -1,4 +1,4 @@
-// Render saved scout authors as Discord mentions when they are still in the server.
+// Render saved scout authors as Discord mentions, or as plain usernames when no user ID was saved.
 'use strict';
 
 function plainUsername(value) {

@@ -97,7 +97,8 @@ for (const [phrase, species] of Object.entries({
     'Meloetta Danza': 'Meloetta-Pirouette', 'Lycanroc Nocturno': 'Lycanroc-Midnight', 'Lycanroc Crepuscular': 'Lycanroc-Dusk',
     'Necrozma Melena Crepuscular': 'Necrozma-Dusk-Mane', 'Necrozma Alas del Alba': 'Necrozma-Dawn-Wings',
     'Urshifu Fluido': 'Urshifu-Rapid-Strike', 'Calyrex Jinete Glacial': 'Calyrex-Ice', 'Calyrex Jinete Espectral': 'Calyrex-Shadow',
-    // "Hoopa -un", "Hoopa Unb" and "Hoopa UB" are Hoopa Unbound; a lone "u" after Hoopa is usually U-turn.
+    // "Hoopa -un", "Hoopa Unb" and "Hoopa UB" are Hoopa Unbound. "Hoopa u" is left to the aliases, because the "u" in
+    // "hoopa u turn" belongs to U-turn (see matchSpeciesHeading).
     'Hoopa Un': 'Hoopa-Unbound', 'Hoopa Unb': 'Hoopa-Unbound', 'Hoopa Ub': 'Hoopa-Unbound', 'Hoopa Unbounded': 'Hoopa-Unbound',
     'Unbound Hoopa': 'Hoopa-Unbound'
 })) addName(phrase, species);
@@ -861,8 +862,8 @@ function recognizedTerms(text, { allowTypo = false, species = rowSpecies } = {})
             return piece;
         }).filter(piece => nameKey(piece[0]));
     });
-    // Punctuation between words ends a phrase: "Knock Of, U Turn" is two moves, and so is "draco meteor (z dragon)"
-    // or "flare - brave bird". A dash touching a word, as in "u -turn", joins it.
+    // Punctuation between words ends a phrase: "Knock Of, U Turn" and "flare - brave bird" are two moves, and
+    // "draco meteor (z dragon)" is a move and a Z-Crystal. A dash touching a word, as in "u -turn", joins it.
     const phraseLength = start => {
         let count = 1;
         while (count < 5 && start + count < words.length && !/[,;/|+()[\]\n]|\s[-–—]\s/u.test(source.slice(
@@ -992,14 +993,14 @@ function organizedDetail(detail) {
     }
     let remainder = leftover.replace(new RegExp(`\\b(?:with|and|both|hold|holding|holds|held|has|using|is|a|the|moves?|movesets?|sets?|item|ability|nature|${SPANISH_FILLER})\\b`, 'giu'), ' ')
         .replace(/\s+/gu, ' ').trim();
-    // A Z left beside the moves, as in "( Fly z )", marks the Z-Move holder.
+    // A Z left beside the moves, as in "(hurricane z)", marks the Z-Move holder.
     if (/^(?:z\s*)+$/iu.test(remainder)) {
         if (!other.includes('Z-Move')) other.push('Z-Move');
         remainder = '';
     }
     // An unknown word can modify a nearby term ("Pscyco cut" is not Cut).
     // Keep the original detail whenever not every word can be assigned safely. Two items, abilities or natures are a
-    // choice the writer could not make, as in "specs/scarf".
+    // choice the writer could not make, as in "specs, scarf".
     if (remainder || byKind.item.length > 1 || byKind.ability.length > 1 || byKind.nature.length > 1) return ` ${original}`;
     const attributes = [
         byKind.item.length && `Item: ${byKind.item.join(', ')}`,
@@ -1118,7 +1119,7 @@ function detailSegments(text) {
 // Splits one part into the details it reads in full and a remark about the Pokémon, which is kept as written.
 // Returns null for a lone hedge, which belongs to the part beside it, and for words that may be a misspelt detail.
 function segmentParts(segment) {
-    // A question is never a confirmed detail: "with swords dance and flame charge?".
+    // Beside a remark, a question such as "with swords dance and flame charge?" is not a confirmed detail.
     const certain = text => !text.includes('?') && readsInFull(text);
     if (certain(segment)) return { detail: segment, comment: '' };
     const around = segment.match(SET_AROUND_DETAILS);
@@ -1650,11 +1651,6 @@ function mentionsSpecies(text) {
         .some(word => matchSpeciesHeading(source.slice(word.index))?.species);
 }
 
-// Comma-separated notes often name a Pokémon and continue with clauses that hold only its moves or item:
-// "dragapult u-turn, will-o-wisp, dragon darts, hoopa choice band". A clause may start with a Pokémon, name one after
-// some of its details, mention one inside other words, or hold only known details of the Pokémon before it. Other
-// clauses, such as "I won", are kept as notes. A Pokémon whose details name another Pokémon leaves the line to the
-// other readers.
 // "slowking (future sight, chilly) weavile (knock off)" starts another Pokémon right after a closing parenthesis.
 function splitAtPokemonAfterParenthesis(clause) {
     const parts = [];
@@ -1687,6 +1683,11 @@ function pairedEntries(line) {
     return { entries: [formatEntry(first.species, detail), formatEntry(second.species, detail)], uncertainNames };
 }
 
+// Comma-separated notes often name a Pokémon and continue with clauses that hold only its moves or item:
+// "dragapult u-turn, will-o-wisp, dragon darts, hoopa choice band". A clause may start with a Pokémon, name one after
+// some of its details, mention one inside other words, or hold only known details of the Pokémon before it. Other
+// clauses, such as "I won", are kept as notes. A Pokémon whose details name another Pokémon leaves the line to the
+// other readers.
 function detailClauseEntries(line) {
     // Sentences and a spaced slash also separate Pokémon: "azelf taunt / pinsir adamant / breloom spore".
     const clauses = splitTopLevelClauses(line).flatMap(clause => clause.split(/\.+\s+(?=\S)|\s+\/\s+/u))
@@ -1696,7 +1697,8 @@ function detailClauseEntries(line) {
     const rows = [];
     const remaining = [];
     const uncertainNames = [];
-    // Details after an unrecognised clause, as in "gall life orb, psycho cut", belong to it rather than the Pokémon before.
+    // Details after an unrecognised clause, as in "glorp life orb, psycho cut", belong to it rather than the Pokémon
+    // before.
     let afterNote = false;
     for (const clause of clauses) {
         const bolt = rows.length && nameKey(clause) === 'bolt' && BOLT_MOVES.get(rows.at(-1).species);
@@ -2113,7 +2115,7 @@ function splitScoutText(text, ign = null, { allowContextualDetails = false, cont
         } else if (!match?.species && trailingPokemonEntry(withoutBullet)) {
             team.push(trailingPokemonEntry(withoutBullet));
         } else if (team.length && unreadPokemonRow(withoutBullet)) {
-            // "toxpax : knock off - toxic - scald - haze" is another Pokémon whose name could not be read; it keeps
+            // "zzlorp : knock off - toxic - scald - haze" is another Pokémon whose name could not be read; it keeps
             // its own row as written, and its moves never belong to the Pokémon above.
             team.push(`- ${withoutBullet.trim()}`);
             uncertainNames.push(unreadPokemonRow(withoutBullet));

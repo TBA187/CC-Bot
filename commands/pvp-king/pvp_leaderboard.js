@@ -79,7 +79,7 @@ class PvpLeaderboard {
                     // Oldest victories first (Oldest ➔ Newest)
                     sortedRows.sort((a, b) => a.first_crowned - b.first_crowned);
                 } else if (currentSort === 'crowned_at_asc') {
-                    // Newest victories first (Newest ➔ Oldest)
+                    // Newest first, although the value of this option ends in "_asc".
                     sortedRows.sort((a, b) => b.crowned_at - a.crowned_at);
                 }
             };
@@ -172,7 +172,7 @@ class PvpLeaderboard {
                 components: generateComponents(currentPage)
             });
 
-            // Set collector for 24 hours (86,400,000 ms)
+            // The controls work until 24 hours (86,400,000 ms) after their last use.
             const collector = message.createMessageComponentCollector({
                 time: 86400000
             });

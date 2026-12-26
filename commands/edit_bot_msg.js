@@ -21,7 +21,8 @@ function previewExpiryLine(expiresAt) {
     return '-# Message preview expires <t:' + Math.floor(expiresAt / 1000) + ':R>';
 }
 
-// Match Python's SequenceMatcher line grouping to preserve the source edit-log text.
+// Finds the runs of unchanged lines: the longest run first, then the runs on each side of it. From 200 new lines on, a
+// line that repeats too often only extends a run and is never matched on its own.
 function matchingBlocks(oldLines, newLines) {
     const positions = new Map();
     for (let index = 0; index < newLines.length; index++) {

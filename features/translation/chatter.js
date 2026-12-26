@@ -195,11 +195,10 @@ function _splitsIntoChatter(text, vocabularies, laughter) {
     return reachable[chars.length];
 }
 
-// Returns each word of the text as [word, covered]. `builtin` uses the shared vocabulary and
-// laughter patterns; `custom` adds a rule's own skip words. Numbers always count as covered.
-// Returns each word with whether it is covered as chatter. builtin uses the shared vocabulary and
-// laughter patterns, custom adds a rule's own skip words, and typos also accepts a chat word with two
-// neighbouring letters swapped ("thnaks"). Numbers always count as covered.
+// Returns each word of the text as [word, covered], where covered tells whether it counts as chatter. builtin uses
+// the shared vocabulary and laughter patterns, custom adds a rule's own skip words, and typos also accepts a chat
+// word with two neighbouring letters swapped ("thnaks"). Numbers count as covered unless builtin is off and custom is
+// empty.
 function chatterCoverage(text, { builtin = true, custom = [], typos = false } = {}) {
     const vocabularies = [...(builtin ? [BUILTIN_VOCABULARY] : []), ...(custom.length ? [customVocabulary(custom)] : [])];
     const cleaned = String(text ?? '').replace(_SHORTCODE_RE, ' ').replace(_EMOTICON_RE, ' ');

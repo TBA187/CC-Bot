@@ -463,7 +463,7 @@ test('pending fallback reads use local state when sync cannot reach MySQL', asyn
 
     const stats = await storage.getStats('local');
 
-    assert.equal(stats.king_name, 'Local King');
+    assert.equal(stats.total_wins, 1);
 }));
 
 test('clean MySQL snapshot serves cooldown reads during a later database outage', async () => withDbEnv(async () => {

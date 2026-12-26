@@ -149,7 +149,7 @@ function pageControls(kind, id, page, pageCount) {
 }
 
 function componentPayload(components) {
-    // Clear legacy fields when converting an existing private image response.
+    // Converting a private image response to Components V2 requires clearing its content, embeds and files.
     return { content: null, embeds: [], attachments: [], flags: MessageFlags.IsComponentsV2,
         components, allowedMentions: { parse: [] } };
 }

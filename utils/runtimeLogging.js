@@ -18,7 +18,7 @@ const installedStreams = new WeakMap();
 
 function envInteger(env, name, fallback, minimum) {
     const text = String(env[name] ?? fallback).trim();
-    // Match Python int parsing instead of accepting fractions or a numeric prefix.
+    // Only a whole number counts, with an optional sign and underscores between digits; other text uses the fallback.
     if (!/^[+-]?\d+(?:_\d+)*$/u.test(text)) return fallback;
     const value = Number(text.replaceAll('_', ''));
     return Number.isSafeInteger(value) ? Math.max(minimum, value) : fallback;

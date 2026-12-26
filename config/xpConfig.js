@@ -4,14 +4,14 @@
 const path = require('path');
 
 module.exports = {
-    // --- XP Embed Images --- TP-DO: PLACE IN BOTTOM AFTER IMPLEMENTED CORRECTLY WITH ACTUAL SERVER IMAGES!
+    // --- XP Embed Images --- T0-DO: PLACE IN BOTTOM AFTER IMPLEMENTED CORRECTLY WITH ACTUAL SERVER IMAGES!
     logoPath: path.join(__dirname, '../images/cc_logo.webp'),
     bannerPath: path.join(__dirname, '../images/cc_banner.webp'),
 
     // --- Independent XP Toggles ---
     globalEnabled: true,              // Toggle Global XP tracking ON/OFF
     specialTracksEnabled: true,       // Toggle Special XP tracking ON/OFF
-    allowGlobalXpWhileSpecial: true,  // If TRUE, special trakcs get Global + Special XP. If FALSE, only Special.
+    allowGlobalXpWhileSpecial: true,  // If TRUE, special tracks get Global + Special XP. If FALSE, only Special.
 
     // Boosted XP Stack Calculation Strategy
     // 'compound' = Multipliers multiply each other (High XP Gain)
@@ -36,7 +36,7 @@ module.exports = {
         multiplier: 1,
         // Multiplier: Min: 0.1 (Lol Mode) | Max: 10 (Forever Grind) | Default: 1
 
-        baseAmount: 75, // Base XP added to calculations. If changed to 75, Level 1 only requires 75 XP.
+        baseAmount: 75, // Base XP added to calculations. At 75, Level 1 requires 75 XP.
         // Base Amount: Min: 1 | Max: 5000 | Default: 100 (Controls how much XP is needed for Level 1)
         // Setting to 1 makes the "Early Game" extremely fast, but it doesn't really change the "End Game"
 
@@ -106,9 +106,8 @@ module.exports = {
         color: '#452366',
     },
 
-    // This is fetched from the remote database now!
     // --- SPECIAL XP TRACK CONFIGURATIONS ---
-    // Special XP Tracks are independent from the Global XP Track
+    // Special XP Tracks are independent from the Global XP Track and are loaded from the `xp_channel_tracks` MySQL table.
     // role_only: If roleIds is present and channelIds is empty: Only the role is checked.
     // channel_only: If roleIds is empty and channelIds is present: Only the channel is checked.
     // both_role_channel: If BOTH are present; The user must be in that channel and have that role.
@@ -128,7 +127,7 @@ module.exports = {
     },
 
     // --- XP YIELDS & XP COOLDOWNS ---
-    // The base random XP given per valid action with cooldoowns for every action
+    // The base random XP given per valid action with cooldowns for every action
     // All "Min value:" and "Max value:" are controlled from the Website Dashboard
 
     // Messages
@@ -185,7 +184,6 @@ module.exports = {
 
     // Message Length Bonus
     lengthBonusXp: {
-        // -----
         enabled: true,
 
         // Stacking Option:
@@ -199,7 +197,7 @@ module.exports = {
 
         // Toggle if spaces/whitespace should count towards the length
         // If TRUE: "A B" is 2 words/chars (spaces are ignored).
-        // If FALSE: "A B" is 3 words/chars (spaces are counted).
+        // If FALSE: "A B" is 3 chars, but 2 words; every extra space counts as another word.
         ignoreSpaces: true,
 
         // Thresholds: How many words/characters are needed to trigger ONE interval of XP
@@ -208,13 +206,12 @@ module.exports = {
         xpPerIntervalMin: 1, // Minimum random XP granted per interval of words/chars
         xpPerIntervalMax: 3, // Maximum random XP granted per interval of words/chars
 
-        // minBonus: Fallback XP if length-requirements aren't met in 'standalone' length bonus mode.
-        // minBonus: Fallback XP if xpGained is 0 (e.g., message too short in "Length Only" mode), 
+        // minBonus: Fallback XP when a message earned none, for example a short one while stackWithBaseXp is false.
         minBonus: 5, // Set to null or 0 to give 0 XP for short messages.
 
         // Max Bonus is a hard cap on the BONUS amount to prevent people from pasting essays to farm XP
         // Example: If charsRequired is 10, and someone pastes a 2,000-character essay, 
-        // they would trigger 200 intervals. If xpPerInterval is 2, they'd get 400 XP!
+        // they would trigger 200 intervals. If each interval gives 2 XP, they'd get 400 XP!
         // maxBonus stops this. If maxBonus is 20, the loop stops giving bonus XP 
         // once the bonus reaches 20, preventing people from farming XP with spam.
         // If you want to encourage quality discussion, try setting it to 50.

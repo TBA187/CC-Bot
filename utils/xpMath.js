@@ -8,7 +8,7 @@ module.exports = {
      * Curves: Linear, Exponential, and Constant (Flat)
      */
     getXpForNextLevel: (level) => {
-        // Check if Max Level is set and exceeded
+        // Check if Max Level is set and reached
         if (xpSettings.levelFormula.maxLevel && level >= xpSettings.levelFormula.maxLevel) {
             return Infinity;
         }
@@ -28,7 +28,7 @@ module.exports = {
                 requiredXp = 5 * Math.pow(level, 2) + (50 * level) + baseAmount;
                 break;
             case 'flat':
-                // Formula: Require the same base amount 
+                // Formula: Require the same base amount
                 requiredXp = baseAmount;
                 break;
             default:
@@ -53,7 +53,6 @@ module.exports = {
 
     /**
      * Finds what level a user should be based on their total XP.
-     * Useful for "re-calculating" a user if their data gets messy.
      */
     getLevelFromTotalXp: (totalXp) => {
         let level = 0;

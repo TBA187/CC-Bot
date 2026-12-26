@@ -1,6 +1,6 @@
 // Displays the current PvP King and their recorded wins.
 const { wrapPvpServerCommand } = require('./utils/pvpServers.js');
-const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const { privateFeedback } = require('../../utils/interactionFeedback.js');
 const { getServerLogo, createPvpFooter } = require('./utils/pvpAssets.js');
 const { formatNowMinute, resolveSinglePvpKing, stopIfOnCooldown } = require('./utils/pvpHelper.js');

@@ -29,11 +29,6 @@ function messageUrl(guildId, channelId, messageId) {
     return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
 }
 
-function safeValue(value) {
-    const text = String(value || '').trim();
-    return text || NOT_AVAILABLE;
-}
-
 function cleanForumMetadata(value) {
     return removeAttachmentFilenames(value)
         .split(/\r?\n/)

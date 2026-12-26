@@ -26,6 +26,12 @@ Include untracked files. Never revert or discard work in the tree that this task
 
 Run `node --check <file>` for every changed or new `.js` file. It parses without executing. Never import `index.js` to smoke-test startup: it connects to Discord and MySQL.
 
+`node --check` accepts misspelled names. This test finds them in all files, together with calls of methods that a class does not have:
+
+```sh
+node --test test/unknownNames.test.js
+```
+
 ## 4. Run the smallest relevant tests first
 
 Map each changed file to its tests. With Node 22+, `node --test` expands quoted glob patterns itself, so the commands work in PowerShell and Git Bash:

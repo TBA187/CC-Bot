@@ -56,11 +56,11 @@ class PvpCrownKing {
     async execute(interaction) {
         setInteractionContext(interaction, { server: this.pvpServerName, phase: 'validation', crownSaved: false });
 
-        // Check if user has Officer Role
         if (interaction.channelId !== this.pvpKingChannelID) {
             return requirePvpChannel(interaction, this.pvpKingChannelID, 'pvp_crown');
         }
         const { guild } = interaction;
+        // Check if user has an Officer role or the PvP Warrior role
         const allowedRoles = [this.leaderRoleID, this.adminRoleID, this.officerRoleID, this.pvpWarriorRoleID];
         if (!memberHasAnyRole(interaction.member, allowedRoles)) {
             return interaction.reply({ content: '### ❌  No permission!', flags: MessageFlags.Ephemeral });
@@ -184,7 +184,7 @@ class PvpCrownKing {
                     if (oldKing) await oldKing.roles.remove(this.pvpKingRoleID, `Command /pvp_crown: previous crown replaced by ${officerName}`);
                 });
 
-                // Add secondary role ONCE to all first-time PvP Kings
+                // Kings keep the Warrior role, so only a first-time King receives it.
                 if (!newKing.roles.cache.has(this.pvpWarriorRoleID)) {
                     await discordStep('Warrior role update', async () => {
                         await newKing.roles.add(this.pvpWarriorRoleID, `Command /pvp_crown: warrior reward assigned by ${officerName}`);
@@ -192,7 +192,7 @@ class PvpCrownKing {
                 }
 
                 const usersToNotify = challengerIds.map(challengerId => `<@${challengerId}>`);
-                // If any challengers have an active cooldown against the fallen King AND enabled notifications, then send notifications to waiting challengers!
+                // The new crown clears every cooldown against the old King, so challengers who asked for a notification are told.
                 if (oldKing && usersToNotify.length > 0 && this.pvpKingChannelID) {
                     const pvpKingChannel = guild.channels.cache.get(this.pvpKingChannelID);
                     if (pvpKingChannel) {
@@ -224,7 +224,7 @@ class PvpCrownKing {
                 }
             }
 
-            // Get current King's Win Streak
+            // Get the new King's total wins and win streaks
             const { totalWins, streak, longest } = crown;
 
             // Public Feedback Message

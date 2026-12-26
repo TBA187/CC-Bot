@@ -3,8 +3,7 @@
 
 const { formatDt, parseUtcDatetime } = require('./dates.js');
 
-// The rules match discord.py's escape_markdown, which the PokéLink bot uses for the same texts: markdown characters,
-// quotes, headings, list markers and masked links are escaped, and plain URLs are left unchanged.
+// Escapes markdown characters, quotes, headings, list markers and masked links, and leaves plain URLs unchanged.
 const URL_PATTERN = String.raw`<[^: >]+:\/[^ >]+>|(?:https?|steam):\/\/[^\s<]+[^<.,:;"'\]\s]`;
 const MARKDOWN_PATTERN = String.raw`[_\\~|*` + '`' + String.raw`]|^>(?:>>)?\s|\[.+\]\(.+\)|^#{1,3}|^\s*-`;
 const ESCAPE_PATTERN = new RegExp(`(?<url>${URL_PATTERN})|(?<markdown>${MARKDOWN_PATTERN})`, 'gm');

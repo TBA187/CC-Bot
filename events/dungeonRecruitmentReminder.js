@@ -1,4 +1,4 @@
-// Dungeon recruitment reminders hook.
+// Passes member messages to the dungeon command, which counts them for its recruitment reminders.
 module.exports = {
     name: 'messageCreate',
     async execute(message, config) {

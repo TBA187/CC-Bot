@@ -42,6 +42,7 @@ function giveaway(overrides = {}) {
     };
 }
 
+// Every entrant is still in the server, whose channels cannot be reached.
 function emptyClient() {
     return {
         guilds: { cache: { get: () => ({ roles: { cache: new Map() }, members: { fetch: async ({ user }) => ({ id: user }) } }) } },

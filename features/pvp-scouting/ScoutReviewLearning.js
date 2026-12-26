@@ -52,8 +52,8 @@ function buildReviewLearning(events, { channelId = null } = {}) {
         const latest = decisions[0];
         const { event, after } = latest;
         const action = String(event.action || '');
-        // Reopening is saved as a corrected event in the existing schema.
-        // Pending decisions must cancel earlier approvals as reusable evidence.
+        // A stored "corrected" event with a pending status means that the report was reopened. It cancels earlier
+        // approvals as reusable evidence.
         if (after.staffOverrides?.hidden || after.reviewStatus === 'pending'
             || !['confirmed', 'corrected', 'not_scout'].includes(action)) continue;
         const relevant = decisions.filter(item => sourceVersion(item.before) === sourceVersion(latest.before));

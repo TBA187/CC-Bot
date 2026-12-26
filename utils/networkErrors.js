@@ -50,7 +50,7 @@ function failureLabel(error) {
     return status >= 400 && status <= 599 ? `HTTP ${status}` : networkErrorCode(error);
 }
 
-// Discord answered the request with an error. Network failures and local errors never reached Discord.
+// Whether Discord answered the request with an error. Network failures and local errors have no answer from Discord.
 function isDiscordApiError(error) {
     return error instanceof DiscordAPIError || error instanceof HTTPError;
 }

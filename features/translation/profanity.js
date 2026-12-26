@@ -1,7 +1,6 @@
 // Masking of swear words in the bot's own translations for rules with the profanity filter on.
 'use strict';
 
-// The word lists are shared with PokéLink and must stay byte-identical in both bots.
 const PROFANITY_LISTS = require('./profanity_words.json');
 const { _caseFold } = require('./languages.js');
 
@@ -32,7 +31,7 @@ const _MARK_RE = /^\p{M}$/u;
 // Discord shows a backslash-escaped asterisk literally instead of starting bold or italic text.
 const _MASK = '\\*';
 
-// Python's casefold also turns the long s into s, so both bots fold it the same way.
+// _caseFold leaves the long s (ſ) as it is, so it is folded to s here.
 function _key(word) {
     const folded = _caseFold(String(word).normalize('NFC')).replaceAll('\u017f', 's');
     return folded.replace(_IGNORED_IN_KEYS_RE, '').normalize('NFC');

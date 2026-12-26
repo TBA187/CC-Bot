@@ -431,7 +431,7 @@ class PvpChallengeKing {
                     .setFooter(createPvpFooter(this.pvpServerName))
                     .setTimestamp();
 
-                // Send the NEW message first and keep its link
+                // The answered challenge message links to this announcement, so the announcement is sent first.
                 const newMessageUrl = await job.send('announcement', channel, () => ({
                     content: `### ⚔️  The PvP King in ${this.pvpServerName} (${currentKing.displayName}) accepted a challenge from <@${challengerId}>  ${this.pvpServerEmoji}`,
                     embeds: [createAcceptEmbed()],

@@ -1,4 +1,4 @@
-// Tracks database outages and spaces recovery probes without repeating status logs.
+// Tracks database outages, spaces recovery probes and limits how often a continuing outage is logged.
 const { formatDuration } = require('../utils/logFormat.js');
 
 class DatabaseUnavailableError extends Error {

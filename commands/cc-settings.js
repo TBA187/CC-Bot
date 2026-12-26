@@ -79,8 +79,8 @@ class CcSettings {
             if (!command) {
                 await interaction.reply({ content: 'Notifications are temporarily unavailable. Please try again.', flags: MessageFlags.Ephemeral });
             } else {
-                // The existing command creates a separate private message below
-                // this panel, with its own subscription controls and confirmation.
+                // /notifications opens a separate private message below this panel, with its own subscription controls
+                // and confirmation.
                 await command.execute(interaction);
             }
             return true;

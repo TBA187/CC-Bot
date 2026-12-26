@@ -2394,7 +2394,7 @@ function hasTranslatableText(protectedText) {
     return [...remainder].some(ch => _isAlphaChar(ch));
 }
 
-// Case-insensitive matching treats dotless ı as i and long ſ as s, as Python's re.IGNORECASE does.
+// Laughter typed with a dotless ı or a long ſ counts like laughter typed with i and s.
 function _isIgnorableWord(word) {
     return IGNORED_SHORT_TOKENS.has(word) || _isAllDigit(word)
         || _LAUGHTER_TOKEN_RE.test(word.replace(/ı/gu, 'i').replace(/ſ/gu, 's'));

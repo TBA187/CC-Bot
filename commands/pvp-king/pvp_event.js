@@ -105,7 +105,7 @@ class PvpEvent {
             }
 
 
-            // Sort logic: 1. Show current King always at top, 2. Total Wins, 3. Best Streak, 4. Date Crowned
+            // Sort logic: 1. Event winner always at top, 2. Total Wins, 3. Best Streak, 4. Earliest first win
             const sortedRows = Array.from(eventStats.values()).sort((a, b) => {
                 if (a.king_id === event.winnerId && b.king_id !== event.winnerId) return -1;
                 if (b.king_id === event.winnerId && a.king_id !== event.winnerId) return 1;

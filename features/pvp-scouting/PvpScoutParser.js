@@ -16,8 +16,7 @@ const IGN_LABEL_WORD = /^(?:name|player|username|nick(?:name)?|trainer|enemy|opp
 const PLACEHOLDER_IGN = /^(?:unknown|unsure|idk|none|forgot|n\.?a)$/iu;
 // Words members use as sub-headings inside one report; they never start another opponent's report.
 const REPORT_SECTION_WORD = /^(?:teams?|notes?|scouts?|opponent|pokemon|pok[eé]mon|ign|rating|pvp|ranked|moves?|movesets?|items?|info|details|leads?|sweepers?|walls?|tanks?|core|bench|backup|backline|others?|rest|pivots?|support|hazards|setup|offen[cs]e|defen[cs]e|stall|megas?|also|and|or|vs)$/iu;
-// Keep names whose spelling has confirmed consistent across reports.
-// The spelling an opponent's name has in the game, where scouts type it in different capitals. Screenshots show it:
+// The spelling an opponent's name has in the game, for names that scouts type in different capitals. Screenshots show it:
 // "Gdarch" in the battle header, although scouts write GDarch, gdarch and GDARCH.
 const IGN_DISPLAY_NAMES = new Map([
     ['90skid', '90skid'], ['goldenp1kachu', 'Goldenp1kachu'], ['gesb', 'gesb'], ['justbillionare', 'Justbillionare'],
@@ -1342,7 +1341,8 @@ function extractScoutData(message = {}, options = {}) {
     }
 
     if (classification !== 'ignored') {
-        // Only ask staff to check an uncertain opponent. The full image stays visible in /scout.
+        // Officers check an uncertain opponent and Pokémon details that could not be read or assigned. An unclear team
+        // layout is no reason for a review, because /scout shows the full image.
         if (candidateMatchesAuthor) {
             reviewReasons.push('The detected IGN matches the scout author’s server name; verify the opponent from the screenshot.');
         }

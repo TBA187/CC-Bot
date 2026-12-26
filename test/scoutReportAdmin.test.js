@@ -260,7 +260,7 @@ test('a review decision is refused when the member edited the message after the 
     assert.equal(f.state.rows.get(ROOT).review_status, 'pending');
     assert.equal(f.state.windows.get(ROOT), 'waiting');
     assert.equal(f.state.events.length, 0); assert.equal(f.state.audits.length, 0);
-    // Controls created before the hash was tracked still work.
+    // A panel opened before a restart has no saved hash, and its decisions still work.
     await f.store.confirmReview(ROOT, OFFICER, { requirePending: true });
     assert.equal(f.state.rows.get(ROOT).review_status, 'confirmed');
 });

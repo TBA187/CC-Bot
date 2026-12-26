@@ -7,7 +7,7 @@ const { recordRawActivity, getXpTypeFromTrackInfo } = require('../../utils/xpDbH
 module.exports = {
     name: 'interactionCreate',
     async execute(interaction, commandConfig) {
-        // Only track actual slash commands
+        // Slash and context-menu commands count; buttons, menus, forms and autocomplete do not.
         if (!interaction.isCommand()) return;
 
         // Ignore bots and DM commands
@@ -40,11 +40,11 @@ module.exports = {
         // Hand over to xpEngine.js - Shared logic to process XP, update DB, and handle level-ups.
         const awards = [];
         for (const trackInfo of tracksToAward) {
-            // Use a separate cooldown string for commands so chatting and commanding don't conflict
             const trackKey = getXpTypeFromTrackInfo(trackInfo);
             if (!trackKey) continue;
             // Check if cooldown is set for a Special Track, otherwise use Global cooldown
             const cooldownTimer = trackInfo.cooldownOverrides?.command || xpSettings.commandXp.cooldownTimer;
+            // Use a separate cooldown string for commands so chatting and commanding don't conflict
             if (commandConfig.onCooldown(user.id, `xp_cmd_${trackKey}`, cooldownTimer)) continue;
             // Pass 'command' as the actionType
             awards.push(processXp(user.id, guild, channelId, member, xpGained, trackInfo, commandConfig, 'command').catch(err => {

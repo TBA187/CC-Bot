@@ -549,7 +549,7 @@ class PvpScoutIngestor {
 
     async buildRecord(message) {
         message = withForwardedContent(message);
-        // Keep Discord's attachment URLs as the image source; only the OCR text is saved locally.
+        // Keep Discord's attachment URLs as the image source; the archive saves the OCR text, never the images.
         const attachments = [...(message.attachments?.values?.() || [])].map(attachmentRecord);
         // Reports submitted through /scout are posted by the bot with the member credited in the embed.
         const report = submittedScoutEmbed(message, this.client.user?.id);

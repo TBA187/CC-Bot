@@ -1136,7 +1136,7 @@ test('event history includes the UTC start and stops at the winning row, even wi
     assert.equal(results.history.length,2);
     assert.equal(results.winner.winnerId,'target');
     assert.deepEqual(results.history.map(r=>r.id),[2,3]);
-    // Keep the completed historical event's original strict-start behavior.
+    // Without inclusiveStart, a crown at exactly the start time is left out, as the finished event requires.
     assert.equal((await f.stores.gold.eventHistorySince('2026-09-01 00:00:00')).length,0);
 });
 

@@ -150,7 +150,7 @@ function createInteractionHandler({ lifecycle, interactionDiagnostics, commandMa
 
             // Context Menu Handling (Right-click message)
             if (interaction.isMessageContextMenuCommand()) {
-                // Check both properties: standard slash commands and context menu
+                // A context menu is either an entry of a command's data array or a command of its own.
                 let command = [...commandMap.values()].find(cmd => cmd.data?.some?.(d => d.name === interaction.commandName));
                 if (!command) command = commandMap.get(interaction.commandName);
 

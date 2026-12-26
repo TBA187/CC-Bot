@@ -329,7 +329,7 @@ const REGION_ROLES_PANEL = autoRolePanelConfig({
     ]
 });
 // =============================================================================
-// AUTO ROLE PANEL: Region Server Roles - END!
+// AUTO ROLE PANEL END!
 // =============================================================================
 
 

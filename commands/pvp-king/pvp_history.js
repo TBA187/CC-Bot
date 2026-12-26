@@ -87,7 +87,7 @@ class PvpHistory {
             const historyRows = displayRows.slice(-(amount + 1));
             const currentKing = historyRows.pop(); // remove newest entry (current king)
 
-            // All King entries
+            // All earlier King entries
             const entries = historyRows.map(r => {
                 const time = r.created_at
                     ? `<t:${Math.floor(new Date(r.created_at).getTime() / 1000)}:F>`
@@ -96,7 +96,7 @@ class PvpHistory {
                 return `- 🏆  ${time}  **—  👑  ${r.king_name}  👑  —  Streak during reign:  ${r.streak_after}   |  Total Wins:  ${r.total_wins_after}**`;
             });
 
-            // Always show the last record in DB as current king
+            // Always show the current King last
             const lastTime = currentKing.created_at
                 ? `<t:${Math.floor(new Date(currentKing.created_at).getTime() / 1000)}:F>`
                 : '*Error loading time!*';

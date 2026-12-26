@@ -20,7 +20,7 @@
   },
   "scripts": {
     "start": "node index.js",
-    "test": "node --test"
+    "test": "node --require ./scripts/strictTestDatabase.js --test"
   },
   "allowScripts": {
     "tesseract.js": false

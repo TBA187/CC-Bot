@@ -98,7 +98,7 @@ function mentionBatches(userIds, body) {
 }
 
 /**
- * Sends every user who subscribed to this notification.
+ * Pings every user who subscribed to this notification.
  * `delivery` keeps the message batches and how many were sent, so a retry
  * continues with the remaining batches and never pings anyone twice.
  */
@@ -185,10 +185,7 @@ function startReminders(options) {
 }
 
 /**
- * Schedule the next reminder.
- *
- * Each reminder recalculates its fixed UTC time after every run.
- * Bot restarts will NOT shift the schedule.
+ * Schedules the next reminder at its fixed UTC time, so a restart never shifts the schedule.
  */
 function scheduleNextNotification(options, missed = null) {
     const {
@@ -273,10 +270,7 @@ function getContestKey(saturdayStartUtc, eventHourUtc) {
 }
 
 /**
- * Finds the next future Saturday reminder using UTC only.
- *
- * Bot restarts do not shift the schedule because the next fixed
- * Saturday reminder is recalculated from the current UTC time.
+ * Finds the first Saturday reminder at or after `now`, in UTC.
  */
 function getNextContestSchedule(now = Date.now()) {
     const nowDate = new Date(now);
@@ -421,8 +415,7 @@ function getNextAltoMareSchedule(now = Date.now()) {
 
     let reminderTime = raceStart - ALTO_MARE_REMINDER_BEFORE_MS;
 
-    // Safety check:
-    // If the reminder time somehow already passed, move to the following race.
+    // Safety check: a reminder time that has passed belongs to the following race.
     if (reminderTime < now) {
         raceStart += SIX_HOURS_MS;
         reminderTime = raceStart - ALTO_MARE_REMINDER_BEFORE_MS;
@@ -435,10 +428,7 @@ function getNextAltoMareSchedule(now = Date.now()) {
 }
 
 /**
- * Sends the Alto Mare Race reminder.
- *
- * raceStart is the REAL race start time,
- * NOT the reminder time.
+ * Sends the Alto Mare Race reminder. schedule.raceStart is when the race starts, not when the reminder is due.
  */
 async function sendAltoMareReminder(client, notificationConfig, notificationStore, schedule, delivery = {}) {
     // Discord timestamps use UNIX time in SECONDS.
@@ -477,7 +467,7 @@ function startAltoMareReminder(client, notificationConfig, notificationStore) {
 }
 
 /**
- * Called once from index.js when Discord client is ready.
+ * Starts the reminder tasks once the Discord client is ready.
  */
 function execute(client, config, notificationStore) {
     // Prevent accidentally starting duplicate timers.

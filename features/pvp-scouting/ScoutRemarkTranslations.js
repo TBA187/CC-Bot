@@ -1,7 +1,7 @@
 // Whole remarks, remark clauses and note lines from reviewed reports that the phrase rules in ScoutRemarkLanguage.js
 // cannot translate, as [English, Spanish]. Either side may be the text a report stores; the other is shown when the
 // bot's primary language differs. Words a scout wrote that nobody could read with certainty are left out, so they
-// stay as written in both bots.
+// stay as written.
 'use strict';
 
 module.exports = [

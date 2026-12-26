@@ -23,7 +23,8 @@ function startSession(sessions, state) {
         streaming: Boolean(state.streaming), selfVideo: Boolean(state.selfVideo) });
 }
 
-// Whether time in this voice state earns XP. Muted and deafened members do not, which prevents AFK farming.
+// Whether time in this voice state earns XP. The voiceXp.ignore* settings decide which muted and deafened members do
+// not, which prevents AFK farming.
 function isEligible(state) {
     return Boolean(state.channelId) &&
         !(xpSettings.voiceXp.ignoreServerDeafened && state.serverDeaf) &&
@@ -101,12 +102,11 @@ async function awardVoiceTime(member, guild, voiceState, since, durationMs, comm
             await recordRawActivity(commandConfig.db, userId, guild.id, displayName, trackKey, 'voice', minutesSpent, operation('voice', trackKey));
         }
 
-        // XP Cooldown: Check if this specific Track has a custom minTimeForXp
-        // If 'minTimeForXp' is set to 60 seconds, and a user is in a voice channel for 59 seconds,
-        // they get 0 XP. If they stay for 60 seconds, they get 1 minute's worth of XP.
+        // XP Cooldown: Check if this specific Track has a custom minimum time (voiceMinTime), otherwise use minTimeForXp
+        // If it is 60 seconds and a user is in a voice channel for 59 seconds, they get 0 XP.
+        // If they stay for 60 seconds, they get 1 minute's worth of XP. Less than one full minute never gives XP.
         const minTimeSecs = trackInfo.cooldownOverrides?.voiceMinTime || xpSettings.voiceXp.minTimeForXp || 60;
         const minMsRequired = minTimeSecs * 1000;
-        // Both the track's threshold and one full minute must be reached.
         if (durationMs < minMsRequired) continue;
         if (minutesSpent < 1 || done.has(operation('voice-award', trackKey))) continue;
         // Roll the configured random XP amount separately for each complete minute.
@@ -166,10 +166,9 @@ module.exports = {
         }
 
         // --- Join/Leave checks with logic for Deaf/Mute ---
-        // If someone is muted or mutes themselves, the bot treats it as if they "left" the channel and awards them XP up to that point.
-        // When unmuted, it treats it like a "join" and restarts the timer to prevent afk-farming.
+        // A member who stops being eligible, for example by deafening, is treated as leaving the channel and gets XP up to
+        // that point. Becoming eligible again counts as a join and restarts the timer.
         const wasEligible = isEligible(oldState), nowEligible = isEligible(newState);
-        // Treat eligibility changes as joins or departures, even within the same channel.
         const joinedChannel = !wasEligible && nowEligible;
         const leftChannel = wasEligible && !nowEligible;
         const switchedChannel = wasEligible && nowEligible && oldState.channelId !== newState.channelId;
@@ -184,7 +183,7 @@ module.exports = {
             return;
         }
 
-        // If a user switches channels, calculate their time in the old channel, award it, and restart the timer
+        // If a user switches channels or turns their stream or camera on or off, award the time so far and restart the timer
         // If a user leaves entirely, calculate and award.
         if (leftChannel || switchedChannel || activityToggled) {
             const session = voiceSessions.get(sessionKey);

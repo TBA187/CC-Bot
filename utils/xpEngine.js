@@ -40,7 +40,8 @@ async function processXp(userId, guild, channelId, member, xpGained, trackInfo, 
     }
 }
 
-// The original level reward/message behavior runs only after a committed award.
+// Level rewards and the level-up message follow only after MySQL has committed the award. Until then it waits in
+// data/xp_pending.json.
 async function finishXpAward(operation, currentData, guild, member, commandConfig) {
     const { userId, xpType: track, trackInfo } = operation;
     const correctLevel = currentData.correctLevel;
@@ -49,7 +50,7 @@ async function finishXpAward(operation, currentData, guild, member, commandConfi
         let settings = (track === 'global') ? xpSettings.global : trackInfo;
         let displayTrackInfo = trackInfo;
 
-        // If track is numeric ID, fetch full track details from database
+        // A numeric track is the ID of a special track in the database.
         if (/^\d+$/.test(track)) {
             const dbTrack = await fetchTrackById(commandConfig.db, parseInt(track), { requireMysql: true });
             if (dbTrack) {

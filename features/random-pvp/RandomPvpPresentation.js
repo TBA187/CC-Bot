@@ -42,7 +42,7 @@ function setText(set, icon) {
         set.moves.map(text).join(', ');
 }
 
-// A "Go to Top" button is added to the last message of a multi-message lookup.
+// The last message of a long lookup ends with a Go to Top button (see needsTopLink).
 function topButtonRow(topUrl) {
     return new ActionRowBuilder().addComponents(goToTopButton(topUrl));
 }
